@@ -5,23 +5,29 @@
   "name": "Supervisar",
   "version": "0.1.0",
   "description": "Preguntas pendientes de los supervisores de Orca.",
-  "engines": { "orca": ">=1.4.259" },
+  "engines": { "orca": ">=1.4.260" },
   "main": "src/worker.ts",
   "capabilities": [
     { "kind": "workspace:read" },
     { "kind": "agent:read" },
     { "kind": "terminal:send" },
     { "kind": "terminal:read" },
-    { "kind": "settings:own" }
+    { "kind": "settings:own" },
+    { "kind": "storage:own" }
   ],
   "contributes": {
     "events": [{ "on": "agent.status.changed" }],
     "panels": [{ "id": "pendientes", "title": "Preguntas pendientes", "icon": "bell", "entry": "src/panel.tsx", "ui": "components" }],
+    "statusBarItems": [{ "id": "preguntas", "text": "… preguntas", "icon": "bell" }],
     "settings": [{
       "key": "skillPath",
       "title": "Ruta de la skill supervisar",
       "type": "string",
       "default": "~/.claude/skills/supervisar"
+    }, {
+      "key": "thresholdMinutes", "title": "Umbral de espera", "type": "integer", "default": 15, "minimum": 1, "maximum": 1440
+    }, {
+      "key": "dryRun", "title": "Solo registrar despertares", "type": "boolean", "default": true
     }]
   }
 }

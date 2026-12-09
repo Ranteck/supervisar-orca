@@ -8,9 +8,9 @@ import * as main from '../src/worker.ts'
 
 const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/estado.json', import.meta.url), 'utf8'))
-const capabilities = ['workspace:read', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own']
+const capabilities = ['workspace:read', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own']
 
-test('the manifest grants only the permissions the panel uses', () => {
+test('the manifest grants only the permissions Supervisar uses', () => {
   assert.deepEqual(manifest.capabilities.map(({ kind }: { kind: string }) => kind).sort(), capabilities.slice().sort())
   assert.equal(manifest.execution, 'trusted-worker')
   assert.deepEqual(manifest.contributes.events, [{ on: 'agent.status.changed' }])

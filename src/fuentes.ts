@@ -1,15 +1,28 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Conflict, ProjectView, Question, Snapshot } from './protocol'
+import type { Mail, Project } from './vigia'
 
 const defaultSkill = '~/.claude/skills/supervisar'
 
-// Frame only the fields consumed by the panel. Short ASCII lines survive PTY wrapping.
-const readEstado = `import base64, json, pathlib, stat, subprocess, sys, textwrap
-skill, batch, roots = sys.argv[1:]
+// Short ASCII lines survive PTY wrapping.
+const readEstado = `import base64, json, pathlib, re, stat, subprocess, sys, textwrap
+skill, batch, roots, watch = sys.argv[1:]
 script = str(pathlib.Path(skill).expanduser() / "scripts/estado")
+
+def frame(marker, data):
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+    # shortcut: 45 kB per frame for the PTY, change transport if exceeded.
+    if len(payload) > 45000:
+        return 125
+    print(marker + "_BEGIN")
+    print("\\n".join(textwrap.wrap(base64.b64encode(payload).decode(), 60)))
+    return 0
+
+registered = set()
 
 def read_project(root, marker):
     try:
@@ -37,22 +50,83 @@ def read_project(root, marker):
                 key: [{field: item[field] for field in fields + extra} for item in report[key]]
                 for key, extra in (("questions", ()), ("conflicts", ("supervisor_answers", "tab_answers")))
             }
-            payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
-            # shortcut: 45 kB por proyecto para entrar en la PTY, cambiar de transporte si se supera.
-            if len(payload) > 45000:
-                code = 125
-            else:
-                print(marker + "_BEGIN")
-                print("\\n".join(textwrap.wrap(base64.b64encode(payload).decode(), 60)))
+            if watch == "1":
+                current = run.read_text().strip()
+                terminal = run.with_name("terminal")
+                supervisor = terminal.read_text().strip() if terminal.is_file() else ""
+                data["vigia"] = dict(run=current, supervisor=supervisor)
+                for item, original in zip(data["questions"], report["questions"]):
+                    item["run"] = original.get("run")
+                registered.add("run:" + current)
+                if supervisor:
+                    registered.add(supervisor)
+            code = frame(marker, data)
     except subprocess.TimeoutExpired:
         code = 124
     except (OSError, ValueError, KeyError, TypeError):
         code = 126
     return code
 
+def mail_rows(command, key):
+    limit = 10000
+    result = subprocess.run(
+        ["orca", *command, "--limit", str(limit), "--json"],
+        check=True, capture_output=True, timeout=9,
+    )
+    payload = json.loads(result.stdout)
+    data = payload["result"]
+    rows = data[key]
+    if payload.get("ok") is not True or data.get("truncated") or len(rows) >= limit:
+        raise ValueError("incomplete Orca listing")
+    return rows
+
+def read_mail(marker):
+    if not registered:
+        return frame(marker, [])
+    try:
+        live = {row["handle"] for row in mail_rows(["terminal", "list"], "terminals")}
+        rows = mail_rows(["orchestration", "inbox", "--full"], "messages")
+        altas = {}
+        for row in rows:
+            sender, subject = row["from_handle"], row["subject"]
+            if sender not in live or not subject.startswith("alta: "):
+                continue
+            fields = dict((key.strip(), value.strip()) for part in row["body"].split(" · ")
+                          for key, sep, value in [part.partition(":")] if sep)
+            run_id, intent = fields.get("run", ""), subject[6:]
+            if re.fullmatch(r"run_[A-Za-z0-9_-]+", run_id) and re.fullmatch(r"intent/(?:[^/]+/)*intent[.]md", intent):
+                altas[row["id"]] = dict(kind="alta", run=run_id, intent=intent)
+        orchestrators = {"run:" + item["run"] for item in altas.values()}
+        mail = []
+        for row in rows:
+            sender, to, read = row["from_handle"], row["to_handle"], row["read"]
+            is_reply = row["subject"].startswith("Re:") and to in orchestrators
+            incoming = to in registered and not read
+            cross_project = sender in registered and to in registered
+            registration = altas.get(row["id"])
+            if not (registration or is_reply or incoming or cross_project):
+                continue
+            if read not in (0, 1):
+                raise ValueError("invalid read flag")
+            # Keep only protocol metadata needed for detection.
+            item = {"id": row["id"], "from": sender, "to": to, "date": row["created_at"], "read": bool(read)}
+            if registration:
+                item.update(registration)
+            elif is_reply:
+                item.update(kind="reply", thread=row.get("thread_id"))
+            mail.append(item)
+        return frame(marker, mail)
+    except subprocess.TimeoutExpired:
+        return 124
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return 126
+
 for index, root in enumerate(json.loads(roots)):
     marker = f"{batch}_{index}"
     print(marker + "_END", read_project(root, marker), flush=True)
+if watch == "1":
+    marker = f"{batch}_{len(json.loads(roots))}"
+    print(marker + "_END", read_mail(marker), flush=True)
 print(batch + "_END 0", flush=True)`
 
 class SourceError extends Error {
@@ -89,10 +163,12 @@ function question(row: Record<string, unknown>): Question {
   }
 }
 
-function parseReport(json: string): Pick<ProjectView, 'questions' | 'conflicts'> {
-  const data = record(JSON.parse(json))
-  return {
-    questions: list(data.questions).map(row => question(record(row))),
+type Report = Pick<ProjectView, 'questions' | 'conflicts'> & { vigia?: Omit<Project, 'id' | 'name' | 'agents'> }
+
+function parseReport(data: Record<string, unknown>): Report {
+  const rows = list(data.questions).map(record)
+  const report: Report = {
+    questions: rows.map(question),
     conflicts: list(data.conflicts).map((value): Conflict => {
       const row = record(value)
       return {
@@ -102,11 +178,46 @@ function parseReport(json: string): Pick<ProjectView, 'questions' | 'conflicts'>
       }
     })
   }
+  if (data.vigia) {
+    const meta = record(data.vigia)
+    report.vigia = {
+      run: identifier(meta.run, /^run_/),
+      supervisor: meta.supervisor === '' ? '' : identifier(meta.supervisor, /^term_/),
+      questions: rows.flatMap(row => row.run == null ? [] : [{
+        id: identifier(row.msg_id, /^msg_/), run: identifier(row.run, /^run_/)
+      }])
+    }
+  }
+  return report
 }
 
-type ProjectResult = Pick<ProjectView, 'questions' | 'conflicts'> | SourceError | null
+function identifier(value: unknown, prefix: RegExp): string {
+  const id = string(value)
+  if (!prefix.test(id) || !/^[A-Za-z0-9_-]{1,110}$/.test(id)) throw new TypeError('identifier')
+  return id
+}
 
-function decodeFrame(lines: string[], end: number, marker: string, code: string): ProjectResult {
+function parseMail(value: unknown): Mail[] {
+  return list(value).map(raw => {
+    const row = record(raw)
+    const at = Date.parse(string(row.date))
+    if (!Number.isFinite(at) || typeof row.read !== 'boolean') throw new TypeError('mail')
+    const message: Mail = {
+      id: identifier(row.id, /^msg_/), from: string(row.from), to: string(row.to), at, read: row.read
+    }
+    if (row.kind === 'alta') {
+      return { ...message, kind: 'alta', run: identifier(row.run, /^run_/), intent: string(row.intent) }
+    }
+    if (row.kind === 'reply') {
+      return { ...message, kind: 'reply', thread: row.thread == null ? undefined : identifier(row.thread, /^msg_/) }
+    }
+    return message
+  })
+}
+
+type Frame = { value: unknown } | SourceError | null
+
+function decodeFrame(lines: string[], end: number, marker: string, code: string): Frame {
   if (code === 'skip') return null
   if (code === 'git') return new SourceError('localizar supervisar/run', 'git_run_unavailable', 'No se pudo localizar supervisar/run.')
   if (!/^-?\d+$/.test(code)) return new SourceError('leer estado', 'invalid_frame', 'La terminal devolvió un marcador inválido.')
@@ -119,14 +230,14 @@ function decodeFrame(lines: string[], end: number, marker: string, code: string)
     const encoded = lines.slice(begin + 1, end).join('')
     const decoded = Buffer.from(encoded, 'base64')
     if (decoded.toString('base64') !== encoded) throw new Error('corrupted frame')
-    return parseReport(new TextDecoder('utf-8', { fatal: true }).decode(decoded))
+    return { value: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decoded)) }
   } catch (cause) {
     return new SourceError('leer estado', 'invalid_frame', 'La salida de estado llegó incompleta o con formato inválido.', cause)
   }
 }
 
 async function readFrames(orca: OrcaWorkerApi, terminalId: string, marker: string, count: number) {
-  const results = new Map<number, ProjectResult>()
+  const results = new Map<number, Frame>()
   const deadline = performance.now() + 23_000 * count
   const frame = new RegExp('^(' + marker + '_(\\d+))_END (.*)$')
   while (performance.now() < deadline) {
@@ -151,17 +262,21 @@ async function readFrames(orca: OrcaWorkerApi, terminalId: string, marker: strin
   return { results, missing: new SourceError('leer estado', 'terminal_timeout', 'La terminal no entregó el resultado de estado a tiempo.') }
 }
 
-async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], skill: string) {
+async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], skill: string, watch: boolean, own: Set<string>) {
   const marker = 'SUPERVISAR_' + randomUUID().replaceAll('-', '')
-  const run = ['python3', '-u', '-c', readEstado, skill, marker, JSON.stringify(roots)].map(quote).join(' ')
+  // The host caps the command at 4096 characters. Compress only the bundled reader.
+  const code = deflateSync(readEstado).toString('base64')
+  const bootstrap = 'import base64,sys,zlib; exec(zlib.decompress(base64.b64decode(sys.argv.pop(1))))'
+  const run = ['python3', '-u', '-c', bootstrap, code, skill, marker, JSON.stringify(roots), watch ? '1' : '0'].map(quote).join(' ')
   const command = 'sh -c ' + quote(run + ' || printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
   let operation = 'abrir terminal temporal'
   let terminalId: string | undefined
   let failure: unknown
   try {
     ({ terminalId } = await orca.host.call('terminal.create', { workspaceId, title: 'Supervisar · lectura', command }))
+    own.add(terminalId)
     operation = 'leer terminal temporal'
-    return await readFrames(orca, terminalId, marker, roots.length)
+    return await readFrames(orca, terminalId, marker, roots.length + Number(watch))
   } catch (cause) {
     failure = cause instanceof SourceError ? cause : new SourceError(operation, 'terminal_host_error',
       'Orca no pudo ' + operation + '.', cause)
@@ -179,8 +294,9 @@ async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: str
   }
 }
 
-export async function snapshot(orca: OrcaWorkerApi, failures: { operation: string; code: string }[]): Promise<Snapshot> {
-  const [{ projects, truncated }, { settings }] = await Promise.all([
+export async function snapshot(orca: OrcaWorkerApi, failures: { operation: string; code: string }[], own: Set<string>) {
+  const view: Snapshot = { projects: [], incomplete: false }
+  const [{ projects: listedProjects, truncated }, { settings }] = await Promise.all([
     orca.host.call('project.list', {}),
     orca.host.call('settings.get', {})
   ])
@@ -188,22 +304,25 @@ export async function snapshot(orca: OrcaWorkerApi, failures: { operation: strin
   if (typeof path !== 'string' || /[\x00-\x1f\x7f]/.test(path) || !(isAbsolute(path) || path.startsWith('~/'))) {
     throw new SourceError('leer configuración', 'invalid_skill_path', 'La ruta de la skill debe ser absoluta o empezar con ~/.')
   }
-  const { workspaces, truncated: workspaceTruncated } = await orca.host.call('workspace.list', {})
-  const local = projects.filter(project => project.kind === 'git' && project.hostId === 'local')
-  const incomplete = truncated || workspaceTruncated
-  if (!local.length) return { projects: [], incomplete }
+  const { workspaces, truncated: workspaceTruncated, statusTruncated } = await orca.host.call('workspace.list', { includeStatus: true })
+  const local = listedProjects.filter(project => project.kind === 'git' && project.hostId === 'local')
+  view.incomplete = truncated || workspaceTruncated
+  const watched = workspaces.filter(w => w.hostId === 'local' && local.some(p => p.id === w.projectId))
+  if (!local.length) return { view, settings, watched, projects: [], mail: [], complete: !view.incomplete }
+  const watch = watched.length > 0
 
   const workspace = workspaces.find(w => w.hostId === 'local' || (w.hostId === null && w.kind === 'folder'))
   const batch = await (async () => {
     try {
       if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'No hay un workspace disponible para leer estado.')
-      return await readProjects(orca, workspace.id, local.map(project => project.path), path)
+      return await readProjects(orca, workspace.id, local.map(project => project.path), path, watch, own)
     } catch (cause) {
       if (!(cause instanceof SourceError)) throw cause
-      return { results: new Map<number, ProjectResult>(), missing: cause }
+      return { results: new Map<number, Frame>(), missing: cause }
     }
   })()
-  const views = local.flatMap((project, index): ProjectView[] => {
+  const projects: Omit<Project, 'agents'>[] = []
+  view.projects = local.flatMap((project, index): ProjectView[] => {
     const result = batch.results.get(index)
     if (result === null) return []
     const row = { id: project.id, name: project.name, questions: [], conflicts: [] }
@@ -212,7 +331,25 @@ export async function snapshot(orca: OrcaWorkerApi, failures: { operation: strin
       failures.push({ operation: outcome.operation, code: outcome.code })
       return [{ ...row, error: outcome.message }]
     }
-    return [{ ...row, ...outcome }]
+    try {
+      const { vigia, ...panel } = parseReport(record(outcome.value))
+      if (vigia) projects.push({ id: project.id, name: project.name, ...vigia })
+      return [{ ...row, ...panel }]
+    } catch {
+      failures.push({ operation: 'interpretar estado', code: 'invalid_report' })
+      return [{ ...row, error: 'estado devolvió un informe inválido.' }]
+    }
   })
-  return { projects: views, incomplete }
+  let mail: Mail[] = []
+  if (watch) {
+    const frame = batch.results.get(local.length) ?? batch.missing
+    try {
+      if (!frame || frame instanceof SourceError) throw frame
+      mail = parseMail(frame.value)
+    } catch (error) {
+      failures.push({ operation: 'leer bandeja del vigía', code: error instanceof SourceError ? error.code : 'invalid_mail' })
+    }
+  }
+  return { view, settings, watched, projects, mail,
+    complete: !view.incomplete && !statusTruncated && !failures.length }
 }
