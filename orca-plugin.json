@@ -1,0 +1,27 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "supervisar-orca",
+  "name": "Supervisar",
+  "version": "0.1.0",
+  "description": "Preguntas pendientes de los supervisores de Orca.",
+  "engines": { "orca": ">=1.4.259" },
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" },
+    { "kind": "terminal:send" },
+    { "kind": "terminal:read" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "events": [{ "on": "agent.status.changed" }],
+    "panels": [{ "id": "pendientes", "title": "Preguntas pendientes", "icon": "bell", "entry": "src/panel.tsx", "ui": "components" }],
+    "settings": [{
+      "key": "skillPath",
+      "title": "Ruta de la skill supervisar",
+      "type": "string",
+      "default": "~/.claude/skills/supervisar"
+    }]
+  }
+}

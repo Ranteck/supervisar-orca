@@ -1,0 +1,21 @@
+{
+  "alpha": {
+    "project": "alpha",
+    "as_of": "2026-12-08T14:00:00Z",
+    "questions": [
+      { "msg_id": "msg_alpha", "orchestrator": "orq-importar", "created_at": "2026-12-08T13:00:00Z", "question": "¿Importamos los datos?", "options": "a) CSV · b) JSON", "number": 1 }
+    ],
+    "conflicts": [
+      { "msg_id": "msg_conflict", "orchestrator": "orq-ui", "created_at": "2026-12-08T12:00:00Z", "question": "¿Mostramos el aviso?", "options": "", "supervisor_answers": ["sí"], "tab_answers": ["no"] }
+    ],
+    "notices": [{"subject":"idea de un mensaje ajeno"}]
+  },
+  "beta": {
+    "project": "beta",
+    "as_of": "2026-12-08T14:00:00Z",
+    "questions": [
+      { "msg_id": "msg_beta", "orchestrator": "orq-backup", "created_at": "2026-12-08T14:00:00Z", "question": "¿Cuándo hacemos backup?", "options": "a) hoy · b) mañana", "number": 1 }
+    ],
+    "conflicts": []
+  }
+}
