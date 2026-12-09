@@ -39,6 +39,7 @@ type Finding = {
   project: string
   evidence: string[]
   target: string
+  targetRun?: string
   supervisor: string
   due: number
 }
@@ -49,9 +50,9 @@ const immediate = -Infinity
 
 export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[] {
   const findings = new Map<string, Finding>()
-  const add = (project: Project, condition: Condition, evidence: string[], due = immediate, target = project.supervisor) => {
+  const add = (project: Project, condition: Condition, evidence: string[], due = immediate, target = project.supervisor, targetRun?: string) => {
     const key = JSON.stringify([condition, ...evidence])
-    if (!findings.has(key)) findings.set(key, { condition, key, project: project.id, evidence, target, supervisor: project.supervisor, due })
+    if (!findings.has(key)) findings.set(key, { condition, key, project: project.id, evidence, target, targetRun, supervisor: project.supervisor, due })
   }
   for (const project of projects) {
     const agents = new Map(project.agents.map(agent => [agent.terminalId, agent]))
@@ -95,7 +96,7 @@ export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[
         const agent = agents.get(registration.from)!
         if (!row.read) {
           add(project, 'a', [row.id], waiting(agent) && row.at > agent.stateStartedAt
-            ? agent.stateStartedAt + thresholdMs : Infinity, registration.from)
+            ? agent.stateStartedAt + thresholdMs : Infinity, registration.from, registration.run)
         }
         if (row.thread) {
           const previous = replies.get(row.thread)

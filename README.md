@@ -26,12 +26,18 @@ Para retirar el plugin de desarrollo, ejecutá `orca plugin dev unload . --json`
 
 La barra de estado muestra el total de preguntas abiertas. El vigía reevalúa los proyectos cuando
 Orca informa un cambio de estado y en el próximo vencimiento. **Umbral de espera** vale 15 minutos
-por defecto. **Solo registrar despertares** viene activado. Los hallazgos y su ruta aparecen en
-`orca plugin logs local.supervisar-orca`.
+por defecto. **Solo registrar despertares** (`dryRun`) viene activado. Para habilitar los envíos,
+desactivá esa opción en **Configuración → Plugins → Supervisar**. Los hallazgos y su ruta aparecen
+en `orca plugin logs local.supervisar-orca`.
 
-Orca solo admite envíos a pestañas del workspace enfocado. El vigía comprueba el estado de
-la pestaña y del workspace antes de enviar. Si puede, deriva al supervisor cuando la pestaña
-está ocupada, bloqueada o en un workspace que muestra un diálogo de permisos.
+El vigía verifica la pestaña y su estado en el workspace de destino, incluso en segundo plano.
+Si la pestaña desapareció, está ocupada, bloqueada o muestra un diálogo de permisos, busca un
+supervisor disponible. Envía un correo de Orca de tipo `handoff` al run elegido desde una terminal
+temporal del plugin. El asunto empieza con `vigía:` y el cuerpo contiene los IDs de evidencia.
+La causa queda registrada cuando el comando confirma el envío. El envío por correo permite
+llegar a workspaces en segundo plano. El host de Orca restringe
+[`terminal.sendText`](https://github.com/stablyai/orca/blob/9f7eeea4f87e80640d5db17f23b96cc337fdb648/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts#L199)
+al workspace enfocado.
 
 ## Permisos
 
@@ -39,7 +45,7 @@ está ocupada, bloqueada o en un workspace que muestra un diálogo de permisos.
 | --- | --- |
 | `workspace:read` | Descubrir proyectos Git locales y un workspace local donde abrir la terminal de lectura. |
 | `agent:read` | Recibir cambios de estado y programar la actualización. |
-| `terminal:send` | Ejecutar la lectura en una terminal temporal y enviar el aviso del vigía cuando está habilitado. |
+| `terminal:send` | Abrir y cerrar terminales temporales para leer estado y enviar correo cuando está habilitado. |
 | `terminal:read` | Leer el resultado de la terminal temporal. |
 | `storage:own` | Recordar las causas ya notificadas mientras sigan presentes. |
 | `settings:own` | Leer la ruta de la skill, el umbral y el modo de prueba. |

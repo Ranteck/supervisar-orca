@@ -99,6 +99,9 @@ def read_mail(marker):
         orchestrators = {"run:" + item["run"] for item in altas.values()}
         mail = []
         for row in rows:
+            # Wake notices must not become new causes in the next scan.
+            if row["subject"].startswith("vigía:"):
+                continue
             sender, to, read = row["from_handle"], row["to_handle"], row["read"]
             is_reply = row["subject"].startswith("Re:") and to in orchestrators
             incoming = to in registered and not read
@@ -238,17 +241,19 @@ function decodeFrame(lines: string[], end: number, marker: string, code: string)
 
 async function readFrames(orca: OrcaWorkerApi, terminalId: string, marker: string, count: number) {
   const results = new Map<number, Frame>()
-  const deadline = performance.now() + 23_000 * count
+  const deadline = performance.now() + 23_000 * Math.max(1, count)
   const frame = new RegExp('^(' + marker + '_(\\d+))_END (.*)$')
   while (performance.now() < deadline) {
     const { lines } = await orca.host.call('terminal.read', { terminalId, maxLines: 2000 })
     const normalized = lines.map(line => line.trim())
     for (const [end, line] of normalized.entries()) {
-      if (line === marker + '_END 0') {
-        return { results, missing: new SourceError('leer estado', 'invalid_frame', 'La salida de estado llegó incompleta o con formato inválido.') }
-      }
       if (line.startsWith(marker + '_END ')) {
-        throw new SourceError('leer estado', 'terminal_command_failed', 'No se pudo ejecutar la lectura de estado.')
+        const code = line.slice(marker.length + '_END '.length)
+        if (!/^\d{1,3}$/.test(code)) {
+          throw new SourceError('leer terminal temporal', 'invalid_frame', 'La terminal devolvió un código de salida inválido.')
+        }
+        return { exitCode: Number(code), results,
+          missing: new SourceError('leer estado', 'invalid_frame', 'La salida de estado llegó incompleta o con formato inválido.') }
       }
       const match = line.match(frame)
       if (!match) continue
@@ -269,14 +274,44 @@ async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: str
   const bootstrap = 'import base64,sys,zlib; exec(zlib.decompress(base64.b64decode(sys.argv.pop(1))))'
   const run = ['python3', '-u', '-c', bootstrap, code, skill, marker, JSON.stringify(roots), watch ? '1' : '0'].map(quote).join(' ')
   const command = 'sh -c ' + quote(run + ' || printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
+  return withTemporaryTerminal(orca, workspaceId, 'Supervisar · lectura', command, own, async terminalId => {
+    const batch = await readFrames(orca, terminalId, marker, roots.length + Number(watch))
+    if (batch.exitCode) {
+      throw new SourceError('leer estado', 'terminal_command_failed', 'No se pudo ejecutar la lectura de estado.')
+    }
+    return batch
+  })
+}
+
+export async function sendWake(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
+  run: string, subject: string, evidence: string[], markSent: () => Promise<unknown>
+) {
+  const marker = 'VIGIA_' + randomUUID().replaceAll('-', '')
+  const args = ['orca', 'orchestration', 'send', '--type', 'handoff', '--to', 'run:' + run,
+    '--subject', subject, '--body', evidence.join(' ')]
+  const command = 'sh -c ' + quote(args.map(quote).join(' ') + ' >/dev/null 2>&1; printf "\n%s %s\n" ' + quote(marker + '_END') + ' "$?"')
+  return withTemporaryTerminal(orca, workspaceId, 'Supervisar · vigía', command, own, async terminalId => {
+    const batch = await readFrames(orca, terminalId, marker, 0)
+    if (batch.exitCode === undefined) throw batch.missing
+    // Record delivery before cleanup, whose failure cannot undo a successful send.
+    if (batch.exitCode === 0) await markSent()
+    return batch.exitCode
+  })
+}
+
+async function withTemporaryTerminal<T>(
+  orca: OrcaWorkerApi, workspaceId: string, title: string, command: string,
+  own: Set<string>, read: (terminalId: string) => Promise<T>
+): Promise<T> {
   let operation = 'abrir terminal temporal'
   let terminalId: string | undefined
   let failure: unknown
   try {
-    ({ terminalId } = await orca.host.call('terminal.create', { workspaceId, title: 'Supervisar · lectura', command }))
+    ({ terminalId } = await orca.host.call('terminal.create', { workspaceId, title, command }))
     own.add(terminalId)
     operation = 'leer terminal temporal'
-    return await readFrames(orca, terminalId, marker, roots.length + Number(watch))
+    return await read(terminalId)
   } catch (cause) {
     failure = cause instanceof SourceError ? cause : new SourceError(operation, 'terminal_host_error',
       'Orca no pudo ' + operation + '.', cause)

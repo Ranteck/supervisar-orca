@@ -4,14 +4,17 @@ import * as main from '../src/worker.ts'
 
 const minute = 60_000
 const cases = [
-  { name: 'notifies the supervisor and does not repeat at 30 minutes', state: 'waiting', question: true, target: 'term_sup' },
+  { name: 'notifies the supervisor and does not repeat at 30 minutes', state: 'waiting', question: true, target: 'run_alpha' },
   { name: 'schedules the first deadline without an agent event', state: 'waiting', age: 14,
-    question: true, deadline: true, target: 'term_sup' },
-  { name: 'wakes the tab for an unread reply', state: 'waiting', target: 'term_orq' },
+    question: true, deadline: true, target: 'run_alpha' },
+  { name: 'mails an orchestrator in an unfocused workspace once', state: 'waiting', target: 'run_orq' },
   { name: 'does not wake a working tab after 40 minutes', state: 'working', age: 40 },
-  { name: 'routes a blocked tab to the supervisor', state: 'blocked', target: 'term_sup' },
+  { name: 'routes a blocked tab to the supervisor', state: 'blocked', target: 'run_alpha' },
   { name: 'avoids a workspace reporting a permission dialog', state: 'waiting', permission: true },
-  { name: 'avoids the plugin terminal', state: 'waiting', own: true, target: 'term_sup' },
+  { name: 'avoids the plugin terminal', state: 'waiting', own: true, target: 'run_alpha' },
+  { name: 'routes a disappeared tab to the supervisor', state: 'waiting', missing: true, target: 'run_alpha' },
+  { name: 'sends no mail when both destination tabs have disappeared', state: 'waiting', missing: true, noSupervisor: true },
+  { name: 'a failed send leaves the cause unmarked for retry', state: 'waiting', failed: true, target: 'run_orq' },
   { name: 'dry run logs the intended route', state: 'waiting', dryRun: true }
 ] as const
 
@@ -23,7 +26,7 @@ for (const fixture of cases) {
     mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
     const elapsed = mock.method(performance, 'now', () => Date.now() - now)
     let lines: string[] = []
-    const sent: { terminalId: string; text: string }[] = []
+    const sent: { run: string; subject: string; evidence: string }[] = []
     let question = 'question' in fixture
     const mail = [
       { id: 'msg_alta', kind: 'alta', from: terminalId, to: 'run:run_alpha', run: 'run_orq',
@@ -34,7 +37,7 @@ for (const fixture of cases) {
     const host = mockHost({
       capabilities: ['workspace:read', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own'],
       results: {
-        'settings.get': { settings: { dryRun: 'dryRun' in fixture } },
+        'settings.get': { settings: 'dryRun' in fixture ? {} : { dryRun: false } },
         'project.list': { projects: [{ id: 'alpha', name: 'alpha', kind: 'git', path: '/alpha', hostId: 'local' }], truncated: false },
         'workspace.list': { workspaces: [{ id: 'ws', projectId: 'alpha', path: '/alpha', name: 'alpha',
           hostId: 'local', kind: 'worktree', branch: 'main', status: { state: 'permission' in fixture ? 'permission' : 'active', unread: false, terminalCount: 2, lastActivityAt: now } }],
@@ -44,6 +47,18 @@ for (const fixture of cases) {
           { terminalId, title: 'orq-feature', agent: 'claude', state: fixture.state, stateStartedAt: now - age * minute }
         ] },
         'terminal.create': ({ command }: { command: string }) => {
+          const wake = command.match(/VIGIA_[0-9a-f]{32}/)?.[0]
+          if (wake) {
+            assert.match(command, /orca.*orchestration.*send.*--type.*handoff/)
+            const run = command.match(/run:(run_[a-z]+)/)?.[1]
+            const evidence = command.match(/msg_(reply|question)/)?.[0]
+            assert.ok(run && evidence)
+            assert.match(command, /vigía: espera vencida/)
+            assert.equal(/private question|private options/.test(command), false)
+            sent.push({ run, subject: 'vigía: espera vencida', evidence })
+            lines = [wake + ('failed' in fixture && sent.length === 1 ? '_END 1' : '_END 0')]
+            return { terminalId: 'term_wake' }
+          }
           const marker = command.match(/SUPERVISAR_[0-9a-f]{32}/)?.[0]
           assert.ok(marker)
           const frame = (key: string, data: unknown) => [
@@ -58,11 +73,11 @@ for (const fixture of cases) {
         },
         'terminal.read': () => ({ lines, truncated: false }),
         'terminal.close': { closed: true },
-        'workspace.readContext': { workspaceId: 'ws', branch: 'main', displayName: 'alpha',
-          terminals: [{ id: 'term_sup' }, { id: terminalId }] },
-        'terminal.sendText': (params: { terminalId: string; text: string }) => {
-          sent.push(params)
-          return { accepted: true }
+        'workspace.readContext': { workspaceId: 'other', branch: 'main', displayName: 'other', terminals: [] },
+        'terminal.list': ({ workspaceId }: { workspaceId: string }) => {
+          assert.equal(workspaceId, 'ws')
+          return { terminals: [...('noSupervisor' in fixture ? [] : [{ id: 'term_sup' }]),
+            ...('missing' in fixture ? [] : [{ id: terminalId }])], truncated: false }
         }
       }
     })
@@ -79,23 +94,26 @@ for (const fixture of cases) {
         await worker.request('pendientes')
         assert.equal(host.callsOf('project.list').length, 2)
       }
-      assert.deepEqual(sent.map(call => call.terminalId),
+      assert.deepEqual(sent.map(call => call.run),
         target ? [target] : [], JSON.stringify(worker.logs))
       if (target) {
-        assert.equal(sent[0].text, 'vigía: espera vencida · ' + (question ? 'msg_question' : 'msg_reply'))
-        assert.equal(Object.keys(host.data().storage).length, 1)
+        assert.equal(sent[0].evidence, question ? 'msg_question' : 'msg_reply')
+        assert.equal(Object.keys(host.data().storage).length, 'failed' in fixture ? 0 : 1)
+        if ('failed' in fixture) assert.ok(worker.logs.some(line => line.includes('"exitCode":1')), JSON.stringify(worker.logs))
       } else {
         assert.deepEqual(host.data().storage, {})
       }
-      if ('dryRun' in fixture) assert.ok(worker.logs.some(line => line.includes('dry_run') && line.includes('msg_reply')), JSON.stringify(worker.logs))
+      if ('dryRun' in fixture) assert.ok(worker.logs.some(line => line.includes('dry_run') && line.includes('msg_reply') && line.includes('run_orq')), JSON.stringify(worker.logs))
       mock.timers.tick(13 * minute)
       await worker.request('pendientes')
-      assert.equal(host.callsOf('terminal.sendText').length, target ? 1 : 0)
+      assert.equal(host.callsOf('terminal.sendText').length, 0)
+      assert.equal(sent.length, 'failed' in fixture ? 2 : target ? 1 : 0)
+      if ('failed' in fixture) assert.equal(Object.keys(host.data().storage).length, 1)
       if (question && 'target' in fixture) {
         await worker.deactivate()
         worker = await mountWorker(main, { host })
         await worker.request('pendientes')
-        assert.equal(host.callsOf('terminal.sendText').length, 1)
+        assert.equal(sent.length, 1)
         question = false
         mock.timers.tick(minute)
         await worker.request('pendientes')

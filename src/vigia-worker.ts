@@ -1,5 +1,5 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { snapshot } from './fuentes'
+import { sendWake, type snapshot } from './fuentes'
 import { causes, evaluar } from './vigia'
 
 type Source = Awaited<ReturnType<typeof snapshot>>
@@ -10,13 +10,13 @@ const labels = {
 }
 
 export async function vigilar(
-  orca: OrcaWorkerApi, source: Source, own: ReadonlySet<string>,
+  orca: OrcaWorkerApi, source: Source, own: Set<string>,
   current: (terminal: string) => boolean, id: string
 ): Promise<number | undefined> {
   const { view, settings, watched, projects, mail, complete } = source
   const dryRun = settings.dryRun !== false
   let operation = 'statusBar.update'
-  const notices: { condition: string; evidence: string[]; target?: string; outcome: string }[] = []
+  const notices: { condition: string; evidence: string[]; target?: string; run?: string; outcome: string; exitCode?: number }[] = []
   let code: string | undefined
   try {
     await orca.host.call('statusBar.update', {
@@ -60,42 +60,31 @@ export async function vigilar(
         if (!terminal || own.has(terminal) || !current(terminal)) continue
         const row = scanned.find(entry => entry.agents.some(agent => agent.terminalId === terminal))
         if (!row) continue
-        operation = 'workspace.readContext'
-        const context = await orca.host.call('workspace.readContext', {})
-        if (!context?.terminals.some(tab => tab.id === terminal)) {
-          notice.outcome = 'outside_focused_workspace'
-          continue
-        }
-        if (!dryRun) {
-          // Reserve before input because a failed host response can follow a delivered Enter.
-          operation = 'storage.set'
-          await orca.host.call('storage.set', { key: prefix + finding.key, value: true })
-        }
         operation = 'comprobar estado antes de enviar'
-        const [{ agents }, { workspaces }] = await Promise.all([
+        const [{ terminals }, { agents }, { workspaces }] = await Promise.all([
+          orca.host.call('terminal.list', { workspaceId: row.workspace.id }),
           orca.host.call('agents.list', { workspaceId: row.workspace.id }),
           orca.host.call('workspace.list', { includeStatus: true })
         ])
         const agent = agents.find(agent => agent.terminalId === terminal)
         const status = workspaces.find(workspace => workspace.id === row.workspace.id)?.status
-        if (!agent || !status || status.state === 'permission' ||
-            agent.state === 'working' || agent.state === 'blocked' || !current(terminal)) {
-          if (!dryRun) {
-            operation = 'storage.delete'
-            await orca.host.call('storage.delete', { key: prefix + finding.key })
-          }
-          notice.outcome = 'no_safe_target'
-          continue
-        }
+        if (!terminals.some(tab => tab.id === terminal) || !agent || !status || status.state === 'permission' ||
+            agent.state === 'working' || agent.state === 'blocked' || own.has(terminal) || !current(terminal)) continue
+        const run = terminal === finding.supervisor
+          ? projects.find(project => project.id === finding.project)?.run
+          : finding.targetRun
+        if (!run) continue
         notice.target = terminal
+        notice.run = run
         if (dryRun) {
           notice.outcome = 'dry_run'
           break
         }
-        operation = 'terminal.sendText'
-        const text = 'vigía: ' + labels[finding.condition] + ' · ' + finding.evidence.join(' ')
-        const { accepted } = await orca.host.call('terminal.sendText', { terminalId: terminal, text, enter: true })
-        notice.outcome = accepted ? 'sent' : 'refused'
+        operation = 'orca orchestration send'
+        const exitCode = await sendWake(orca, row.workspace.id, own, run, 'vigía: ' + labels[finding.condition],
+          finding.evidence, () => orca.host.call('storage.set', { key: prefix + finding.key, value: true }))
+        notice.outcome = exitCode === 0 ? 'sent' : 'send_failed'
+        if (exitCode !== 0) notice.exitCode = exitCode
         break
       }
     }
@@ -104,7 +93,7 @@ export async function vigilar(
   } catch {
     code = 'host_call_failed'
   } finally {
-    orca.log(JSON.stringify({ event: 'vigia.refresh', id, outcome: code ? 'error' : complete ? 'success' : 'degraded',
+    orca.log(JSON.stringify({ event: 'vigia.refresh', id, outcome: code ? 'error' : complete && !notices.some(notice => notice.outcome === 'send_failed') ? 'success' : 'degraded',
       projects: projects.length, dryRun, notices, ...(code && { operation, code }) }))
   }
 }
