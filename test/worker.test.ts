@@ -1,6 +1,6 @@
 import { mock } from 'node:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -16,9 +16,18 @@ test('the manifest grants only the permissions the panel uses', () => {
   assert.deepEqual(manifest.contributes.events, [{ on: 'agent.status.changed' }])
 })
 
+test('plugin sources avoid direct process and filesystem imports', () => {
+  const sources = new URL('../src/', import.meta.url)
+  for (const file of readdirSync(sources, { recursive: true, encoding: 'utf8' })) {
+    if (!/\.tsx?$/.test(file)) continue
+    const source = readFileSync(new URL(file, sources), 'utf8')
+    assert.equal(source.match(/['"]node:(?:child_process|fs)(?:\/[^'"]*)?['"]/), null, file)
+  }
+})
+
 test('reads questions, times and conflicts, isolates failures, and reconstructs after restart', async () => {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-orca-'))
-  const projects = ['alpha', 'beta', 'broken', 'unregistered', 'folder'].map(name => {
+  const projects = ['alpha', 'broken', 'beta', 'unregistered', 'folder'].map(name => {
     const path = join(root, name)
     mkdirSync(path)
     const kind = name === 'folder' ? 'folder' : 'git'
@@ -29,55 +38,58 @@ test('reads questions, times and conflicts, isolates failures, and reconstructs 
     }
     return { id: name, name, kind, path, hostId: 'local' }
   })
-  let answered = false
+  mkdirSync(join(root, 'scripts'))
+  writeFileSync(join(root, 'scripts/estado'), `import pathlib, sys
+assert sys.argv[1:] == ["--json"]
+if pathlib.Path.cwd().name == "broken":
+    sys.exit(7)
+print(pathlib.Path("estado.json").read_text())
+`)
+  for (const name of ['alpha', 'beta']) {
+    writeFileSync(join(root, name, 'estado.json'), JSON.stringify(fixture[name]))
+  }
+  let lines: string[]
   const host = mockHost({
     capabilities,
     results: {
+      'settings.get': { settings: { skillPath: root } },
       'project.list': { projects, truncated: false },
-      'workspace.list': { workspaces: projects.map(p => ({ id: p.id, projectId: p.id, path: p.path, name: p.name, kind: 'worktree', branch: null, hostId: 'local' })), truncated: false },
-      'terminal.create': ({ workspaceId, command }: { workspaceId: string; command: string }) => {
-        const end = command.match(/SUPERVISAR_[a-f0-9]+_END/)
-        assert.ok(end)
-        const begin = end[0].replace('_END', '_BEGIN')
-        return { terminalId: workspaceId + ':' + begin }
+      'workspace.list': { workspaces: [
+        { id: 'remote', projectId: null, path: root, name: 'remote', kind: 'folder', branch: null, hostId: 'ssh:fixture' },
+        { id: 'local-folder', projectId: null, path: root, name: 'local folder', kind: 'folder', branch: null, hostId: null }
+      ], truncated: false },
+      'terminal.create': ({ command, workspaceId }: { command: string; workspaceId: string }) => {
+        assert.equal(workspaceId, 'local-folder')
+        lines = execFileSync('sh', ['-c', command], { cwd: root, encoding: 'utf8' }).trimEnd().split('\n')
+        return { terminalId: 'fixture-terminal' }
       },
-      'terminal.read': ({ terminalId }: { terminalId: string }) => {
-        const [name, begin] = terminalId.split(':')
-        const end = begin.replace('_BEGIN', '_END')
-        if (name === 'broken') return { lines: [end + ' 7'], truncated: false }
-        const report = { ...fixture[name] }
-        if (name === 'alpha' && answered) report.questions = []
-        const encoded = Buffer.from(JSON.stringify(report)).toString('base64')
-        const lines = encoded.match(/.{1,31}/g)
-        assert.ok(lines)
-        return { lines: ['shell startup', begin, ...lines, end + ' 0'], truncated: false }
-      },
+      'terminal.read': () => ({ lines: ['shell startup', ...lines], truncated: false }),
       'terminal.close': { closed: true }
     }
   })
   try {
     const first = await mountWorker(main, { host, events: ['agent.status.changed'] })
     const view = await first.request('pendientes')
-    assert.deepEqual(view.projects.map(row => row.name), ['alpha', 'beta', 'broken'])
+    assert.deepEqual(view.projects.map(row => row.name), ['alpha', 'broken', 'beta'])
     assert.deepEqual(view.projects.flatMap(row => row.questions.map(q => q.created_at)),
       ['2026-12-08T13:00:00Z', '2026-12-08T14:00:00Z'])
     assert.equal(view.projects[0].questions[0].options, fixture.alpha.questions[0].options)
     assert.equal(view.projects[0].conflicts[0].question, fixture.alpha.conflicts[0].question)
     assert.equal(JSON.stringify(view).includes('mensaje ajeno'), false)
-    assert.ok(view.projects[2].error)
-    assert.match(view.projects[2].error, /estado.*7/i)
-    assert.equal(host.callsOf('terminal.close').length, 3)
+    assert.ok(view.projects[1].error)
+    assert.match(view.projects[1].error, /estado.*7/i)
+    assert.equal(host.callsOf('terminal.close').length, 1)
     assert.equal(first.refusals.length, 0)
     assert.equal(first.logs.some(line => line.includes('degraded') && line.includes('estado_exit')), true)
     assert.deepEqual(await first.request('pendientes'), view)
-    assert.equal(host.callsOf('terminal.create').length, 3)
+    assert.equal(host.callsOf('terminal.create').length, 1)
     await first.deactivate()
 
     const restarted = await mountWorker(main, { host })
     assert.deepEqual(await restarted.request('pendientes'), view)
     await restarted.deactivate()
 
-    answered = true
+    writeFileSync(join(root, 'alpha/estado.json'), JSON.stringify({ ...fixture.alpha, questions: [] }))
     const updated = await mountWorker(main, { host })
     const next = await updated.request('pendientes')
     assert.deepEqual(next.projects[0].questions, [])

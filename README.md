@@ -26,13 +26,13 @@ Para retirar el plugin de desarrollo, ejecutá `orca plugin dev unload . --json`
 
 | Permiso | Uso |
 | --- | --- |
-| `workspace:read` | Descubrir proyectos Git locales y un workspace donde abrir la terminal de cada proyecto. |
+| `workspace:read` | Descubrir proyectos Git locales y un workspace local donde abrir la terminal de lectura. |
 | `agent:read` | Recibir cambios de estado y programar la actualización. |
 | `terminal:send` | Crear una terminal temporal con su comando inicial y cerrarla al terminar. |
 | `terminal:read` | Leer el resultado de la terminal temporal. |
 | `settings:own` | Leer la ruta configurada de la skill. |
 
-El worker confiable de Orca comprueba `supervisar/run` en el directorio común de Git. Ejecuta `estado --json` desde el directorio del proyecto y muestra exclusivamente las preguntas y los conflictos que devuelve. Un error o una salida que no entra en el búfer aparece en ese proyecto. El worker conserva la última vista en memoria durante la ventana de refresco. El plugin funciona en Orca de escritorio y usa las bandejas de Orca como fuente.
+Cada lectura usa una terminal temporal para todos los proyectos Git locales. Se abre en el primer workspace local que devuelve Orca, incluido un workspace de carpeta: la terminal aloja el comando y cada consulta usa su propio directorio de trabajo. El comando comprueba `supervisar/run` en el directorio común de cada repo y ejecuta `estado --json` en los registrados. El panel muestra las preguntas y los conflictos que devuelve. Un error o una salida que no entra en el búfer aparece en ese proyecto. El worker conserva la última vista en memoria durante la ventana de refresco. El plugin funciona en Orca de escritorio y usa las bandejas de Orca como fuente.
 
 ## Pruebas
 
