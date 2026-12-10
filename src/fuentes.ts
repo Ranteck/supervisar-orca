@@ -3,7 +3,7 @@ import { isAbsolute } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Conflict, ProjectView, Question, Snapshot } from './protocol'
+import type { Conflict, Fallen, ProjectView, Question, Snapshot } from './protocol'
 import type { Mail, Project } from './vigia'
 
 const defaultSkill = '~/.claude/skills/supervisar'
@@ -50,6 +50,8 @@ def read_project(root, marker):
                 key: [{field: item[field] for field in fields + extra} for item in report[key]]
                 for key, extra in (("questions", ()), ("conflicts", ("supervisor_answers", "tab_answers")))
             }
+            fields = ("run", "msg_id", "created_at", "session", "profile", "worktree", "status")
+            data["caidos"] = [{field: item[field] for field in fields} for item in report.get("caidos", [])]
             if watch == "1":
                 current = run.read_text().strip()
                 terminal = run.with_name("terminal")
@@ -166,11 +168,30 @@ function question(row: Record<string, unknown>): Question {
   }
 }
 
-type Report = Pick<ProjectView, 'questions' | 'conflicts'> & { vigia?: Omit<Project, 'id' | 'name' | 'agents'> }
+type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos'> &
+  { vigia?: Omit<Project, 'id' | 'name' | 'agents'> }
+
+function fallen(value: unknown): Fallen {
+  const row = record(value)
+  const created_at = string(row.created_at)
+  const worktree = string(row.worktree)
+  const status = row.status === null ? null : string(row.status)
+  if (!Number.isFinite(Date.parse(created_at)) || !isAbsolute(worktree) || /[\x00-\x1f\x7f]/.test(worktree) ||
+      (status !== null && !/^[a-z][a-z-]*$/.test(status))) throw new TypeError('caidos')
+  const { session, profile } = row
+  return {
+    run: identifier(row.run, /^run_/), msg_id: identifier(row.msg_id, /^msg_/), created_at,
+    session: typeof session === 'string' && session.length >= 1 && session.length <= 110 &&
+      !/[^A-Za-z0-9_-]/.test(session) ? session : null,
+    profile: profile === 'claude' || profile === 'claude-personal' ? profile : null,
+    worktree, status
+  }
+}
 
 function parseReport(data: Record<string, unknown>): Report {
   const rows = list(data.questions).map(record)
   const report: Report = {
+    caidos: list(data.caidos === undefined ? [] : data.caidos).map(fallen),
     questions: rows.map(question),
     conflicts: list(data.conflicts).map((value): Conflict => {
       const row = record(value)
@@ -186,6 +207,7 @@ function parseReport(data: Record<string, unknown>): Report {
     report.vigia = {
       run: identifier(meta.run, /^run_/),
       supervisor: meta.supervisor === '' ? '' : identifier(meta.supervisor, /^term_/),
+      caidos: report.caidos,
       questions: rows.flatMap(row => row.run == null ? [] : [{
         id: identifier(row.msg_id, /^msg_/), run: identifier(row.run, /^run_/)
       }])
@@ -196,7 +218,7 @@ function parseReport(data: Record<string, unknown>): Report {
 
 function identifier(value: unknown, prefix: RegExp): string {
   const id = string(value)
-  if (!prefix.test(id) || !/^[A-Za-z0-9_-]{1,110}$/.test(id)) throw new TypeError('identifier')
+  if (!prefix.test(id) || id.length > 110 || /[^A-Za-z0-9_-]/.test(id)) throw new TypeError('identifier')
   return id
 }
 
@@ -360,7 +382,7 @@ export async function snapshot(orca: OrcaWorkerApi, failures: { operation: strin
   view.projects = local.flatMap((project, index): ProjectView[] => {
     const result = batch.results.get(index)
     if (result === null) return []
-    const row = { id: project.id, name: project.name, questions: [], conflicts: [] }
+    const row = { id: project.id, name: project.name, questions: [], conflicts: [], caidos: [] }
     const outcome = result ?? batch.missing
     if (outcome instanceof SourceError) {
       failures.push({ operation: outcome.operation, code: outcome.code })

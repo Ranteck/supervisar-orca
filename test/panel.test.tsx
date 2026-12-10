@@ -11,8 +11,8 @@ test('renders project questions and ages, separates conflicts, and updates when 
       pendientes: () => ({
         incomplete: false,
         projects: [
-          { id: 'alpha', name: 'alpha', questions: answered ? [] : alpha.questions, conflicts: alpha.conflicts },
-          { id: 'beta', name: 'beta', questions: beta.questions, conflicts: [] }
+          { id: 'alpha', name: 'alpha', questions: answered ? [] : alpha.questions, conflicts: alpha.conflicts, caidos: alpha.caidos },
+          { id: 'beta', name: 'beta', questions: beta.questions, conflicts: [], caidos: [] }
         ]
       })
     }
@@ -23,8 +23,11 @@ test('renders project questions and ages, separates conflicts, and updates when 
     assert.ok(ui.find({ text: 'a) CSV · b) JSON' }))
     assert.ok(ui.find({ text: '¿Cuándo hacemos backup?' }))
     assert.ok(ui.find({ text: 'Conflictos' }))
+    assert.ok(ui.find({ text: 'pestaña registrada ausente' }))
+    assert.ok(ui.find({ text: 'run_lost · session-1 · claude' }))
     assert.deepEqual(ui.findAll({ type: 'RelativeTime' }).map(node => node.props.at), [
       Date.parse(alpha.questions[0].created_at),
+      Date.parse(alpha.caidos[0].created_at),
       Date.parse(alpha.conflicts[0].created_at),
       Date.parse(beta.questions[0].created_at)
     ])

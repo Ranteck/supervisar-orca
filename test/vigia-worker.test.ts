@@ -15,7 +15,13 @@ const cases = [
   { name: 'routes a disappeared tab to the supervisor', state: 'waiting', missing: true, target: 'run_alpha' },
   { name: 'sends no mail when both destination tabs have disappeared', state: 'waiting', missing: true, noSupervisor: true },
   { name: 'a failed send leaves the cause unmarked for retry', state: 'waiting', failed: true, target: 'run_orq' },
-  { name: 'dry run logs the intended route', state: 'waiting', dryRun: true }
+  { name: 'dry run logs the intended route', state: 'waiting', dryRun: true },
+  { name: 'notifies of a fallen orchestrator on startup without events or requests',
+    state: 'waiting', caido: true, target: 'run_alpha' },
+  { name: 'dry run records the fallen orchestrator notice without sending',
+    state: 'waiting', caido: true, dryRun: true },
+  { name: 'keeps the fallen orchestrator in the panel when the supervisor tab is absent',
+    state: 'waiting', caido: true, noSupervisor: true }
 ] as const
 
 for (const fixture of cases) {
@@ -28,7 +34,8 @@ for (const fixture of cases) {
     let lines: string[] = []
     const sent: { run: string; subject: string; evidence: string }[] = []
     let question = 'question' in fixture
-    const mail = [
+    const caido = 'caido' in fixture
+    const mail = caido ? [] : [
       { id: 'msg_alta', kind: 'alta', from: terminalId, to: 'run:run_alpha', run: 'run_orq',
         intent: 'intent/feature/intent.md', date: new Date(now - 45 * minute).toISOString(), read: true },
       ...question ? [] : [{ id: 'msg_reply', kind: 'reply', from: 'term_sup', to: 'run:run_orq',
@@ -51,11 +58,13 @@ for (const fixture of cases) {
           if (wake) {
             assert.match(command, /orca.*orchestration.*send.*--type.*handoff/)
             const run = command.match(/run:(run_[a-z]+)/)?.[1]
-            const evidence = command.match(/msg_(reply|question)/)?.[0]
+            const evidence = caido
+              ? command.match(/run: run_lost sesión: sin sesión perfil: sin perfil/)?.[0]
+              : command.match(/msg_(reply|question)/)?.[0]
             assert.ok(run && evidence)
-            assert.match(command, /vigía: espera vencida/)
+            assert.match(command, caido ? /vigía: orquestador caído/ : /vigía: espera vencida/)
             assert.equal(/private question|private options/.test(command), false)
-            sent.push({ run, subject: 'vigía: espera vencida', evidence })
+            sent.push({ run, subject: caido ? 'vigía: orquestador caído' : 'vigía: espera vencida', evidence })
             lines = [wake + ('failed' in fixture && sent.length === 1 ? '_END 1' : '_END 0')]
             return { terminalId: 'term_wake' }
           }
@@ -67,7 +76,10 @@ for (const fixture of cases) {
           lines = [...frame(marker + '_0', { questions: question ? [{
             msg_id: 'msg_question', orchestrator: 'orq-feature', created_at: new Date(now - age * minute).toISOString(),
             question: 'private question', options: 'private options', run: 'run_orq'
-          }] : [], conflicts: [], vigia: { run: 'run_alpha', supervisor: 'term_sup' } }),
+          }] : [], conflicts: [], vigia: { run: 'run_alpha', supervisor: 'term_sup' },
+          caidos: caido ? [{ run: 'run_lost', msg_id: 'msg_lost',
+            created_at: new Date(now - age * minute).toISOString(), session: 'bad/session',
+            profile: 'bad profile', worktree: '/alpha/lost', status: 'inactive' }] : [] }),
           ...frame(marker + '_1', mail), marker + '_END 0']
           return { terminalId: 'term_read' }
         },
@@ -83,7 +95,13 @@ for (const fixture of cases) {
     })
     let worker = await mountWorker(main, { host, events: ['agent.status.changed'] })
     try {
-      await worker.request('pendientes')
+      if (caido) {
+        mock.timers.tick(5_000)
+        // Drain the startup timer's async host calls without requesting the panel.
+        await new Promise<void>(resolve => setImmediate(resolve))
+      } else {
+        await worker.request('pendientes')
+      }
       const target = 'target' in fixture ? fixture.target : undefined
       assert.equal(worker.logs.some(line => line.includes('host_call_failed')), false, JSON.stringify(worker.logs))
       if ('deadline' in fixture) {
@@ -97,15 +115,18 @@ for (const fixture of cases) {
       assert.deepEqual(sent.map(call => call.run),
         target ? [target] : [], JSON.stringify(worker.logs))
       if (target) {
-        assert.equal(sent[0].evidence, question ? 'msg_question' : 'msg_reply')
+        assert.equal(sent[0].evidence, caido ? 'run: run_lost sesión: sin sesión perfil: sin perfil'
+          : question ? 'msg_question' : 'msg_reply')
         assert.equal(Object.keys(host.data().storage).length, 'failed' in fixture ? 0 : 1)
         if ('failed' in fixture) assert.ok(worker.logs.some(line => line.includes('"exitCode":1')), JSON.stringify(worker.logs))
       } else {
         assert.deepEqual(host.data().storage, {})
       }
-      if ('dryRun' in fixture) assert.ok(worker.logs.some(line => line.includes('dry_run') && line.includes('msg_reply') && line.includes('run_orq')), JSON.stringify(worker.logs))
+      if ('dryRun' in fixture) assert.ok(worker.logs.some(line => line.includes('dry_run') &&
+        line.includes(caido ? 'run_lost' : 'msg_reply') && line.includes(caido ? '"condition":"f"' : 'run_orq')), JSON.stringify(worker.logs))
       mock.timers.tick(13 * minute)
-      await worker.request('pendientes')
+      const view = await worker.request('pendientes')
+      if (caido) assert.deepEqual(view.projects[0].caidos.map(item => item.run), ['run_lost'])
       assert.equal(host.callsOf('terminal.sendText').length, 0)
       assert.equal(sent.length, 'failed' in fixture ? 2 : target ? 1 : 0)
       if ('failed' in fixture) assert.equal(Object.keys(host.data().storage).length, 1)

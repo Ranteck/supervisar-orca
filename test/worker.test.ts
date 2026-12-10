@@ -75,6 +75,10 @@ print(pathlib.Path("estado.json").read_text())
       ['2026-12-08T13:00:00Z', '2026-12-08T14:00:00Z'])
     assert.equal(view.projects[0].questions[0].options, fixture.alpha.questions[0].options)
     assert.equal(view.projects[0].conflicts[0].question, fixture.alpha.conflicts[0].question)
+    assert.deepEqual(view.projects[0].caidos, [{
+      run: 'run_lost', msg_id: 'msg_alta', created_at: '2026-12-08T11:00:00Z', session: 'session-1',
+      profile: 'claude', worktree: '/alpha/lost', status: 'inactive'
+    }])
     assert.equal(JSON.stringify(view).includes('mensaje ajeno'), false)
     assert.ok(view.projects[1].error)
     assert.match(view.projects[1].error, /estado.*7/i)

@@ -6,8 +6,10 @@ const past = now - 17 * 60_000
 const sup = { terminalId: 'term_sup', title: 'sup-alpha', state: 'waiting' as const, stateStartedAt: now }
 const orq = { terminalId: 'term_orq', title: 'orq-feature', state: 'waiting' as const, stateStartedAt: past }
 const project = { id: 'alpha', name: 'alpha', run: 'run_alpha', supervisor: 'term_sup',
-  questions: [], agents: [sup, orq] }
+  questions: [], caidos: [], agents: [sup, orq] }
 const message = { id: 'msg_one', from: 'term_orq', to: 'run:run_alpha', at: past, read: true }
+const caido = { run: 'run_lost', msg_id: 'msg_alta', created_at: new Date(past).toISOString(),
+  session: 'session-1', profile: 'claude' as const, worktree: '/alpha/lost', status: 'inactive' }
 const cases = [
   { condition: 'a', project: { ...project, questions: [{ id: 'msg_one', run: 'run_orq' }] },
     mail: [{ ...message, kind: 'alta', run: 'run_orq', intent: 'intent/feature/intent.md' }],
@@ -19,7 +21,9 @@ const cases = [
   { condition: 'd', project, mail: [{ ...message, read: false }],
     negative: { ...project, agents: [{ ...sup, state: 'working' as const }, orq] } },
   { condition: 'e', project, mail: [{ ...message, from: 'term_sup', to: 'run:run_beta' }],
-    negative: { ...project, supervisor: 'term_other', agents: [orq] } }
+    negative: { ...project, supervisor: 'term_other', agents: [orq] } },
+  { condition: 'f', project: { ...project, caidos: [caido] }, mail: [],
+    negative: { ...project, agents: [], caidos: [caido] } }
 ] as const
 
 for (const fixture of cases) {
@@ -28,6 +32,11 @@ for (const fixture of cases) {
     const snapshot = { projects: [fixture.project, beta], mail: fixture.mail, thresholdMs: 900_000 }
     const output = evaluar(snapshot, now, new Set())
     assert.deepEqual(output.map(finding => finding.condition), [fixture.condition])
+    if (fixture.condition === 'f') {
+      assert.equal(output[0].key, JSON.stringify(['f', 'run_lost', 'msg_alta']))
+      assert.equal(output[0].target, 'term_sup')
+      assert.deepEqual(output[0].evidence, ['run: run_lost', 'sesión: session-1', 'perfil: claude'])
+    }
     assert.deepEqual(evaluar(snapshot, now, new Set(output.map(finding => finding.key))), [])
     assert.deepEqual(evaluar({ ...snapshot, projects: [fixture.negative, beta] }, now, new Set()), [])
   })

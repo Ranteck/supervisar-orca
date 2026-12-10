@@ -30,7 +30,8 @@ export default function activate(orca: OrcaWorkerApi) {
         const { view } = source
         recent = { view }
         orca.log(JSON.stringify({ event: 'panel.refresh', id, outcome: failures.length || view.incomplete ? 'degraded' : 'success',
-          projects: view.projects.length, failures }))
+          projects: view.projects.length, caidos: view.projects.reduce((sum, project) => sum + project.caidos.length, 0),
+          failures }))
         orca.panels.post('pendientes.changed', { ok: true })
         if (!stopped) deadline = await vigilar(orca, source, own, terminal => !stopped && !unsafe.get(terminal), id)
         return view

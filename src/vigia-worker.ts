@@ -6,7 +6,7 @@ type Source = Awaited<ReturnType<typeof snapshot>>
 const prefix = 'vigia:'
 const labels = {
   a: 'espera vencida', b: 'supervisores duplicados', c: 'orquestador huérfano',
-  d: 'traspaso pendiente o duplicado', e: 'mensaje entre proyectos'
+  d: 'traspaso pendiente o duplicado', e: 'mensaje entre proyectos', f: 'orquestador caído'
 }
 
 export async function vigilar(
@@ -54,7 +54,8 @@ export async function vigilar(
       }
     }
     for (const finding of evaluar(input, now, marked)) {
-      const notice: typeof notices[number] = { condition: finding.condition, evidence: finding.evidence, outcome: 'no_safe_target' }
+      const evidence = finding.condition === 'f' ? finding.evidence.slice(0, 1) : finding.evidence
+      const notice: typeof notices[number] = { condition: finding.condition, evidence, outcome: 'no_safe_target' }
       notices.push(notice)
       for (const terminal of new Set([finding.target, finding.supervisor])) {
         if (!terminal || own.has(terminal) || !current(terminal)) continue

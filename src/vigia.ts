@@ -1,3 +1,5 @@
+import type { Fallen } from './protocol'
+
 export type Agent = {
   terminalId: string | null
   title: string | null
@@ -24,6 +26,7 @@ export type Project = {
   supervisor: string
   agents: readonly Agent[]
   questions: readonly { id: string; run: string }[]
+  caidos: readonly Fallen[]
 }
 
 export type VigiaSnapshot = {
@@ -32,7 +35,7 @@ export type VigiaSnapshot = {
   thresholdMs: number
 }
 
-type Condition = 'a' | 'b' | 'c' | 'd' | 'e'
+type Condition = 'a' | 'b' | 'c' | 'd' | 'e' | 'f'
 type Finding = {
   condition: Condition
   key: string
@@ -50,14 +53,20 @@ const immediate = -Infinity
 
 export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[] {
   const findings = new Map<string, Finding>()
-  const add = (project: Project, condition: Condition, evidence: string[], due = immediate, target = project.supervisor, targetRun?: string) => {
-    const key = JSON.stringify([condition, ...evidence])
+  const add = (project: Project, condition: Condition, evidence: string[], due = immediate,
+    target = project.supervisor, targetRun?: string, identity = evidence) => {
+    const key = JSON.stringify([condition, ...identity])
     if (!findings.has(key)) findings.set(key, { condition, key, project: project.id, evidence, target, targetRun, supervisor: project.supervisor, due })
   }
   for (const project of projects) {
     const agents = new Map(project.agents.map(agent => [agent.terminalId, agent]))
     const supervisorRun = runHandle(project.run)
     const registered = agents.get(project.supervisor)
+    for (const { run, msg_id, session, profile } of project.caidos) {
+      add(project, 'f', ['run: ' + run, 'sesión: ' + (session ?? 'sin sesión'),
+        'perfil: ' + (profile ?? 'sin perfil')], registered ? immediate : Infinity,
+        project.supervisor, undefined, [run, msg_id])
+    }
     for (const agent of project.agents) {
       if (agent.title === 'sup-' + project.name && agent.terminalId && agent.terminalId !== project.supervisor) {
         add(project, 'b', [agent.terminalId, project.run])

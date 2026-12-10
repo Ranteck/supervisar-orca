@@ -11,11 +11,22 @@ export type Conflict = Question & {
   tab_answers: string[]
 }
 
+export type Fallen = {
+  run: string
+  msg_id: string
+  created_at: string
+  session: string | null
+  profile: 'claude' | 'claude-personal' | null
+  worktree: string
+  status: string | null
+}
+
 export type ProjectView = {
   id: string
   name: string
   questions: Question[]
   conflicts: Conflict[]
+  caidos: Fallen[]
   error?: string
 }
 

@@ -60,6 +60,13 @@ export default function Panel() {
       {project.error && <Text tone="danger">{project.error}</Text>}
       {!project.error && project.questions.length === 0 && <Text muted>Sin preguntas abiertas.</Text>}
       {project.questions.map(item => <Card key={item.msg_id}><QuestionCard item={item} /></Card>)}
+      {project.caidos.map(item => <Card key={item.msg_id}>
+        <Stack gap="xs">
+          <Badge tone="warning">pestaña registrada ausente</Badge>
+          <Text>{item.run} · {item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}</Text>
+          <RelativeTime at={Date.parse(item.created_at)} muted />
+        </Stack>
+      </Card>)}
       {project.conflicts.length > 0 && <Heading level={3}>Conflictos</Heading>}
       {project.conflicts.map(item => <Card key={item.msg_id}>
         <Stack gap="xs">
