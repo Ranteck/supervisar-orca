@@ -1,5 +1,7 @@
 # Supervisar para Orca
 
+> **Espejo:** este repositorio es un espejo de la carpeta `supervisar-orca/` en [Ranteck/project-supervisor](https://github.com/Ranteck/project-supervisor). Los cambios y pull requests se hacen allá; el resto de este README sigue valiendo para instalarlo suelto.
+
 **Preguntas pendientes** reúne las preguntas abiertas y los conflictos de los supervisores de los proyectos Git locales de Orca. Cada pregunta muestra el orquestador, el texto, las opciones y la antigüedad. Cuando `estado` detecta una respuesta o un cierre, la pregunta deja de aparecer en la siguiente lectura. Los conflictos se ven aparte con las respuestas en desacuerdo.
 
 El panel consulta al abrirse, al pulsar **Actualizar** o después de un cambio de estado de un agente. Los eventos se agrupan durante cinco segundos y el worker inicia como máximo una ronda por minuto. Si pedís otra lectura dentro de ese minuto, el panel conserva la vista anterior hasta que llegue la lectura programada. Reiniciar el worker fuerza una lectura nueva.
