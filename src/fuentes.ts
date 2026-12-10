@@ -88,17 +88,21 @@ def read_mail(marker):
     try:
         live = {row["handle"] for row in mail_rows(["terminal", "list"], "terminals")}
         rows = mail_rows(["orchestration", "inbox", "--full"], "messages")
-        altas = {}
+        altas, live_runs = {}, set()
         for row in rows:
             sender, subject = row["from_handle"], row["subject"]
-            if sender not in live or not subject.startswith("alta: "):
+            if not subject.startswith("alta: "):
                 continue
             fields = dict((key.strip(), value.strip()) for part in row["body"].split(" · ")
                           for key, sep, value in [part.partition(":")] if sep)
             run_id, intent = fields.get("run", ""), subject[6:]
             if re.fullmatch(r"run_[A-Za-z0-9_-]+", run_id) and re.fullmatch(r"intent/(?:[^/]+/)*intent[.]md", intent):
                 altas[row["id"]] = dict(kind="alta", run=run_id, intent=intent)
-        orchestrators = {"run:" + item["run"] for item in altas.values()}
+                if sender in live:
+                    live_runs.add(run_id)
+        altas = {msg: alta for msg, alta in altas.items() if alta["run"] in live_runs}
+        routes = {(row["from_handle"], row["to_handle"]) for row in rows if row["id"] in altas}
+        orchestrators = {"run:" + run for run in live_runs}
         mail = []
         for row in rows:
             # Wake notices must not become new causes in the next scan.
@@ -106,10 +110,10 @@ def read_mail(marker):
                 continue
             sender, to, read = row["from_handle"], row["to_handle"], row["read"]
             is_reply = row["subject"].startswith("Re:") and to in orchestrators
-            incoming = to in registered and not read
+            pending = not read and (sender, to) in routes
             cross_project = sender in registered and to in registered
             registration = altas.get(row["id"])
-            if not (registration or is_reply or incoming or cross_project):
+            if not (registration or is_reply or pending or cross_project):
                 continue
             if read not in (0, 1):
                 raise ValueError("invalid read flag")
@@ -291,7 +295,7 @@ async function readFrames(orca: OrcaWorkerApi, terminalId: string, marker: strin
 
 async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], skill: string, watch: boolean, own: Set<string>) {
   const marker = 'SUPERVISAR_' + randomUUID().replaceAll('-', '')
-  // The host caps the command at 4096 characters. Compress only the bundled reader.
+  // shortcut: un solo comando de hasta 4096 caracteres (≈20 proyectos), dividir el lote si se supera.
   const code = deflateSync(readEstado).toString('base64')
   const bootstrap = 'import base64,sys,zlib; exec(zlib.decompress(base64.b64decode(sys.argv.pop(1))))'
   const run = ['python3', '-u', '-c', bootstrap, code, skill, marker, JSON.stringify(roots), watch ? '1' : '0'].map(quote).join(' ')

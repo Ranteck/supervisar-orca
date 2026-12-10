@@ -59,7 +59,10 @@ export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[
     if (!findings.has(key)) findings.set(key, { condition, key, project: project.id, evidence, target, targetRun, supervisor: project.supervisor, due })
   }
   for (const project of projects) {
-    const agents = new Map(project.agents.map(agent => [agent.terminalId, agent]))
+    const agents = new Map<string, Agent>()
+    for (const agent of project.agents) {
+      if (agent.terminalId !== null) agents.set(agent.terminalId, agent)
+    }
     const supervisorRun = runHandle(project.run)
     const registered = agents.get(project.supervisor)
     for (const { run, msg_id, session, profile } of project.caidos) {
@@ -74,11 +77,12 @@ export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[
     }
 
     // Resolve registrations newest first, across the old and current supervisor runs.
-    const altas = mail.filter(row => row.kind === 'alta' && row.run && row.intent && agents.has(row.from))
+    const altas = mail.filter(row => row.kind === 'alta' && row.run && row.intent)
       .sort((a, b) => b.at - a.at || b.id.localeCompare(a.id))
     const perRun = new Map<string, Mail>()
     const perIntent = new Map<string, Mail>()
     for (const row of altas) {
+      if (!agents.has(row.from)) continue
       if (!perRun.has(row.run!)) perRun.set(row.run!, row)
       if (!perIntent.has(row.intent!)) perIntent.set(row.intent!, row)
     }
@@ -86,18 +90,32 @@ export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[
       if (row.to !== supervisorRun) add(project, 'c', [row.id])
     }
     for (const row of altas) {
+      if (!agents.has(row.from)) continue
       const latest = perRun.get(row.run!)!
       if (row.from !== latest.from) add(project, 'c', [row.from, row.run!])
     }
 
     for (const question of project.questions) {
-      const agent = agents.get(perRun.get(question.run)?.from ?? null)
+      const registration = perRun.get(question.run)
+      const agent = registration && agents.get(registration.from)
       if (agent) add(project, 'a', [question.id], waiting(agent) ? agent.stateStartedAt + thresholdMs : Infinity)
     }
 
+    // Only a prior registration of a run now under this supervisor identifies its old inbox.
+    const handoffs = new Map<string, Mail>()
+    for (const alta of altas) {
+      const current = perRun.get(alta.run!)
+      const key = JSON.stringify([alta.from, alta.to])
+      if (current?.to === supervisorRun && alta.to !== supervisorRun &&
+          current.intent === alta.intent && (current.at > alta.at ||
+            (current.at === alta.at && current.id.localeCompare(alta.id) > 0))) {
+        handoffs.set(key, alta)
+      }
+    }
     const replies = new Map<string, Mail>()
     for (const row of mail) {
-      if (!row.read && row.to === supervisorRun) {
+      const handoff = handoffs.get(JSON.stringify([row.from, row.to]))
+      if (!row.read && handoff && row.at >= handoff.at) {
         add(project, 'd', [row.id], registered && registered.state !== 'working' ? row.at + thresholdMs : Infinity)
       }
       const registration = row.to.startsWith('run:') ? perRun.get(row.to.slice(4)) : undefined

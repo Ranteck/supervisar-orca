@@ -18,8 +18,6 @@ const cases = [
     mail: [], negative: project },
   { condition: 'c', project, mail: [{ ...message, kind: 'alta', to: 'run:run_old',
     run: 'run_orq', intent: 'intent/feature/intent.md' }], negative: { ...project, agents: [sup] } },
-  { condition: 'd', project, mail: [{ ...message, read: false }],
-    negative: { ...project, agents: [{ ...sup, state: 'working' as const }, orq] } },
   { condition: 'e', project, mail: [{ ...message, from: 'term_sup', to: 'run:run_beta' }],
     negative: { ...project, supervisor: 'term_other', agents: [orq] } },
   { condition: 'f', project: { ...project, caidos: [caido] }, mail: [],
@@ -54,4 +52,32 @@ test('reports replies to the same thread from distinct handles once', () => {
   const mail = [alta, { ...reply, id: 'msg_old', from: 'term_old' }, { ...reply, id: 'msg_new', from: 'term_sup' }]
   const snapshot = { projects: [project], mail, thresholdMs: 900_000 }
   assert.deepEqual(evaluar(snapshot, now, new Set()).map(finding => finding.evidence), [['msg_question']])
+})
+
+test('an overdue unread question to the current supervisor only triggers condition a', () => {
+  const alta = { ...message, id: 'msg_alta', kind: 'alta' as const, run: 'run_orq', intent: 'intent/feature/intent.md' }
+  const snapshot = { projects: [{ ...project, questions: [{ id: message.id, run: 'run_orq' }] }],
+    mail: [alta, { ...message, read: false }], thresholdMs: 900_000 }
+  assert.deepEqual(evaluar(snapshot, now, new Set()).map(finding => finding.condition), ['a'])
+})
+
+test('unread mail in the previous supervisor run triggers condition d after a handoff', () => {
+  const old = { ...message, kind: 'alta' as const, id: 'msg_old', from: 'term_historical',
+    to: 'run:run_old', at: past - 1, run: 'run_orq', intent: 'intent/feature/intent.md' }
+  const current = { ...old, id: 'msg_current', from: orq.terminalId, to: message.to, at: past + 1 }
+  const unread = { ...message, from: old.from, to: old.to, read: false }
+  const unrelated = { ...unread, id: 'msg_unrelated', from: 'term_unknown' }
+  const snapshot = { projects: [project], mail: [old, current, unread, unrelated], thresholdMs: 900_000 }
+  assert.deepEqual(evaluar(snapshot, now, new Set()).map(finding => [finding.condition, finding.evidence, finding.target]),
+    [['d', [unread.id], project.supervisor]])
+  assert.deepEqual(evaluar(snapshot, now, new Set([JSON.stringify(['d', unread.id])])), [])
+  const working = { ...project, agents: [{ ...sup, state: 'working' as const }, orq] }
+  assert.deepEqual(evaluar({ ...snapshot, projects: [working] }, now, new Set()), [])
+})
+
+test('a question without a registered terminal cannot use an unbound agent', () => {
+  const unrelated = { ...orq, terminalId: null }
+  const snapshot = { projects: [{ ...project, questions: [{ id: 'msg_one', run: 'run_missing' }],
+    agents: [sup, unrelated] }], mail: [], thresholdMs: 900_000 }
+  assert.deepEqual(evaluar(snapshot, now, new Set()), [])
 })
