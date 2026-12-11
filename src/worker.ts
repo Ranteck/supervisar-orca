@@ -115,9 +115,10 @@ export default function activate(orca: OrcaWorkerApi) {
     started = performance.now()
     const id = randomUUID()
     const failures: { operation: string; code: string }[] = []
+    const skipped: typeof failures = []
     inflight = (async () => {
       try {
-        const source = await snapshot(orca, failures, own)
+        const source = await snapshot(orca, failures, skipped, own)
         const view = filterSnapshot(source.view, answered)
         const projects = answered.size
           ? source.projects.map(project => ({
@@ -128,7 +129,7 @@ export default function activate(orca: OrcaWorkerApi) {
         recent = { view, complete: source.complete }
         orca.log(JSON.stringify({ event: 'panel.refresh', id, outcome: failures.length || view.incomplete ? 'degraded' : 'success',
           projects: view.projects.length, caidos: view.projects.reduce((sum, project) => sum + project.caidos.length, 0),
-          failures }))
+          failures, skipped }))
         orca.panels.post('pendientes.changed', { ok: true })
         if (!stopped) deadline = await vigilar(orca, { ...source, view, projects }, own, terminal => !stopped && !unsafe.get(terminal), id)
         return view

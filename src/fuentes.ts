@@ -26,6 +26,10 @@ registered = set()
 
 def read_project(root, marker):
     try:
+        try:
+            pathlib.Path(root).stat()
+        except FileNotFoundError:
+            return "missing-directory"
         git_dir = subprocess.run(
             ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
             cwd=root, check=True, capture_output=True, timeout=3,
@@ -45,15 +49,17 @@ def read_project(root, marker):
         code = result.returncode
         if not code:
             report = json.loads(result.stdout)
-            fields = ("msg_id", "orchestrator", "created_at", "question", "options", "context", "terminal")
-            data = {
-                key: [{field: item[field] for field in fields + extra} for item in report[key]]
-                for key, extra in (("questions", ()), ("conflicts", ("supervisor_answers", "tab_answers")))
-            }
-            for key in ("questions", "conflicts"):
-                for item, original in zip(data[key], report[key]):
-                    if "run" in original:
-                        item["run"] = original["run"]
+            fields = ("msg_id", "orchestrator", "created_at", "question", "options", "context", "terminal", "run")
+            data = {}
+            for key, extra in (("questions", ()), ("conflicts", ("supervisor_answers", "tab_answers"))):
+                rows = report[key]
+                if not isinstance(rows, list):
+                    raise TypeError(key)
+                data[key] = [
+                    {field: item[field] for field in fields + extra if field in item}
+                    if isinstance(item, dict) else None
+                    for item in rows
+                ]
             fields = ("run", "msg_id", "created_at", "session", "profile", "worktree", "status")
             data["caidos"] = [{field: item[field] for field in fields} for item in report.get("caidos", [])]
             if reply_to:
@@ -181,9 +187,10 @@ function question(row: Record<string, unknown>): Question {
     orchestrator: string(row.orchestrator),
     created_at,
     question: string(row.question),
-    options: list(row.options).map(string),
-    context: string(row.context),
-    terminal: row.terminal === null ? null : identifier(row.terminal, /^term_/)
+    // Older estado reports send a single option string and omit context and terminal.
+    options: typeof row.options === 'string' ? (row.options ? [row.options] : []) : list(row.options).map(string),
+    context: row.context === undefined ? '' : string(row.context),
+    terminal: row.terminal == null ? null : identifier(row.terminal, /^term_/)
   }
 }
 
@@ -207,19 +214,35 @@ function fallen(value: unknown): Fallen {
   }
 }
 
-function parseReport(data: Record<string, unknown>): Report {
-  const rows = list(data.questions).map(record)
-  const report: Report = {
-    caidos: list(data.caidos === undefined ? [] : data.caidos).map(fallen),
-    questions: rows.map(question),
-    conflicts: list(data.conflicts).map((value): Conflict => {
-      const row = record(value)
-      return {
-        ...question(row),
-        supervisor_answers: list(row.supervisor_answers).map(string),
-        tab_answers: list(row.tab_answers).map(string)
+function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) => void): Report {
+  function parseRows<T>(value: unknown, code: string, parse: (row: Record<string, unknown>) => T): T[] {
+    return list(value).flatMap(row => {
+      try {
+        return [parse(record(row))]
+      } catch (cause) {
+        // The send preflight requires a trustworthy report before taking action.
+        if (!onDiscard || !(cause instanceof TypeError)) throw cause
+        onDiscard(code)
+        return []
       }
     })
+  }
+
+  const pending: Project['questions'] = []
+  const report: Report = {
+    caidos: list(data.caidos === undefined ? [] : data.caidos).map(fallen),
+    questions: parseRows(data.questions, 'invalid_question', row => {
+      const parsed = question(row)
+      if (data.vigia && row.run != null) {
+        pending.push({ id: parsed.msg_id, run: identifier(row.run, /^run_/) })
+      }
+      return parsed
+    }),
+    conflicts: parseRows(data.conflicts, 'invalid_conflict', (row): Conflict => ({
+      ...question(row),
+      supervisor_answers: list(row.supervisor_answers).map(string),
+      tab_answers: list(row.tab_answers).map(string)
+    }))
   }
   if (data.run !== undefined) {
     report.run = identifier(data.run, /^run_/)
@@ -230,9 +253,7 @@ function parseReport(data: Record<string, unknown>): Report {
       run: identifier(meta.run, /^run_/),
       supervisor: meta.supervisor === '' ? '' : identifier(meta.supervisor, /^term_/),
       caidos: report.caidos,
-      questions: rows.flatMap(row => row.run == null ? [] : [{
-        id: identifier(row.msg_id, /^msg_/), run: identifier(row.run, /^run_/)
-      }])
+      questions: pending
     }
     report.run ??= report.vigia.run
   }
@@ -263,10 +284,11 @@ function parseMail(value: unknown): Mail[] {
   })
 }
 
-type Frame = { value: unknown } | SourceError | null
+type Frame = { value: unknown } | SourceError | 'missing-directory' | null
 
 function decodeFrame(lines: string[], end: number, marker: string, code: string): Frame {
   if (code === 'skip') return null
+  if (code === 'missing-directory') return 'missing-directory'
   if (code === 'git') return new SourceError('localizar supervisar/run', 'git_run_unavailable', 'No se pudo localizar supervisar/run.')
   if (!/^-?\d+$/.test(code)) return new SourceError('leer estado', 'invalid_frame', 'La terminal devolvió un marcador inválido.')
   if (code === '125') return new SourceError('leer estado', 'output_too_large', 'La salida de estado supera el límite de lectura del panel.')
@@ -463,6 +485,9 @@ export async function readProjectState(orca: OrcaWorkerApi, projectId: string, m
   }
   const batch = await readProjects(orca, workspace.id, [project.path], path, false, own, msgId)
   const result = batch.results.get(0)
+  if (result === 'missing-directory') {
+    throw new SourceError('localizar proyecto', 'project_directory_missing', 'No se encontró la carpeta del proyecto.')
+  }
   if (result === null) {
     throw new SourceError('leer estado', 'no_supervisor', 'El proyecto no tiene un supervisor registrado.')
   }
@@ -476,7 +501,9 @@ export async function readProjectState(orca: OrcaWorkerApi, projectId: string, m
   }
 }
 
-export async function snapshot(orca: OrcaWorkerApi, failures: { operation: string; code: string }[], own: Set<string>) {
+type SourceIssue = { operation: string; code: string }
+
+export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], skipped: SourceIssue[], own: Set<string>) {
   const view: Snapshot = { projects: [], incomplete: false }
   const { local, truncated, settings, path, workspaces, workspaceTruncated, statusTruncated, workspace } = await loadHostContext(orca, true)
   view.incomplete = truncated || workspaceTruncated
@@ -496,6 +523,10 @@ export async function snapshot(orca: OrcaWorkerApi, failures: { operation: strin
   const projects: Omit<Project, 'agents'>[] = []
   view.projects = local.flatMap((project, index): ProjectView[] => {
     const result = batch.results.get(index)
+    if (result === 'missing-directory') {
+      skipped.push({ operation: 'localizar proyecto', code: 'project_directory_missing' })
+      return []
+    }
     if (result === null) return []
     const row = { id: project.id, name: project.name, questions: [], conflicts: [], caidos: [] }
     const outcome = result ?? batch.missing
@@ -504,7 +535,7 @@ export async function snapshot(orca: OrcaWorkerApi, failures: { operation: strin
       return [{ ...row, error: outcome.message }]
     }
     try {
-      const { vigia, run: _run, ...panel } = parseReport(record(outcome.value))
+      const { vigia, run: _run, ...panel } = parseReport(record(outcome.value), code => failures.push({ operation: 'interpretar estado', code }))
       if (vigia) projects.push({ id: project.id, name: project.name, ...vigia })
       return [{ ...row, ...panel }]
     } catch {
@@ -516,7 +547,7 @@ export async function snapshot(orca: OrcaWorkerApi, failures: { operation: strin
   if (watch) {
     const frame = batch.results.get(local.length) ?? batch.missing
     try {
-      if (!frame || frame instanceof SourceError) throw frame
+      if (!frame || frame === 'missing-directory' || frame instanceof SourceError) throw frame
       mail = parseMail(frame.value)
     } catch (error) {
       failures.push({ operation: 'leer bandeja del vigía', code: error instanceof SourceError ? error.code : 'invalid_mail' })
