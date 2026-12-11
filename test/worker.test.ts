@@ -150,7 +150,7 @@ test('debounces agent events and coalesces refresh requests within one minute', 
   }
 })
 
-function setupPanelEnv(supervisorRun = 'run_sup_alpha') {
+function setupPanelEnv(supervisorRun = 'run_sup_alpha', includeMissing = false) {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-panel-'))
   const alpha = join(root, 'alpha')
   mkdirSync(alpha)
@@ -184,7 +184,10 @@ sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
     capabilities,
     results: {
       'settings.get': { settings: { skillPath: root } },
-      'project.list': { projects: [{ id: 'alpha', name: 'alpha', kind: 'git', path: alpha, hostId: 'local' }], truncated: false },
+      'project.list': { projects: [
+        { id: 'alpha', name: 'alpha', kind: 'git', path: alpha, hostId: 'local' },
+        ...(includeMissing ? [{ id: 'gone', name: 'gone', kind: 'git', path: join(root, 'gone'), hostId: 'local' }] : [])
+      ], truncated: false },
       'workspace.list': {
         workspaces: [{ id: 'local-folder', projectId: null, path: root, name: 'local folder', kind: 'folder', branch: null, hostId: null }],
         truncated: false
@@ -227,6 +230,84 @@ sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
     cleanup: () => rmSync(root, { recursive: true, force: true })
   }
 }
+
+test('reads legacy estado options and uses the generic rejection without closure detail', async () => {
+  const env = setupPanelEnv()
+  const legacy = (row: Record<string, unknown>, options: string) => {
+    const { context: _context, terminal: _terminal, ...fields } = row
+    return { ...fields, options }
+  }
+  const options = 'a) CSV · b) JSON'
+  const report = {
+    questions: [
+      legacy(fixture.alpha.questions[0], options),
+      legacy({ ...fixture.alpha.questions[0], msg_id: 'msg_empty' }, '')
+    ],
+    conflicts: [legacy(fixture.alpha.conflicts[0], options)]
+  }
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify(report))
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    const { projects: [project] } = await worker.request('pendientes')
+    assert.equal(project.error, undefined)
+    assert.deepEqual(project.questions.map(({ options, context, terminal }) => ({ options, context, terminal })), [
+      { options: [options], context: '', terminal: null },
+      { options: [], context: '', terminal: null }
+    ])
+    assert.deepEqual(project.conflicts[0].options, [options])
+    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...report, questions: [] }))
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
+      /no está abierta/i
+    )
+    assert.deepEqual(env.readCommands(), [])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('discards malformed question and conflict rows and reports their codes', async () => {
+  const env = setupPanelEnv()
+  const hiddenText = 'private invalid row text'
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+    ...fixture.alpha,
+    questions: [null, ...fixture.alpha.questions],
+    conflicts: [{ question: hiddenText }, ...fixture.alpha.conflicts]
+  }))
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    const { projects: [project] } = await worker.request('pendientes')
+    assert.equal(project.error, undefined)
+    assert.equal(project.questions.length, 1)
+    assert.equal(project.conflicts.length, 1)
+    const refresh = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.refresh')
+    assert.equal(refresh.outcome, 'degraded')
+    assert.deepEqual(refresh.failures.map(({ code }: { code: string }) => code), ['invalid_question', 'invalid_conflict'])
+    assert.ok(refresh.failures.every(({ operation }: { operation: string }) => operation === 'interpretar estado'))
+    assert.equal(worker.logs.some(line => line.includes(hiddenText)), false)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('skips a missing project directory without logging a project failure', async () => {
+  const env = setupPanelEnv('run_sup_alpha', true)
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    const { projects } = await worker.request('pendientes')
+    assert.deepEqual(projects.map(({ id, error }) => ({ id, error })), [{ id: 'alpha', error: undefined }])
+    const refresh = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.refresh')
+    assert.equal(refresh.projects, 1)
+    assert.equal(refresh.outcome, 'success')
+    assert.deepEqual(refresh.failures, [])
+    assert.deepEqual(refresh.skipped, [{ operation: 'localizar proyecto', code: 'project_directory_missing' }])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
 
 test('reply reports success when delivery is confirmed but terminal cleanup fails', async () => {
   const env = setupPanelEnv()
