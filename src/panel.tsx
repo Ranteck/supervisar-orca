@@ -123,7 +123,8 @@ export default function Panel() {
     ...project,
     questions: project.questions.filter(item => !resolved.includes(JSON.stringify([project.id, item.msg_id])))
   })) ?? []
-  const count = projects.reduce((sum, project) => sum + project.questions.length, 0)
+  const count = projects.reduce((sum, project) => sum + project.questions.length + project.conflicts.length, 0)
+  const hasPending = count > 0 || projects.some(project => project.caidos.length > 0)
   const hidden = read(folded)
   return <Stack gap="md">
     <Row justify="between" align="center" wrap>
@@ -137,8 +138,8 @@ export default function Panel() {
     {snapshot?.incomplete && <Text tone="warning">Orca devolvió una lista incompleta de proyectos o workspaces.</Text>}
     {projects.filter(project => project.error).map(project =>
       <Text key={project.id} tone="danger">{project.name} · {project.error}</Text>)}
-    {snapshot && count === 0 && <EmptyState title="Sin preguntas abiertas" />}
-    {count > 0 && projects.map(project => {
+    {snapshot && !hasPending && <EmptyState title="Sin preguntas abiertas" />}
+    {projects.map(project => {
       const counts = [
         [project.questions.length, 'pregunta'], [project.conflicts.length, 'conflicto'], [project.caidos.length, 'caído']
       ] as const

@@ -19,7 +19,7 @@ export async function vigilar(
   const notices: { condition: string; evidence: string[]; target?: string; run?: string; outcome: string; exitCode?: number }[] = []
   let code: string | undefined
   try {
-    const count = view.projects.reduce((sum, project) => sum + project.questions.length, 0)
+    const count = view.projects.reduce((sum, project) => sum + project.questions.length + project.conflicts.length, 0)
     await orca.host.call('statusBar.update', {
       id: 'preguntas', text: count === 1 ? '1 pregunta' : count + ' preguntas',
       visible: count > 0, tone: complete ? 'neutral' : 'warning'
