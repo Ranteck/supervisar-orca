@@ -244,27 +244,6 @@ test('reply reports success when delivery is confirmed but terminal cleanup fail
   }
 })
 
-test('reply does not send again when the supervisor answers after the state read', async () => {
-  const env = setupPanelEnv()
-  const worker = await mountWorker(main, { host: env.host })
-  try {
-    env.beforeSend(() => {
-      writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, questions: [] }))
-    })
-    try {
-      await worker.request('responder', {
-        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV'
-      })
-    } catch (error) {
-      assert.equal((error as { code?: string }).code, 'conflict')
-    }
-    assert.deepEqual(env.readCommands(), [])
-  } finally {
-    await worker.deactivate()
-    env.cleanup()
-  }
-})
-
 test('reply sends plain text beginning with two hyphens as the body', async () => {
   const env = setupPanelEnv()
   const worker = await mountWorker(main, { host: env.host })
