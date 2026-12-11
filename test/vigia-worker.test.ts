@@ -8,7 +8,7 @@ const minute = 60_000
 const cases = [
   { name: 'notifies the supervisor and does not repeat at 30 minutes', state: 'waiting', question: true, target: 'run_alpha' },
   { name: 'schedules the first deadline without an agent event', state: 'waiting', age: 14,
-    question: true, deadline: true, target: 'run_alpha' },
+    question: true, conflict: true, deadline: true, target: 'run_alpha' },
   { name: 'mails an orchestrator in an unfocused workspace once', state: 'waiting', target: 'run_orq' },
   { name: 'does not wake a working tab after 40 minutes', state: 'working', age: 40 },
   { name: 'routes a blocked tab to the supervisor', state: 'blocked', target: 'run_alpha' },
@@ -36,6 +36,7 @@ for (const fixture of cases) {
     let lines: string[] = []
     const sent: { run: string; subject: string; evidence: string }[] = []
     let question = 'question' in fixture
+    let conflict = 'conflict' in fixture
     const caido = 'caido' in fixture
     const mail = caido ? [] : [
       { id: 'msg_alta', kind: 'alta', from: terminalId, to: 'run:run_alpha', run: 'run_orq',
@@ -78,7 +79,9 @@ for (const fixture of cases) {
           lines = [...frame(marker + '_0', { questions: question ? [{
             ...alpha.questions[0], msg_id: 'msg_question', orchestrator: 'orq-feature', created_at: new Date(now - age * minute).toISOString(),
             question: 'private question', run: 'run_orq'
-          }] : [], conflicts: [], vigia: { run: 'run_alpha', supervisor: 'term_sup' },
+          }] : [], conflicts: conflict ? [{
+            ...alpha.questions[0], msg_id: 'msg_conflict', supervisor_answers: ['sí'], tab_answers: ['no']
+          }] : [], vigia: { run: 'run_alpha', supervisor: 'term_sup' },
           caidos: caido ? [{ run: 'run_lost', msg_id: 'msg_lost',
             created_at: new Date(now - age * minute).toISOString(), session: 'bad/session',
             profile: 'bad profile', worktree: '/alpha/lost', status: 'inactive' }] : [] }),
@@ -105,7 +108,8 @@ for (const fixture of cases) {
         await worker.request('pendientes')
       }
       assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
-        id: 'preguntas', text: question ? '1 pregunta' : '0 preguntas', visible: question, tone: 'neutral'
+        id: 'preguntas', text: conflict ? '2 preguntas' : question ? '1 pregunta' : '0 preguntas',
+        visible: question || conflict, tone: 'neutral'
       })
       const target = 'target' in fixture ? fixture.target : undefined
       assert.equal(worker.logs.some(line => line.includes('host_call_failed')), false, JSON.stringify(worker.logs))
@@ -142,6 +146,14 @@ for (const fixture of cases) {
         assert.equal(sent.length, 1)
         question = false
         mock.timers.tick(minute)
+        if (conflict) {
+          await worker.request('pendientes')
+          assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
+            id: 'preguntas', text: '1 pregunta', visible: true, tone: 'neutral'
+          })
+          conflict = false
+          mock.timers.tick(minute)
+        }
         const after = await worker.request('pendientes')
         assert.deepEqual(after.projects[0].questions, [])
         assert.deepEqual(host.callsOf('statusBar.update').at(-1), {

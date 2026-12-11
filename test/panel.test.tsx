@@ -27,15 +27,15 @@ const firstRow = { type: 'Collapsible', label: /^¿Importamos los datos\?/ }
 const secondRow = { type: 'Collapsible', label: /^¿Cuándo hacemos backup\?/ }
 const tab = { type: 'Button', text: 'Ir a la pestaña' }
 
-test('counts questions across projects, leaves out empty groups and preserves listing errors', async () => {
+test('counts questions and conflicts across projects, leaves out empty groups and preserves listing errors', async () => {
   let projects = [alpha, beta, empty]
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ projects, incomplete: true })
   } }) })
   try {
-    assert.ok(ui.find({ type: 'Heading', text: 'Te esperan 2' }))
+    assert.ok(ui.find({ type: 'Heading', text: 'Te esperan 3' }))
     assert.equal(ui.find({ type: 'Collapsible', label: /^Vacío/ }), null)
-    projects = [{ ...alpha, questions: [] }, { ...empty, error: 'No se pudo consultar Vacío.' }]
+    projects = [{ ...empty, error: 'No se pudo consultar Vacío.' }]
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: 'Te esperan 0' }))
     assert.equal(ui.findAll({ type: 'EmptyState' }).length, 1)
@@ -46,6 +46,25 @@ test('counts questions across projects, leaves out empty groups and preserves li
     ui.unmount()
   }
 })
+
+for (const { project, title, row, count } of [
+  { project: { ...alpha, questions: [], caidos: [] }, title: 'alpha · 1 conflicto', row: '¿Mostramos el aviso?', count: 1 },
+  { project: { ...alpha, questions: [], conflicts: [] }, title: 'alpha · 1 caído', row: 'run_lost · session-1 · claude', count: 0 }
+]) {
+  test('renders ' + title + ' without open questions', async () => {
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => ({ projects: [project], incomplete: false })
+    } }) })
+    try {
+      assert.ok(ui.find({ type: 'Collapsible', label: title }))
+      assert.ok(ui.find({ text: row }))
+      assert.ok(ui.find({ type: 'Heading', text: 'Te esperan ' + count }))
+      assert.equal(ui.findAll({ type: 'EmptyState' }).length, 0)
+    } finally {
+      ui.unmount()
+    }
+  })
+}
 
 test('renders compact rows, remembers folded groups, and only expands one question', async () => {
   let answered = false
@@ -106,7 +125,7 @@ test('sends the literal option, focuses the tab, and removes confirmed rows even
     await ui.press({ type: 'Button', text: 'Enviar' })
     assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }])
     assert.equal(ui.find(firstRow), null)
-    assert.ok(ui.find({ type: 'Heading', text: 'Te esperan 1' }))
+    assert.ok(ui.find({ type: 'Heading', text: 'Te esperan 2' }))
     await ui.post('pendientes.changed', { ok: true })
     assert.equal(ui.find(firstRow), null)
     await ui.toggle(secondRow)
