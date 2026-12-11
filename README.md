@@ -2,7 +2,9 @@
 
 > **Espejo:** este repositorio es un espejo de la carpeta `supervisar-orca/` en [Ranteck/project-supervisor](https://github.com/Ranteck/project-supervisor). Los cambios y pull requests se hacen allá; el resto de este README sigue valiendo para instalarlo suelto.
 
-**Preguntas pendientes** reúne las preguntas abiertas y los conflictos de los supervisores de los proyectos Git locales de Orca. Cada pregunta muestra el orquestador, el texto, las opciones y la antigüedad. Cuando `estado` detecta una respuesta o un cierre, la pregunta deja de aparecer en la siguiente lectura. Los conflictos se ven aparte con las respuestas en desacuerdo.
+**Preguntas pendientes** muestra cuántas preguntas abiertas hay en total. Con preguntas abiertas, los proyectos con pendientes aparecen como grupos plegables con sus contadores. Cada pregunta ocupa una línea con un resumen, el orquestador y la antigüedad. Al expandirla ves el texto completo y su contexto. Los conflictos muestran ambas respuestas y las pestañas ausentes aparecen como filas del proyecto.
+
+Elegí una opción y pulsá **Enviar** para responder al orquestador. **Otra respuesta** permite escribir una línea de texto libre. Si la pregunta no tiene opciones, el campo aparece directamente. **Ya resuelta** retira una pregunta que se resolvió por otro lado, sin enviarle una respuesta al orquestador. **Ir a la pestaña** enfoca su pestaña si sigue abierta. Los controles se bloquean durante el envío. Cuando se confirma, la pregunta desaparece. Si falla, el panel muestra el motivo y conserva lo que escribiste.
 
 El panel consulta al abrirse, al pulsar **Actualizar** o después de un cambio de estado de un agente. Los eventos se agrupan durante cinco segundos y el worker inicia como máximo una ronda por minuto. Si pedís otra lectura dentro de ese minuto, el panel conserva la vista anterior hasta que llegue la lectura programada. Reiniciar el worker fuerza una lectura nueva.
 
@@ -26,7 +28,7 @@ Para retirar el plugin de desarrollo, ejecutá `orca plugin dev unload . --json`
 
 ## Vigía
 
-La barra de estado muestra el total de preguntas abiertas. El vigía reevalúa los proyectos cuando
+La barra de estado muestra el total de preguntas abiertas y se oculta cuando llega a cero. El vigía reevalúa los proyectos cuando
 Orca informa un cambio de estado y en el próximo vencimiento. **Umbral de espera** vale 15 minutos
 por defecto. **Solo registrar despertares** (`dryRun`) viene activado. Para habilitar los envíos,
 desactivá esa opción en **Configuración → Plugins → Supervisar**. Los hallazgos y su ruta aparecen
