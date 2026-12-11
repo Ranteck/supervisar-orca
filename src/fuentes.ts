@@ -358,8 +358,10 @@ export async function sendPanelResponse(
   if (action === 'resuelta' && !supervisorRun) {
     throw new SourceError(operation, 'missing_supervisor_run', 'No se encontró el supervisor del proyecto.')
   }
+  const replyBody = body ?? ''
   const args = action === 'reply'
-    ? ['orca', 'orchestration', 'reply', '--id', msgId, '--body', body ?? '']
+    ? ['orca', 'orchestration', 'reply', '--id', msgId,
+        ...(replyBody.startsWith('-') ? ['--body=' + replyBody] : ['--body', replyBody])]
     : ['orca', 'orchestration', 'send', '--to', 'run:' + supervisorRun, '--subject', 'decisión: ' + msgId, '--body', 'ya resuelta (panel)']
   const exitCode = await runOrcaCommand(
     orca, workspaceId, own,
