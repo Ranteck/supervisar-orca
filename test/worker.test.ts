@@ -168,11 +168,17 @@ print(pathlib.Path("estado.json").read_text())
   const orcaLog = join(root, 'orca-commands.jsonl')
   writeFileSync(join(binDir, 'orca'), `#!/usr/bin/env python3
 import json, os, pathlib, sys
+body_index = sys.argv.index("--body") if "--body" in sys.argv else None
+if sys.argv[1:3] == ["orchestration", "reply"] and body_index is not None and sys.argv[body_index + 1].startswith("--"):
+    sys.exit(1)
 pathlib.Path(os.environ["ORCA_LOG"]).open("a").write(json.dumps(sys.argv[1:]) + "\\n")
 sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
 `)
   chmodSync(join(binDir, 'orca'), 0o755)
   let sendExit = 0
+  let failSendClose = false
+  let beforeSend: (() => void) | undefined
+  let closeFails = false
   let lines: string[] = []
   const host = mockHost({
     capabilities,
@@ -183,7 +189,10 @@ sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
         workspaces: [{ id: 'local-folder', projectId: null, path: root, name: 'local folder', kind: 'folder', branch: null, hostId: null }],
         truncated: false
       },
-      'terminal.create': ({ command }: { command: string }) => {
+      'terminal.create': ({ command, title }: { command: string; title: string }) => {
+        const sending = title === 'Supervisar · respuesta' || title === 'Supervisar · resuelta'
+        if (sending) beforeSend?.()
+        closeFails = sending && failSendClose
         lines = execFileSync('sh', ['-c', command], {
           cwd: root,
           encoding: 'utf8',
@@ -192,7 +201,12 @@ sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
         return { terminalId: 'term_tmp_' + Math.random().toString(16).slice(2, 8) }
       },
       'terminal.read': () => ({ lines, truncated: false }),
-      'terminal.close': { closed: true }
+      'terminal.close': () => {
+        if (closeFails) throw new Error('fixture: terminal close failed')
+        return { closed: true }
+      },
+      'statusBar.update': {},
+      'storage.keys': { keys: [] }
     }
   })
   const readCommands = () => {
@@ -207,10 +221,83 @@ sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
     alpha,
     host,
     setSendExit: (code: number) => { sendExit = code },
+    failSendClose: () => { failSendClose = true },
+    beforeSend: (callback: () => void) => { beforeSend = callback },
     readCommands,
     cleanup: () => rmSync(root, { recursive: true, force: true })
   }
 }
+
+test('reply reports success when delivery is confirmed but terminal cleanup fails', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    env.failSendClose()
+    const result = await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV'
+    }).catch((error: Error) => ({ error: error.message }))
+    assert.equal(env.readCommands().length, 1)
+    assert.deepEqual(result, { ok: true })
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('reply does not send again when the supervisor answers after the state read', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    env.beforeSend(() => {
+      writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, questions: [] }))
+    })
+    try {
+      await worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV'
+      })
+    } catch (error) {
+      assert.equal((error as { code?: string }).code, 'conflict')
+    }
+    assert.deepEqual(env.readCommands(), [])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('reply sends plain text beginning with two hyphens as the body', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    const result = await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: '--pendiente'
+    }).catch((error: Error) => ({ error: error.message }))
+    assert.deepEqual(result, { ok: true })
+    assert.equal(env.readCommands().length, 1)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('reply updates the status bar as soon as the last question disappears', async () => {
+  const env = setupPanelEnv()
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, conflicts: [] }))
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    await worker.request('pendientes')
+    await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV'
+    })
+    assert.deepEqual(env.host.callsOf('statusBar.update'), [
+      { id: 'preguntas', text: '1 pregunta', visible: true, tone: 'neutral' },
+      { id: 'preguntas', text: '0 preguntas', visible: false, tone: 'neutral' }
+    ])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
 
 test('responder rereads estado and rejects closed or conflicted questions without running commands', async () => {
   const env = setupPanelEnv()
