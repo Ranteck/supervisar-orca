@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { HostErrorCode, OrcaWorkerApi } from 'orca/worker'
 import { identifier, readProjectState, sendPanelResponse, snapshot, SourceError } from './fuentes'
-import { vigilar } from './vigia-worker'
+import { updateQuestionsStatus, vigilar } from './vigia-worker'
 import type { Snapshot } from './protocol'
 
 const minute = 60_000
@@ -109,7 +109,7 @@ export default function activate(orca: OrcaWorkerApi) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let inflight: Promise<Snapshot> | undefined
   // Reuse the latest view inside the rate limit. A new worker always rereads Orca.
-  let recent: { view: Snapshot } | { error: Error } | undefined
+  let recent: { view: Snapshot; complete: boolean } | { error: Error } | undefined
 
   function read(): Promise<Snapshot> {
     started = performance.now()
@@ -125,7 +125,7 @@ export default function activate(orca: OrcaWorkerApi) {
               questions: project.questions.filter(item => !answered.has(item.id))
             }))
           : source.projects
-        recent = { view }
+        recent = { view, complete: source.complete }
         orca.log(JSON.stringify({ event: 'panel.refresh', id, outcome: failures.length || view.incomplete ? 'degraded' : 'success',
           projects: view.projects.length, caidos: view.projects.reduce((sum, project) => sum + project.caidos.length, 0),
           failures }))
@@ -216,12 +216,20 @@ export default function activate(orca: OrcaWorkerApi) {
       operation = parsed.action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
       const cleanupWarning = await sendPanelResponse(orca, workspaceId, own, parsed.action, parsed.msgId, parsed.body, report.run, () => {
         answered.add(parsed.msgId)
-        if (recent && 'view' in recent) recent = { view: filterSnapshot(recent.view, answered) }
+        if (recent && 'view' in recent) recent = { ...recent, view: filterSnapshot(recent.view, answered) }
       })
       if (cleanupWarning) {
         warnings.push({ level: 'warn', operation: cleanupWarning.operation, code: cleanupWarning.code })
       }
       orca.panels.post('pendientes.changed', { ok: true })
+      if (recent && 'view' in recent) {
+        try {
+          await updateQuestionsStatus(orca, recent.view, recent.complete)
+        } catch (cause) {
+          const error = toPanelError(cause, 'statusBar.update', 'Orca no pudo actualizar la barra.')
+          warnings.push({ level: 'warn', operation: error.operation, code: error.logCode })
+        }
+      }
       outcome = 'success'
       return { ok: true as const }
     } catch (cause) {

@@ -9,6 +9,14 @@ const labels = {
   d: 'traspaso pendiente o duplicado', e: 'mensaje entre proyectos', f: 'orquestador caído'
 }
 
+export function updateQuestionsStatus(orca: OrcaWorkerApi, view: Source['view'], complete: boolean) {
+  const count = view.projects.reduce((sum, project) => sum + project.questions.length + project.conflicts.length, 0)
+  return orca.host.call('statusBar.update', {
+    id: 'preguntas', text: count === 1 ? '1 pregunta' : count + ' preguntas',
+    visible: count > 0, tone: complete ? 'neutral' : 'warning'
+  })
+}
+
 export async function vigilar(
   orca: OrcaWorkerApi, source: Source, own: Set<string>,
   current: (terminal: string) => boolean, id: string
@@ -19,11 +27,7 @@ export async function vigilar(
   const notices: { condition: string; evidence: string[]; target?: string; run?: string; outcome: string; exitCode?: number }[] = []
   let code: string | undefined
   try {
-    const count = view.projects.reduce((sum, project) => sum + project.questions.length + project.conflicts.length, 0)
-    await orca.host.call('statusBar.update', {
-      id: 'preguntas', text: count === 1 ? '1 pregunta' : count + ' preguntas',
-      visible: count > 0, tone: complete ? 'neutral' : 'warning'
-    })
+    await updateQuestionsStatus(orca, view, complete)
     if (!projects.length && !complete) return
     operation = 'storage.keys'
     const { keys } = await orca.host.call('storage.keys', {})
