@@ -184,7 +184,7 @@ export default function activate(orca: OrcaWorkerApi) {
     const id = randomUUID()
     const logMeta: { msgId?: string; action?: 'reply' | 'resuelta' } = {}
     let operation = 'validar respuesta'
-    let outcome: 'success' | 'error' = 'error'
+    let outcome: 'success' | 'rejected' | 'error' = 'error'
     let logCode: string | undefined
     const warnings: { level: 'warn'; operation: string; code: string }[] = []
     let lockedMsgId: string | undefined
@@ -201,13 +201,29 @@ export default function activate(orca: OrcaWorkerApi) {
       lockedMsgId = parsed.msgId
 
       operation = 'leer estado'
-      const { report, workspaceId } = await readProjectState(orca, parsed.project, own)
+      const { report, closedQuestion, workspaceId } = await readProjectState(orca, parsed.project, parsed.msgId, own)
       operation = 'verificar pregunta abierta'
       if (!report.questions.some(item => item.msg_id === parsed.msgId)) {
-        if (report.conflicts.some(item => item.msg_id === parsed.msgId)) {
-          throw new PanelError('conflict', 'La pregunta ya tiene respuestas en conflicto y no se puede responder desde acá.', 'question_conflict', operation)
+        const conflict = report.conflicts.find(item => item.msg_id === parsed.msgId)
+        const answers = conflict
+          ? [...new Set([...conflict.supervisor_answers, ...conflict.tab_answers])]
+          : closedQuestion?.answers ?? []
+        const closureMessages = {
+          resolved: 'La pregunta ya se marcó como resuelta',
+          closed: 'El orquestador cerró la corrida sin responder la pregunta',
+          superseded: 'Otra corrida reemplazó a la original y la pregunta quedó sin respuesta',
+          replaced: 'Otra pregunta reemplazó a esta y quedó sin respuesta',
+          missing_tab: 'La pestaña del orquestador ya no está disponible y la pregunta quedó sin respuesta'
         }
-        throw new PanelError('conflict', 'La pregunta ya no está abierta.', 'already_closed', operation)
+        const reason = closedQuestion?.reason
+        let message = reason && reason !== 'answered' ? closureMessages[reason] : 'La pregunta ya no está abierta'
+        if (answers.length) {
+          const intro = conflict || answers.length > 1 ? 'Ya tiene respuestas en conflicto' : 'Ya tiene respuesta'
+          message = intro + ': ' + answers.map(answer => '«' + answer + '»').join(', ')
+        }
+        outcome = 'rejected'
+        throw new PanelError('conflict', message + '. La tuya no se envió.',
+          conflict ? 'question_conflict' : 'already_closed', operation)
       }
       if (parsed.action === 'resuelta' && !report.run) {
         throw new PanelError('action_failed', 'No se encontró el supervisor del proyecto.', 'missing_supervisor_run', operation)

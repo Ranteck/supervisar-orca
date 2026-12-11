@@ -10,7 +10,7 @@ const defaultSkill = '~/.claude/skills/supervisar'
 
 // Short ASCII lines survive PTY wrapping.
 const readEstado = `import base64, json, pathlib, re, stat, subprocess, sys, textwrap
-skill, batch, roots, watch = sys.argv[1:]
+skill, batch, roots, watch, reply_to = sys.argv[1:]
 script = str(pathlib.Path(skill).expanduser() / "scripts/estado")
 
 def frame(marker, data):
@@ -56,6 +56,13 @@ def read_project(root, marker):
                         item["run"] = original["run"]
             fields = ("run", "msg_id", "created_at", "session", "profile", "worktree", "status")
             data["caidos"] = [{field: item[field] for field in fields} for item in report.get("caidos", [])]
+            if reply_to:
+                closed = report.get("closed_questions", {})
+                if not isinstance(closed, dict):
+                    raise TypeError("closed_questions")
+                if reply_to in closed:
+                    detail = closed[reply_to]
+                    data["closed_question"] = {field: detail[field] for field in ("reason", "answers")}
             current = run.read_text().strip()
             data["run"] = current
             if watch == "1":
@@ -308,12 +315,12 @@ async function readFrames(
   return { results, missing: new SourceError(operation, 'terminal_timeout', timeoutMessage) }
 }
 
-async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], skill: string, watch: boolean, own: Set<string>) {
+async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], skill: string, watch: boolean, own: Set<string>, replyTo = '') {
   const marker = 'SUPERVISAR_' + randomUUID().replaceAll('-', '')
   // shortcut: un solo comando de hasta 4096 caracteres (≈20 proyectos), dividir el lote si se supera.
   const code = deflateSync(readEstado).toString('base64')
   const bootstrap = 'import base64,sys,zlib; exec(zlib.decompress(base64.b64decode(sys.argv.pop(1))))'
-  const run = ['python3', '-u', '-c', bootstrap, code, skill, marker, JSON.stringify(roots), watch ? '1' : '0'].map(quote).join(' ')
+  const run = ['python3', '-u', '-c', bootstrap, code, skill, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo].map(quote).join(' ')
   const command = 'sh -c ' + quote(run + ' || printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
   return withTemporaryTerminal(orca, workspaceId, 'Supervisar · lectura', command, own, async terminalId => {
     const batch = await readFrames(orca, terminalId, marker, roots.length + Number(watch))
@@ -434,7 +441,18 @@ async function loadHostContext(orca: OrcaWorkerApi, includeStatus: boolean) {
   return { local, truncated, settings, path, workspaces, workspaceTruncated, statusTruncated, workspace }
 }
 
-export async function readProjectState(orca: OrcaWorkerApi, projectId: string, own: Set<string>) {
+const closureReasons = ['answered', 'resolved', 'closed', 'superseded', 'replaced', 'missing_tab'] as const
+
+function parseClosedQuestion(value: unknown) {
+  if (value === undefined) return undefined
+  const row = record(value)
+  const reason = closureReasons.find(item => item === row.reason)
+  const answers = list(row.answers).map(string)
+  if (!reason || (reason === 'answered') !== (answers.length > 0)) throw new TypeError('closed_question')
+  return { reason, answers }
+}
+
+export async function readProjectState(orca: OrcaWorkerApi, projectId: string, msgId: string, own: Set<string>) {
   const { local, path, workspace } = await loadHostContext(orca, false)
   const project = local.find(item => item.id === projectId)
   if (!project) {
@@ -443,7 +461,7 @@ export async function readProjectState(orca: OrcaWorkerApi, projectId: string, o
   if (!workspace) {
     throw new SourceError('buscar workspace', 'no_workspace', 'No hay un workspace disponible para leer estado.')
   }
-  const batch = await readProjects(orca, workspace.id, [project.path], path, false, own)
+  const batch = await readProjects(orca, workspace.id, [project.path], path, false, own, msgId)
   const result = batch.results.get(0)
   if (result === null) {
     throw new SourceError('leer estado', 'no_supervisor', 'El proyecto no tiene un supervisor registrado.')
@@ -451,7 +469,8 @@ export async function readProjectState(orca: OrcaWorkerApi, projectId: string, o
   const outcome = result ?? batch.missing
   if (outcome instanceof SourceError) throw outcome
   try {
-    return { report: parseReport(record(outcome.value)), workspaceId: workspace.id }
+    const data = record(outcome.value)
+    return { report: parseReport(data), closedQuestion: parseClosedQuestion(data.closed_question), workspaceId: workspace.id }
   } catch (cause) {
     throw new SourceError('interpretar estado', 'invalid_report', 'estado devolvió un informe inválido.', cause)
   }
