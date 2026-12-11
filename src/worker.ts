@@ -186,6 +186,7 @@ export default function activate(orca: OrcaWorkerApi) {
     let operation = 'validar respuesta'
     let outcome: 'success' | 'error' = 'error'
     let logCode: string | undefined
+    const warnings: { level: 'warn'; operation: string; code: string }[] = []
     let lockedMsgId: string | undefined
     try {
       const parsed = validateReplyInput(input, logMeta)
@@ -213,10 +214,13 @@ export default function activate(orca: OrcaWorkerApi) {
       }
 
       operation = parsed.action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
-      await sendPanelResponse(orca, workspaceId, own, parsed.action, parsed.msgId, parsed.body, report.run, () => {
+      const cleanupWarning = await sendPanelResponse(orca, workspaceId, own, parsed.action, parsed.msgId, parsed.body, report.run, () => {
         answered.add(parsed.msgId)
         if (recent && 'view' in recent) recent = { view: filterSnapshot(recent.view, answered) }
       })
+      if (cleanupWarning) {
+        warnings.push({ level: 'warn', operation: cleanupWarning.operation, code: cleanupWarning.code })
+      }
       orca.panels.post('pendientes.changed', { ok: true })
       outcome = 'success'
       return { ok: true as const }
@@ -234,7 +238,8 @@ export default function activate(orca: OrcaWorkerApi) {
         ...(logMeta.action ? { action: logMeta.action } : {}),
         outcome,
         operation,
-        ...(logCode ? { code: logCode } : {})
+        ...(logCode ? { code: logCode } : {}),
+        ...(warnings.length ? { warnings } : {})
       }))
     }
   })

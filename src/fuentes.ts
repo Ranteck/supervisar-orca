@@ -352,8 +352,8 @@ export async function sendWake(
 export async function sendPanelResponse(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
   action: 'reply' | 'resuelta', msgId: string, body: string | undefined, supervisorRun: string | undefined,
-  onDelivered: () => Promise<void> | void
-): Promise<void> {
+  onDelivered: () => void
+): Promise<SourceError | undefined> {
   const operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
   if (action === 'resuelta' && !supervisorRun) {
     throw new SourceError(operation, 'missing_supervisor_run', 'No se encontró el supervisor del proyecto.')
@@ -363,12 +363,22 @@ export async function sendPanelResponse(
     ? ['orca', 'orchestration', 'reply', '--id', msgId,
         ...(replyBody.startsWith('-') ? ['--body=' + replyBody] : ['--body', replyBody])]
     : ['orca', 'orchestration', 'send', '--to', 'run:' + supervisorRun, '--subject', 'decisión: ' + msgId, '--body', 'ya resuelta (panel)']
-  const exitCode = await runOrcaCommand(
-    orca, workspaceId, own,
-    action === 'reply' ? 'Supervisar · respuesta' : 'Supervisar · resuelta',
-    'PANEL', operation, args,
-    async () => { await onDelivered() }
-  )
+  let delivered = false
+  let exitCode: number
+  try {
+    exitCode = await runOrcaCommand(
+      orca, workspaceId, own,
+      action === 'reply' ? 'Supervisar · respuesta' : 'Supervisar · resuelta',
+      'PANEL', operation, args,
+      async () => {
+        onDelivered()
+        delivered = true
+      }
+    )
+  } catch (cause) {
+    if (delivered && cause instanceof SourceError && cause.code === 'terminal_close_failed') return cause
+    throw cause
+  }
   if (exitCode !== 0) {
     throw new SourceError(
       operation,
