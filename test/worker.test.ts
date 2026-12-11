@@ -1,5 +1,5 @@
 import { mock } from 'node:test'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -496,5 +496,43 @@ test('ir-a-pestana focuses valid terminals and rejects invalid ones', async () =
     assert.equal(host.refusals.length, 0)
   } finally {
     await worker.deactivate()
+  }
+})
+
+test('responder passes --help body safely so orca CLI does not print help and exit 0 without sending', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    await worker.request('pendientes')
+    const res = await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: '--help' })
+    assert.deepEqual(res, { ok: true })
+    const [argv] = env.readCommands()
+    assert.ok(argv, 'expected an orca command to be executed')
+    const cli = spawnSync('orca', argv, { input: '--help', encoding: 'utf8' })
+    assert.notEqual(cli.status, 0, `orca CLI treated "--help" body as --help flag and exited 0:\n${cli.stdout}`)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('responder updates the status bar count immediately and hides it at zero', async () => {
+  const env = setupPanelEnv()
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, conflicts: [] }))
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    await worker.request('pendientes')
+    assert.deepEqual(env.host.callsOf('statusBar.update').at(-1), {
+      id: 'preguntas', text: '1 pregunta', visible: true, tone: 'neutral'
+    })
+
+    await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'resuelta' })
+    await worker.request('pendientes')
+    assert.deepEqual(env.host.callsOf('statusBar.update').at(-1), {
+      id: 'preguntas', text: '0 preguntas', visible: false, tone: 'neutral'
+    })
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
   }
 })
