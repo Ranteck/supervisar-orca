@@ -45,20 +45,23 @@ def read_project(root, marker):
         code = result.returncode
         if not code:
             report = json.loads(result.stdout)
-            fields = ("msg_id", "orchestrator", "created_at", "question", "options")
+            fields = ("msg_id", "orchestrator", "created_at", "question", "options", "context", "terminal")
             data = {
                 key: [{field: item[field] for field in fields + extra} for item in report[key]]
                 for key, extra in (("questions", ()), ("conflicts", ("supervisor_answers", "tab_answers")))
             }
+            for key in ("questions", "conflicts"):
+                for item, original in zip(data[key], report[key]):
+                    if "run" in original:
+                        item["run"] = original["run"]
             fields = ("run", "msg_id", "created_at", "session", "profile", "worktree", "status")
             data["caidos"] = [{field: item[field] for field in fields} for item in report.get("caidos", [])]
+            current = run.read_text().strip()
+            data["run"] = current
             if watch == "1":
-                current = run.read_text().strip()
                 terminal = run.with_name("terminal")
                 supervisor = terminal.read_text().strip() if terminal.is_file() else ""
                 data["vigia"] = dict(run=current, supervisor=supervisor)
-                for item, original in zip(data["questions"], report["questions"]):
-                    item["run"] = original.get("run")
                 registered.add("run:" + current)
                 if supervisor:
                     registered.add(supervisor)
@@ -138,7 +141,7 @@ if watch == "1":
     print(marker + "_END", read_mail(marker), flush=True)
 print(batch + "_END 0", flush=True)`
 
-class SourceError extends Error {
+export class SourceError extends Error {
   constructor(readonly operation: string, readonly code: string, message: string, cause?: unknown) {
     super(message, { cause })
   }
@@ -148,12 +151,12 @@ function quote(value: string): string {
   return "'" + value.replaceAll("'", "'\"'\"'") + "'"
 }
 
-function record(value: unknown): Record<string, unknown> {
+export function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('object')
   return value as Record<string, unknown>
 }
 
-function string(value: unknown): string {
+export function string(value: unknown): string {
   if (typeof value !== 'string') throw new TypeError('string')
   return value
 }
@@ -167,13 +170,18 @@ function question(row: Record<string, unknown>): Question {
   const created_at = string(row.created_at)
   if (!Number.isFinite(Date.parse(created_at))) throw new TypeError('created_at')
   return {
-    msg_id: string(row.msg_id), orchestrator: string(row.orchestrator), created_at,
-    question: string(row.question), options: string(row.options)
+    msg_id: identifier(row.msg_id, /^msg_/),
+    orchestrator: string(row.orchestrator),
+    created_at,
+    question: string(row.question),
+    options: list(row.options).map(string),
+    context: string(row.context),
+    terminal: row.terminal === null ? null : identifier(row.terminal, /^term_/)
   }
 }
 
 type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos'> &
-  { vigia?: Omit<Project, 'id' | 'name' | 'agents'> }
+  { run?: string; vigia?: Omit<Project, 'id' | 'name' | 'agents'> }
 
 function fallen(value: unknown): Fallen {
   const row = record(value)
@@ -206,6 +214,9 @@ function parseReport(data: Record<string, unknown>): Report {
       }
     })
   }
+  if (data.run !== undefined) {
+    report.run = identifier(data.run, /^run_/)
+  }
   if (data.vigia) {
     const meta = record(data.vigia)
     report.vigia = {
@@ -216,11 +227,12 @@ function parseReport(data: Record<string, unknown>): Report {
         id: identifier(row.msg_id, /^msg_/), run: identifier(row.run, /^run_/)
       }])
     }
+    report.run ??= report.vigia.run
   }
   return report
 }
 
-function identifier(value: unknown, prefix: RegExp): string {
+export function identifier(value: unknown, prefix: RegExp): string {
   const id = string(value)
   if (!prefix.test(id) || id.length > 110 || /[^A-Za-z0-9_-]/.test(id)) throw new TypeError('identifier')
   return id
@@ -265,7 +277,10 @@ function decodeFrame(lines: string[], end: number, marker: string, code: string)
   }
 }
 
-async function readFrames(orca: OrcaWorkerApi, terminalId: string, marker: string, count: number) {
+async function readFrames(
+  orca: OrcaWorkerApi, terminalId: string, marker: string, count: number,
+  operation = 'leer estado', timeoutMessage = 'La terminal no entregó el resultado de estado a tiempo.'
+) {
   const results = new Map<number, Frame>()
   const deadline = performance.now() + 23_000 * Math.max(1, count)
   const frame = new RegExp('^(' + marker + '_(\\d+))_END (.*)$')
@@ -279,7 +294,7 @@ async function readFrames(orca: OrcaWorkerApi, terminalId: string, marker: strin
           throw new SourceError('leer terminal temporal', 'invalid_frame', 'La terminal devolvió un código de salida inválido.')
         }
         return { exitCode: Number(code), results,
-          missing: new SourceError('leer estado', 'invalid_frame', 'La salida de estado llegó incompleta o con formato inválido.') }
+          missing: new SourceError(operation, 'invalid_frame', 'La salida de la terminal llegó incompleta o con formato inválido.') }
       }
       const match = line.match(frame)
       if (!match) continue
@@ -290,7 +305,7 @@ async function readFrames(orca: OrcaWorkerApi, terminalId: string, marker: strin
     }
     await delay(200)
   }
-  return { results, missing: new SourceError('leer estado', 'terminal_timeout', 'La terminal no entregó el resultado de estado a tiempo.') }
+  return { results, missing: new SourceError(operation, 'terminal_timeout', timeoutMessage) }
 }
 
 async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], skill: string, watch: boolean, own: Set<string>) {
@@ -309,21 +324,58 @@ async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: str
   })
 }
 
+async function runOrcaCommand(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
+  title: string, prefix: string, operation: string, args: string[],
+  onSuccess?: () => Promise<unknown>
+): Promise<number> {
+  const marker = prefix + '_' + randomUUID().replaceAll('-', '')
+  const command = 'sh -c ' + quote(args.map(quote).join(' ') + ' >/dev/null 2>&1; printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
+  return withTemporaryTerminal(orca, workspaceId, title, command, own, async terminalId => {
+    const batch = await readFrames(orca, terminalId, marker, 0, operation, 'La terminal no confirmó el envío a tiempo.')
+    if (batch.exitCode === undefined) throw batch.missing
+    // Record delivery before cleanup, whose failure cannot undo a successful send.
+    if (batch.exitCode === 0 && onSuccess) await onSuccess()
+    return batch.exitCode
+  })
+}
+
 export async function sendWake(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
   run: string, subject: string, evidence: string[], markSent: () => Promise<unknown>
 ) {
-  const marker = 'VIGIA_' + randomUUID().replaceAll('-', '')
   const args = ['orca', 'orchestration', 'send', '--type', 'handoff', '--to', 'run:' + run,
     '--subject', subject, '--body', evidence.join(' ')]
-  const command = 'sh -c ' + quote(args.map(quote).join(' ') + ' >/dev/null 2>&1; printf "\n%s %s\n" ' + quote(marker + '_END') + ' "$?"')
-  return withTemporaryTerminal(orca, workspaceId, 'Supervisar · vigía', command, own, async terminalId => {
-    const batch = await readFrames(orca, terminalId, marker, 0)
-    if (batch.exitCode === undefined) throw batch.missing
-    // Record delivery before cleanup, whose failure cannot undo a successful send.
-    if (batch.exitCode === 0) await markSent()
-    return batch.exitCode
-  })
+  return runOrcaCommand(orca, workspaceId, own, 'Supervisar · vigía', 'VIGIA', 'orca orchestration send', args, markSent)
+}
+
+export async function sendPanelResponse(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
+  action: 'reply' | 'resuelta', msgId: string, body: string | undefined, supervisorRun: string | undefined,
+  onDelivered: () => Promise<void> | void
+): Promise<void> {
+  const operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
+  if (action === 'resuelta' && !supervisorRun) {
+    throw new SourceError(operation, 'missing_supervisor_run', 'No se encontró el supervisor del proyecto.')
+  }
+  const args = action === 'reply'
+    ? ['orca', 'orchestration', 'reply', '--id', msgId, '--body', body ?? '']
+    : ['orca', 'orchestration', 'send', '--to', 'run:' + supervisorRun, '--subject', 'decisión: ' + msgId, '--body', 'ya resuelta (panel)']
+  const exitCode = await runOrcaCommand(
+    orca, workspaceId, own,
+    action === 'reply' ? 'Supervisar · respuesta' : 'Supervisar · resuelta',
+    'PANEL', operation, args,
+    async () => { await onDelivered() }
+  )
+  if (exitCode !== 0) {
+    throw new SourceError(
+      operation,
+      'orca_command_failed',
+      action === 'reply'
+        ? 'No se pudo enviar la respuesta en Orca.'
+        : 'No se pudo marcar la pregunta como resuelta en Orca.'
+    )
+  }
 }
 
 async function withTemporaryTerminal<T>(
@@ -355,24 +407,52 @@ async function withTemporaryTerminal<T>(
   }
 }
 
-export async function snapshot(orca: OrcaWorkerApi, failures: { operation: string; code: string }[], own: Set<string>) {
-  const view: Snapshot = { projects: [], incomplete: false }
-  const [{ projects: listedProjects, truncated }, { settings }] = await Promise.all([
+async function loadHostContext(orca: OrcaWorkerApi, includeStatus: boolean) {
+  const [{ projects: listedProjects, truncated }, { settings }, { workspaces, truncated: workspaceTruncated, statusTruncated }] = await Promise.all([
     orca.host.call('project.list', {}),
-    orca.host.call('settings.get', {})
+    orca.host.call('settings.get', {}),
+    orca.host.call('workspace.list', includeStatus ? { includeStatus: true } : {})
   ])
   const path = settings.skillPath ?? defaultSkill
   if (typeof path !== 'string' || /[\x00-\x1f\x7f]/.test(path) || !(isAbsolute(path) || path.startsWith('~/'))) {
     throw new SourceError('leer configuración', 'invalid_skill_path', 'La ruta de la skill debe ser absoluta o empezar con ~/.')
   }
-  const { workspaces, truncated: workspaceTruncated, statusTruncated } = await orca.host.call('workspace.list', { includeStatus: true })
   const local = listedProjects.filter(project => project.kind === 'git' && project.hostId === 'local')
+  const workspace = workspaces.find(w => w.hostId === 'local' || (w.hostId === null && w.kind === 'folder'))
+  return { local, truncated, settings, path, workspaces, workspaceTruncated, statusTruncated, workspace }
+}
+
+export async function readProjectState(orca: OrcaWorkerApi, projectId: string, own: Set<string>) {
+  const { local, path, workspace } = await loadHostContext(orca, false)
+  const project = local.find(item => item.id === projectId)
+  if (!project) {
+    throw new SourceError('buscar proyecto', 'unknown_project', 'No se encontró el proyecto indicado.')
+  }
+  if (!workspace) {
+    throw new SourceError('buscar workspace', 'no_workspace', 'No hay un workspace disponible para leer estado.')
+  }
+  const batch = await readProjects(orca, workspace.id, [project.path], path, false, own)
+  const result = batch.results.get(0)
+  if (result === null) {
+    throw new SourceError('leer estado', 'no_supervisor', 'El proyecto no tiene un supervisor registrado.')
+  }
+  const outcome = result ?? batch.missing
+  if (outcome instanceof SourceError) throw outcome
+  try {
+    return { report: parseReport(record(outcome.value)), workspaceId: workspace.id }
+  } catch (cause) {
+    throw new SourceError('interpretar estado', 'invalid_report', 'estado devolvió un informe inválido.', cause)
+  }
+}
+
+export async function snapshot(orca: OrcaWorkerApi, failures: { operation: string; code: string }[], own: Set<string>) {
+  const view: Snapshot = { projects: [], incomplete: false }
+  const { local, truncated, settings, path, workspaces, workspaceTruncated, statusTruncated, workspace } = await loadHostContext(orca, true)
   view.incomplete = truncated || workspaceTruncated
   const watched = workspaces.filter(w => w.hostId === 'local' && local.some(p => p.id === w.projectId))
   if (!local.length) return { view, settings, watched, projects: [], mail: [], complete: !view.incomplete }
   const watch = watched.length > 0
 
-  const workspace = workspaces.find(w => w.hostId === 'local' || (w.hostId === null && w.kind === 'folder'))
   const batch = await (async () => {
     try {
       if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'No hay un workspace disponible para leer estado.')
@@ -393,7 +473,7 @@ export async function snapshot(orca: OrcaWorkerApi, failures: { operation: strin
       return [{ ...row, error: outcome.message }]
     }
     try {
-      const { vigia, ...panel } = parseReport(record(outcome.value))
+      const { vigia, run: _run, ...panel } = parseReport(record(outcome.value))
       if (vigia) projects.push({ id: project.id, name: project.name, ...vigia })
       return [{ ...row, ...panel }]
     } catch {

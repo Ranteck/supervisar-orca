@@ -1,6 +1,6 @@
 import { mock } from 'node:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -8,7 +8,7 @@ import * as main from '../src/worker.ts'
 
 const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/estado.json', import.meta.url), 'utf8'))
-const capabilities = ['workspace:read', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own']
+const capabilities = ['workspace:read', 'workspace:write', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own']
 
 test('the manifest grants only the permissions Supervisar uses', () => {
   assert.deepEqual(manifest.capabilities.map(({ kind }: { kind: string }) => kind).sort(), capabilities.slice().sort())
@@ -73,8 +73,13 @@ print(pathlib.Path("estado.json").read_text())
     assert.deepEqual(view.projects.map(row => row.name), ['alpha', 'broken', 'beta'])
     assert.deepEqual(view.projects.flatMap(row => row.questions.map(q => q.created_at)),
       ['2026-12-08T13:00:00Z', '2026-12-08T14:00:00Z'])
-    assert.equal(view.projects[0].questions[0].options, fixture.alpha.questions[0].options)
+    assert.deepEqual(view.projects[0].questions[0].options, fixture.alpha.questions[0].options)
+    assert.equal(view.projects[0].questions[0].context, fixture.alpha.questions[0].context)
+    assert.equal(view.projects[0].questions[0].terminal, fixture.alpha.questions[0].terminal)
     assert.equal(view.projects[0].conflicts[0].question, fixture.alpha.conflicts[0].question)
+    assert.deepEqual(view.projects[0].conflicts[0].options, fixture.alpha.conflicts[0].options)
+    assert.equal(view.projects[0].conflicts[0].context, fixture.alpha.conflicts[0].context)
+    assert.equal(view.projects[0].conflicts[0].terminal, fixture.alpha.conflicts[0].terminal)
     assert.deepEqual(view.projects[0].caidos, [{
       run: 'run_lost', msg_id: 'msg_alta', created_at: '2026-12-08T11:00:00Z', session: 'session-1',
       profile: 'claude', worktree: '/alpha/lost', status: 'inactive'
@@ -142,5 +147,267 @@ test('debounces agent events and coalesces refresh requests within one minute', 
     await worker.deactivate()
     mock.timers.reset()
     clock.mock.restore()
+  }
+})
+
+function setupPanelEnv(supervisorRun = 'run_sup_alpha') {
+  const root = mkdtempSync(join(tmpdir(), 'supervisar-panel-'))
+  const alpha = join(root, 'alpha')
+  mkdirSync(alpha)
+  execFileSync('git', ['init', '-q', alpha])
+  mkdirSync(join(alpha, '.git/supervisar'))
+  writeFileSync(join(alpha, '.git/supervisar/run'), supervisorRun)
+  writeFileSync(join(alpha, 'estado.json'), JSON.stringify(fixture.alpha))
+  mkdirSync(join(root, 'scripts'))
+  writeFileSync(join(root, 'scripts/estado'), `import pathlib, sys
+assert sys.argv[1:] == ["--json"]
+print(pathlib.Path("estado.json").read_text())
+`)
+  const binDir = join(root, 'bin')
+  mkdirSync(binDir)
+  const orcaLog = join(root, 'orca-commands.jsonl')
+  writeFileSync(join(binDir, 'orca'), `#!/usr/bin/env python3
+import json, os, pathlib, sys
+pathlib.Path(os.environ["ORCA_LOG"]).open("a").write(json.dumps(sys.argv[1:]) + "\\n")
+sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
+`)
+  chmodSync(join(binDir, 'orca'), 0o755)
+  let sendExit = 0
+  let lines: string[] = []
+  const host = mockHost({
+    capabilities,
+    results: {
+      'settings.get': { settings: { skillPath: root } },
+      'project.list': { projects: [{ id: 'alpha', name: 'alpha', kind: 'git', path: alpha, hostId: 'local' }], truncated: false },
+      'workspace.list': {
+        workspaces: [{ id: 'local-folder', projectId: null, path: root, name: 'local folder', kind: 'folder', branch: null, hostId: null }],
+        truncated: false
+      },
+      'terminal.create': ({ command }: { command: string }) => {
+        lines = execFileSync('sh', ['-c', command], {
+          cwd: root,
+          encoding: 'utf8',
+          env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, ORCA_LOG: orcaLog, ORCA_EXIT: String(sendExit) }
+        }).trimEnd().split('\n')
+        return { terminalId: 'term_tmp_' + Math.random().toString(16).slice(2, 8) }
+      },
+      'terminal.read': () => ({ lines, truncated: false }),
+      'terminal.close': { closed: true }
+    }
+  })
+  const readCommands = () => {
+    try {
+      return readFileSync(orcaLog, 'utf8').trim().split('\n').filter(Boolean).map((line: string) => JSON.parse(line) as string[])
+    } catch {
+      return []
+    }
+  }
+  return {
+    root,
+    alpha,
+    host,
+    setSendExit: (code: number) => { sendExit = code },
+    readCommands,
+    cleanup: () => rmSync(root, { recursive: true, force: true })
+  }
+}
+
+test('responder rereads estado and rejects closed or conflicted questions without running commands', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    const initial = await worker.request('pendientes')
+    assert.equal(initial.projects[0].questions.length, 1)
+
+    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, questions: [] }))
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'conflict' && /no está abierta/i.test(err.message)
+    )
+    assert.deepEqual(env.readCommands(), [])
+
+    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+      ...fixture.alpha,
+      questions: [],
+      conflicts: [...fixture.alpha.conflicts, { ...fixture.alpha.questions[0], supervisor_answers: ['a'], tab_answers: ['b'] }]
+    }))
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'conflict' && /conflicto/i.test(err.message)
+    )
+    assert.deepEqual(env.readCommands(), [])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('responder reply sends reply, posts pendientes.changed, and hides msg_id even if estado still returns it', async () => {
+  let now = 0
+  const clock = mock.method(performance, 'now', () => now)
+  mock.timers.enable({ apis: ['setTimeout'] })
+  const env = setupPanelEnv()
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    await worker.request('pendientes')
+    const postsBefore = worker.posts.length
+    const res = await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' })
+    assert.deepEqual(res, { ok: true })
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV']])
+    assert.deepEqual(worker.posts.slice(postsBefore), [{ event: 'pendientes.changed', payload: { ok: true } }])
+
+    const cached = await worker.request('pendientes')
+    assert.deepEqual(cached.projects[0].questions, [])
+
+    now += 61_000
+    const refreshed = await worker.request('pendientes')
+    assert.deepEqual(refreshed.projects[0].questions, [])
+
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'conflict'
+    )
+    assert.equal(env.readCommands().length, 1)
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    clock.mock.restore()
+    env.cleanup()
+  }
+})
+
+test('responder keeps question open and returns Spanish error with code when Orca command fails', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    await worker.request('pendientes')
+    env.setSendExit(1)
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'action_failed' && /No se pudo enviar la respuesta/i.test(err.message)
+    )
+    const after = await worker.request('pendientes')
+    assert.equal(after.projects[0].questions.length, 1)
+    assert.equal(after.projects[0].questions[0].msg_id, 'msg_alpha')
+    assert.equal(env.host.refusals.length, 0)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('responder resuelta sends decisión to supervisor run and nothing to orchestrator', async () => {
+  const env = setupPanelEnv('run_sup_custom')
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    await worker.request('pendientes')
+    const res = await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'resuelta' })
+    assert.deepEqual(res, { ok: true })
+    assert.deepEqual(env.readCommands(), [
+      ['orchestration', 'send', '--to', 'run:run_sup_custom', '--subject', 'decisión: msg_alpha', '--body', 'ya resuelta (panel)']
+    ])
+    const after = await worker.request('pendientes')
+    assert.deepEqual(after.projects[0].questions, [])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('responder validates input and rejects control chars or over-limit text without running commands', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    const invalidCases: Parameters<typeof worker.request<'responder'>>[1][] = [
+      { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: '' },
+      { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: '   ' },
+      { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'linea1\nlinea2' },
+      { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'con\rcarro' },
+      { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'con\ttab' },
+      { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'con\x00nulo' },
+      { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'x'.repeat(501) },
+      { project: 'alpha', msg_id: 'invalido', action: 'reply', body: 'ok' },
+      { project: 'alpha', msg_id: 'msg_alpha', action: 'otro' as 'reply', body: 'ok' },
+      { project: 'inexistente', msg_id: 'msg_alpha', action: 'reply', body: 'ok' }
+    ]
+    for (const payload of invalidCases) {
+      await assert.rejects(
+        () => worker.request('responder', payload),
+        (err: unknown) => err instanceof Error && 'code' in err && err.code === 'invalid_params' && err.message.length > 0
+      )
+    }
+    assert.equal(env.host.callsOf('terminal.create').length, 0)
+    assert.deepEqual(env.readCommands(), [])
+
+    const limitOk = await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'x'.repeat(500) })
+    assert.deepEqual(limitOk, { ok: true })
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('panel.responder logs metadata and outcome without ever logging response text', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(main, { host: env.host })
+  try {
+    const secretOk = 'secreto_panel_exitoso_123'
+    const secretFail = 'secreto_panel_fallo_456'
+    const secretInvalid = 'secreto_invalido\n789'
+
+    await assert.rejects(() => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: secretInvalid }))
+
+    env.setSendExit(1)
+    await assert.rejects(() => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: secretFail }))
+
+    env.setSendExit(0)
+    await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: secretOk })
+
+    const logs = worker.logs.map(line => JSON.parse(line) as Record<string, unknown>).filter(entry => entry.event === 'panel.responder')
+    assert.equal(logs.length, 3)
+    assert.deepEqual(
+      logs.map(entry => ({ msg_id: entry.msg_id, action: entry.action, outcome: entry.outcome, code: entry.code, operation: entry.operation })),
+      [
+        { msg_id: 'msg_alpha', action: 'reply', outcome: 'error', code: 'invalid_body', operation: 'validar respuesta' },
+        { msg_id: 'msg_alpha', action: 'reply', outcome: 'error', code: 'orca_command_failed', operation: 'orca orchestration reply' },
+        { msg_id: 'msg_alpha', action: 'reply', outcome: 'success', code: undefined, operation: 'orca orchestration reply' }
+      ]
+    )
+    const allLogs = worker.logs.join('\n')
+    assert.equal(allLogs.includes(secretOk), false)
+    assert.equal(allLogs.includes(secretFail), false)
+    assert.equal(allLogs.includes('secreto_invalido'), false)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('ir-a-pestana focuses valid terminals and rejects invalid ones', async () => {
+  let focusResult = true
+  const host = mockHost({
+    capabilities,
+    results: {
+      'terminal.focus': ({ terminalId }: { terminalId: string }) => {
+        assert.equal(terminalId, 'term_alpha_orq')
+        return { focused: focusResult }
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  try {
+    assert.deepEqual(await worker.request('ir-a-pestana', { terminal: 'term_alpha_orq' }), { focused: true })
+    focusResult = false
+    assert.deepEqual(await worker.request('ir-a-pestana', { terminal: 'term_alpha_orq' }), { focused: false })
+    assert.equal(host.callsOf('terminal.focus').length, 2)
+
+    await assert.rejects(
+      () => worker.request('ir-a-pestana', { terminal: 'invalid_handle' }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'invalid_params'
+    )
+    assert.equal(host.callsOf('terminal.focus').length, 2)
+    assert.equal(host.refusals.length, 0)
+  } finally {
+    await worker.deactivate()
   }
 })
