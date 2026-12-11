@@ -308,6 +308,67 @@ test('responder rereads estado and rejects closed or conflicted questions withou
   }
 })
 
+for (const { label, detail, conflict, message, code } of [
+  {
+    label: 'supervisor reply', detail: { reason: 'answered', answers: ['a) respuesta del supervisor'] },
+    message: 'Ya tiene respuesta: «a) respuesta del supervisor». La tuya no se envió.', code: 'already_closed'
+  },
+  {
+    label: 'tab decision', detail: { reason: 'answered', answers: ['b) decisión de la pestaña'] },
+    message: 'Ya tiene respuesta: «b) decisión de la pestaña». La tuya no se envió.', code: 'already_closed'
+  },
+  {
+    label: 'conflicting answers', conflict: {
+      ...fixture.alpha.questions[0], supervisor_answers: ['a) sí', 'b) no'], tab_answers: ['c) después', 'b) no']
+    },
+    message: 'Ya tiene respuestas en conflicto: «a) sí», «b) no», «c) después». La tuya no se envió.',
+    code: 'question_conflict'
+  },
+  {
+    label: 'orchestrator closure', detail: { reason: 'closed', answers: [] },
+    message: 'El orquestador cerró la corrida sin responder la pregunta. La tuya no se envió.', code: 'already_closed'
+  },
+  {
+    label: 'superseded run', detail: { reason: 'superseded', answers: [] },
+    message: 'Otra corrida reemplazó a la original y la pregunta quedó sin respuesta. La tuya no se envió.',
+    code: 'already_closed'
+  },
+  {
+    label: 'panel resolution', detail: { reason: 'resolved', answers: [] },
+    message: 'La pregunta ya se marcó como resuelta. La tuya no se envió.', code: 'already_closed'
+  }
+]) {
+  test('responder explains rejection after ' + label + ' without sending or logging answers', async () => {
+    const env = setupPanelEnv()
+    const worker = await mountWorker(main, { host: env.host })
+    try {
+      writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+        ...fixture.alpha,
+        questions: [],
+        conflicts: conflict ? [conflict] : [],
+        closed_questions: detail ? { msg_alpha: detail } : {}
+      }))
+      const body = 'mi respuesta sin enviar'
+      await assert.rejects(
+        () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body }),
+        { code: 'conflict', message }
+      )
+      assert.deepEqual(env.readCommands(), [])
+      const events = worker.logs.map(line => JSON.parse(line)).filter(event => event.event === 'panel.responder')
+      assert.equal(events.length, 1)
+      assert.deepEqual(Object.keys(events[0]).sort(), ['action', 'code', 'event', 'id', 'msg_id', 'operation', 'outcome'])
+      assert.equal(events[0].code, code)
+      const logs = worker.logs.join('\n')
+      for (const answer of [body, ...(detail?.answers ?? []), ...(conflict?.supervisor_answers ?? []), ...(conflict?.tab_answers ?? [])]) {
+        assert.equal(logs.includes(answer), false)
+      }
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
 test('responder reply sends reply, posts pendientes.changed, and hides msg_id even if estado still returns it', async () => {
   let now = 0
   const clock = mock.method(performance, 'now', () => now)
