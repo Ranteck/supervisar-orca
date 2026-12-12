@@ -3,14 +3,18 @@
     "project": "alpha",
     "as_of": "2026-12-08T14:00:00Z",
     "questions": [
-      { "msg_id": "msg_alpha", "run": "run_alpha_orq", "orchestrator": "orq-importar", "created_at": "2026-12-08T13:00:00Z", "question": "¿Importamos los datos?", "options": ["a) CSV", "b) JSON"], "context": "intent/importar/plan.md", "terminal": "term_alpha_orq", "number": 1 }
+      { "msg_id": "msg_alpha", "run": "run_alpha_orq", "orchestrator": "orq-importar", "created_at": "2026-12-08T13:00:00Z", "question": "¿Importamos los datos?", "options": ["a) CSV", "b) JSON"], "options_text": "a) CSV · b) JSON (recomendado)", "recommended": 1, "context": "intent/importar/plan.md", "terminal": "term_alpha_orq", "number": 1 }
     ],
     "conflicts": [
-      { "msg_id": "msg_conflict", "run": "run_conflict_orq", "orchestrator": "orq-ui", "created_at": "2026-12-08T12:00:00Z", "question": "¿Mostramos el aviso?", "options": [], "context": "", "terminal": null, "supervisor_answers": ["sí"], "tab_answers": ["no"] }
+      { "msg_id": "msg_conflict", "run": "run_conflict_orq", "orchestrator": "orq-ui", "created_at": "2026-12-08T12:00:00Z", "question": "¿Mostramos el aviso?", "options": [], "options_text": "", "recommended": null, "context": "", "terminal": null, "supervisor_answers": ["sí"], "tab_answers": ["no"] }
     ],
     "caidos": [
       { "run": "run_lost", "msg_id": "msg_alta", "created_at": "2026-12-08T11:00:00Z",
         "session": "session-1", "profile": "claude", "worktree": "/alpha/lost", "status": "inactive",
+        "intent": "intent/lost/intent.md",
+        "questions": [
+          { "msg_id": "msg_lost", "run": "run_lost", "orchestrator": "orq-lost", "created_at": "2026-12-08T11:30:00Z", "question": "¿Seguimos con la migración?", "options": ["1) sí", "2) no"], "options_text": "1) sí · 2) no", "recommended": null, "context": "", "terminal": null, "number": 2 }
+        ],
         "body": "mensaje ajeno" }
     ],
     "notices": [{"subject":"idea de un mensaje ajeno"}]
@@ -19,7 +23,7 @@
     "project": "beta",
     "as_of": "2026-12-08T14:00:00Z",
     "questions": [
-      { "msg_id": "msg_beta", "run": "run_beta_orq", "orchestrator": "orq-backup", "created_at": "2026-12-08T14:00:00Z", "question": "¿Cuándo hacemos backup?", "options": ["a) hoy", "b) mañana"], "context": "", "terminal": null, "number": 1 }
+      { "msg_id": "msg_beta", "run": "run_beta_orq", "orchestrator": "orq-backup", "created_at": "2026-12-08T14:00:00Z", "question": "¿Cuándo hacemos backup?", "options": [], "options_text": "hoy o mañana, lo que te quede mejor", "recommended": null, "context": "", "terminal": null, "number": 1 }
     ],
     "conflicts": []
   }
