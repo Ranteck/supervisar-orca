@@ -156,6 +156,55 @@ test('keeps the pending and rejected reply visible when a refresh removes the qu
   }
 })
 
+for (const timing of ['during the send', 'after rejection']) {
+  test('keeps the reply draft and both answers when a conflict arrives ' + timing, async () => {
+    const conflict = { ...first, supervisor_answers: ['a) CSV'], tab_answers: ['b) JSON'] }
+    let projects = [alpha]
+    let rejectReply!: (error: Error) => void
+    let markRequested!: () => void
+    const requested = new Promise<void>(resolve => { markRequested = resolve })
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => ({ incomplete: false, projects }),
+      responder: () => new Promise((_resolve, reject) => {
+        rejectReply = reject
+        markRequested()
+      })
+    } }) })
+    const input = { type: 'Input', label: 'Respuesta' }
+    const send = { type: 'Button', text: 'Enviar' }
+    const rejection = 'Ya tiene respuestas en conflicto. La tuya no se envió.'
+    let sending: Promise<void> | undefined
+    let refreshing: Promise<void> | undefined
+    try {
+      await ui.press(firstRow)
+      await ui.type(input, 'CSV por ahora')
+      sending = ui.press(send)
+      await Promise.race([requested, sending])
+      projects = [{ ...alpha, questions: [], conflicts: [conflict] }]
+      if (timing === 'during the send') {
+        refreshing = ui.post('pendientes.changed', { ok: true })
+        await new Promise<void>(resolve => setImmediate(resolve))
+        assert.ok(ui.find({ type: 'Text', text: 'Supervisor · a) CSV' }))
+        assert.equal(ui.find(input)?.disabled, true)
+        assert.equal(ui.find(send)?.disabled, true)
+      }
+      rejectReply(new Error(rejection))
+      await sending
+      await (refreshing ?? ui.post('pendientes.changed', { ok: true }))
+      assert.ok(ui.find({ type: 'Text', text: 'Supervisor · a) CSV' }))
+      assert.ok(ui.find({ type: 'Text', text: 'Orquestador · b) JSON' }))
+      assert.ok(ui.find({ type: 'Text', text: rejection }))
+      assert.equal(ui.valueOf(input), 'CSV por ahora')
+      assert.equal(ui.find(send)?.disabled, true)
+    } finally {
+      rejectReply?.(new Error('Fin de la prueba'))
+      await sending
+      await refreshing
+      ui.unmount()
+    }
+  })
+}
+
 test('renders a compact list and opens details for questions and conflicts', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ projects: [alpha, beta], incomplete: false })

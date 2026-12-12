@@ -597,7 +597,7 @@ test('panel.responder logs metadata and outcome without ever logging response te
       [
         { msg_id: 'msg_alpha', action: 'reply', outcome: 'error', code: 'invalid_body', operation: 'validar respuesta' },
         { msg_id: 'msg_alpha', action: 'reply', outcome: 'error', code: 'orca_command_failed', operation: 'orca orchestration reply' },
-        { msg_id: 'msg_alpha', action: 'reply', outcome: 'success', code: undefined, operation: 'orca orchestration reply' }
+        { msg_id: 'msg_alpha', action: 'reply', outcome: 'success', code: 'sent', operation: 'orca orchestration reply' }
       ]
     )
     const allLogs = worker.logs.join('\n')
