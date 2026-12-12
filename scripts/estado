@@ -106,6 +106,12 @@ def identify(messages):
             if re.fullmatch(r"run_[\w-]+", run_id):
                 latest_alta[run_id] = msg
             path = Path(data.get("proyecto", ""))
+            if path.parts[:1] == ("~",):
+                try:
+                    path = path.expanduser()
+                except RuntimeError:
+                    # Sin home resoluble, la validación de ruta registra el alta inválida.
+                    pass
             intent = PurePosixPath(value)
             if (not re.fullmatch(r"run_[\w-]+", run_id) or not data.get("rama")
                     or not path.is_absolute()
@@ -385,7 +391,7 @@ def snapshot():
     report = {
         "project": root.name, "as_of": stamp,
         "orchestrators": [], "sessions": [], "caidos": [], "duplicates_and_blocks": [],
-        "notices": [], "close_candidates": [], "proposals": [],
+        "notices": [], "close_candidates": [], "unarchived_features": [],
     }
     groups = defaultdict(list)
     notice_targets = defaultdict(set)
@@ -468,7 +474,7 @@ def snapshot():
             close_candidates[command] = f"worktree `{tree['displayName']}` ({data['rama']}), sin sesiones"
         if (status == "terminado" and intent != "intent/intent.md" and not archived
                 and not progress.startswith("sin plan")):
-            report["proposals"].append(f"Proponer archivar `{PurePosixPath(intent).parent}/`")
+            report["unarchived_features"].append(f"{PurePosixPath(intent).parent}/")
     for (kind, value), runs in sorted(groups.items()):
         if len(runs) > 1:
             report["duplicates_and_blocks"].append(f"{', '.join(runs)} sobre {kind} `{value}`")
@@ -480,7 +486,7 @@ def snapshot():
     report["close_candidates"] = [
         dict(label=label, command=command) for command, label in close_candidates.items()
     ]
-    report["proposals"] = sorted(set(report["proposals"]))
+    report["unarchived_features"] = sorted(set(report["unarchived_features"]))
     report["questions"], report["conflicts"], report["closed_questions"] = questions(
         messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name
     )
@@ -537,7 +543,9 @@ def markdown(report):
     section("Para cerrar", [
         f"- {item['label']}: `{item['command']}`" for item in report["close_candidates"]
     ])
-    section("Propuestas (esperan tu OK)", [f"- {item}" for item in report["proposals"]])
+    section("Terminadas sin archivar", [
+        f"- `{feature}` · la archiva su orquestador" for feature in report["unarchived_features"]
+    ])
     return "\n".join(lines)
 
 
