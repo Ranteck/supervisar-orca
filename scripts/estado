@@ -534,7 +534,7 @@ def markdown(report):
     section("Orquestadores caídos", fallen)
     section("Duplicados y bloqueos", [f"- {item}" for item in report["duplicates_and_blocks"]])
     section("Avisos", [f"- {item}" for item in report["notices"]])
-    section("Para cerrar (un OK corre el lote, releyendo cada pestaña; una con aviso nuevo pide otro OK)", [
+    section("Para cerrar", [
         f"- {item['label']}: `{item['command']}`" for item in report["close_candidates"]
     ])
     section("Propuestas (esperan tu OK)", [f"- {item}" for item in report["proposals"]])
