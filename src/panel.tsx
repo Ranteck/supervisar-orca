@@ -147,7 +147,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
         <Box direction="row" align="center" gap="xs">
           <Box grow minWidth={0}>
             <Input key={id} label="Respuesta" labelHidden placeholder="Respondé o elegí una opción"
-              value={draft} maxLength={500} disabled={replyDisabled}
+              value={draft} maxLength={500} disabled={sending}
               onChange={value => changeForm(id, { draft: cleanDraft(value) })} onSubmit={send} />
           </Box>
           <Button size="sm" disabled={replyDisabled || !draft.trim()} onPress={() => send(draft)}>Enviar</Button>
