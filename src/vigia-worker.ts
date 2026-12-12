@@ -10,6 +10,7 @@ const labels = {
 }
 
 export function updateQuestionsStatus(orca: OrcaWorkerApi, view: Source['view'], complete: boolean) {
+  // Fallen orchestrators have their own list and do not affect the badge.
   const count = view.projects.reduce((sum, project) => sum + project.questions.length + project.conflicts.length, 0)
   return orca.host.call('statusBar.update', {
     id: 'preguntas', text: count === 1 ? '1 pregunta' : count + ' preguntas',

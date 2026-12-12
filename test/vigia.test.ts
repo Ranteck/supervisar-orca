@@ -9,7 +9,7 @@ const project = { id: 'alpha', name: 'alpha', run: 'run_alpha', supervisor: 'ter
   questions: [], caidos: [], agents: [sup, orq] }
 const message = { id: 'msg_one', from: 'term_orq', to: 'run:run_alpha', at: past, read: true }
 const caido = { run: 'run_lost', msg_id: 'msg_alta', created_at: new Date(past).toISOString(),
-  session: 'session-1', profile: 'claude' as const, worktree: '/alpha/lost', status: 'inactive' }
+  session: 'session-1', profile: 'claude' as const, worktree: '/alpha/lost', status: 'inactive', intent: 'intent/lost/intent.md', questions: [] }
 const cases = [
   { condition: 'a', project: { ...project, questions: [{ id: 'msg_one', run: 'run_orq' }] },
     mail: [{ ...message, kind: 'alta', run: 'run_orq', intent: 'intent/feature/intent.md' }],

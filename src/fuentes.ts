@@ -46,19 +46,28 @@ def read_project(root, marker):
         code = result.returncode
         if not code:
             report = json.loads(result.stdout)
-            fields = ("msg_id", "orchestrator", "created_at", "question", "options", "context", "terminal", "run")
-            data = {}
-            for key, extra in (("questions", ()), ("conflicts", ("supervisor_answers", "tab_answers"))):
-                rows = report[key]
+            question_fields = ("msg_id", "orchestrator", "created_at", "question", "options",
+                               "options_text", "recommended", "context", "terminal", "run")
+
+            def project_questions(rows, extra=()):
                 if not isinstance(rows, list):
-                    raise TypeError(key)
-                data[key] = [
-                    {field: item[field] for field in fields + extra if field in item}
+                    raise TypeError("question rows")
+                return [
+                    {field: item[field] for field in question_fields + extra if field in item}
                     if isinstance(item, dict) else None
                     for item in rows
                 ]
-            fields = ("run", "msg_id", "created_at", "session", "profile", "worktree", "status")
-            data["caidos"] = [{field: item[field] for field in fields} for item in report.get("caidos", [])]
+
+            fallen_fields = ("run", "msg_id", "created_at", "session", "profile", "worktree", "status", "intent")
+            data = dict(
+                questions=project_questions(report["questions"]),
+                conflicts=project_questions(report["conflicts"], ("supervisor_answers", "tab_answers")),
+                caidos=[
+                    {**{field: item[field] for field in fallen_fields},
+                     "questions": project_questions(item["questions"])}
+                    for item in report.get("caidos", [])
+                ],
+            )
             if reply_to:
                 closed = report.get("closed_questions", {})
                 if not isinstance(closed, dict):
@@ -179,12 +188,20 @@ function list(value: unknown): unknown[] {
 function question(row: Record<string, unknown>): Question {
   const created_at = string(row.created_at)
   if (!Number.isFinite(Date.parse(created_at))) throw new TypeError('created_at')
+  const options = list(row.options).map(string)
+  const { recommended } = row
+  if (recommended !== null &&
+      (typeof recommended !== 'number' || !Number.isInteger(recommended) || recommended < 0 || recommended >= options.length)) {
+    throw new TypeError('recommended')
+  }
   return {
     msg_id: identifier(row.msg_id, /^msg_/),
     orchestrator: string(row.orchestrator),
     created_at,
     question: string(row.question),
-    options: list(row.options).map(string),
+    options,
+    options_text: string(row.options_text),
+    recommended,
     context: string(row.context),
     terminal: row.terminal === null ? null : identifier(row.terminal, /^term_/)
   }
@@ -206,7 +223,8 @@ function fallen(value: unknown): Fallen {
     session: typeof session === 'string' && session.length >= 1 && session.length <= 110 &&
       !/[^A-Za-z0-9_-]/.test(session) ? session : null,
     profile: profile === 'claude' || profile === 'claude-personal' ? profile : null,
-    worktree, status
+    worktree, status, intent: string(row.intent),
+    questions: list(row.questions).map(item => question(record(item)))
   }
 }
 

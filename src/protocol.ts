@@ -4,6 +4,8 @@ export type Question = {
   created_at: string
   question: string
   options: string[]
+  options_text: string
+  recommended: number | null
   context: string
   terminal: string | null
 }
@@ -23,6 +25,8 @@ export type Fallen = {
   profile: 'claude' | 'claude-personal' | null
   worktree: string
   status: string | null
+  intent: string
+  questions: Question[]
 }
 
 export type ProjectView = {
