@@ -187,7 +187,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
     const logMeta: { msgId?: string; action?: 'reply' | 'resuelta' } = {}
     let operation = 'validar respuesta'
     let outcome: 'success' | 'rejected' | 'error' = 'error'
-    let logCode: string | undefined
+    let logCode = 'sent'
     const warnings: { level: 'warn'; operation: string; code: string }[] = []
     let lockedMsgId: string | undefined
     try {
@@ -266,7 +266,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
         ...(logMeta.action ? { action: logMeta.action } : {}),
         outcome,
         operation,
-        ...(logCode ? { code: logCode } : {}),
+        code: logCode,
         ...(warnings.length ? { warnings } : {})
       }))
     }

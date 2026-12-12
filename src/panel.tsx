@@ -86,11 +86,12 @@ function QuestionRow({ entry }: { entry: Entry }) {
 function Detail({ entries, index }: { entries: Entry[]; index: number }) {
   const entry = entries[index]
   const { id, project, item, conflict } = entry
-  const { draft = '', error = '', sending = false } = read(forms)[id] ?? {}
+  const { draft = '', error = '', sending = false, submittedEntry } = read(forms)[id] ?? {}
+  const replyDisabled = sending || Boolean(conflict)
   const next = entries[index + 1]?.id ?? null
   const send = (value: string) => {
     const body = cleanDraft(value)
-    if (body.trim()) return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, next)
+    if (!replyDisabled && body.trim()) return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, next)
   }
   const terminal = item.terminal
   async function focus() {
@@ -142,17 +143,17 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
       )}</List> : item.options_text && <Text>{item.options_text}</Text>}
     </Box>
     <Box shrink={false} gap="xs">
-      {!conflict && <Stack gap="xs">
+      {(!conflict || (submittedEntry && (sending || error))) && <Stack gap="xs">
         <Box direction="row" align="center" gap="xs">
           <Box grow minWidth={0}>
             <Input key={id} label="Respuesta" labelHidden placeholder="Respondé o elegí una opción"
-              value={draft} maxLength={500} disabled={sending}
+              value={draft} maxLength={500} disabled={replyDisabled}
               onChange={value => changeForm(id, { draft: cleanDraft(value) })} onSubmit={send} />
           </Box>
-          <Button size="sm" disabled={sending || !draft.trim()} onPress={() => send(draft)}>Enviar</Button>
+          <Button size="sm" disabled={replyDisabled || !draft.trim()} onPress={() => send(draft)}>Enviar</Button>
         </Box>
         <Row>
-          <Button size="sm" variant="ghost" disabled={sending}
+          <Button size="sm" variant="ghost" disabled={replyDisabled}
             onPress={() => respond(entry, { project: project.id, msg_id: item.msg_id, action: 'resuelta' }, next)}>
             Ya resuelta
           </Button>
