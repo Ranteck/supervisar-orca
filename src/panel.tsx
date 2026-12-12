@@ -130,9 +130,12 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
         <Text>Supervisor · {conflict.supervisor_answers.join(' / ')}</Text>
         <Text>Orquestador · {conflict.tab_answers.join(' / ')}</Text>
       </Stack> : item.options.length ? <List label="Opciones">{item.options.map((option, i) =>
-        <ListItem key={i} icon={i === item.recommended ? 'star' : undefined}
+        <ListItem key={i}
           current={draft === option} disabled={sending} onPress={() => changeForm(id, { draft: cleanDraft(option) })}>
-          <Text>{(i + 1) + '. ' + option.replace(/^(?:[a-z]|\d+)\)\s*/i, '')}</Text>
+          <Box direction="row" grow justify="between" align="center" gap="xs">
+            <Text>{option}</Text>
+            {i === item.recommended && <Text tone="warning">★</Text>}
+          </Box>
         </ListItem>
       )}</List> : item.options_text && <Text>{item.options_text}</Text>}
     </Box>
