@@ -13,7 +13,7 @@ const error = atom('')
 const fallenOpen = atom(false)
 const selected = atom<string | null>(null)
 const sent = atom<string[]>([])
-type ReplyForm = { draft?: string; sending?: boolean; error?: string }
+type ReplyForm = { draft?: string; sending?: boolean; error?: string; submittedEntry?: Entry }
 const forms = atom<Record<string, ReplyForm>>({})
 
 async function refresh(signal: AbortSignal, requested = false) {
@@ -44,9 +44,10 @@ function changeForm(id: string, patch: ReplyForm) {
   update(forms, previous => ({ ...previous, [id]: { ...previous[id], ...patch } }))
 }
 
-async function respond(id: string, input: ReplyInput, nextId: string | null) {
+async function respond(entry: Entry, input: ReplyInput, nextId: string | null) {
+  const { id } = entry
   if (read(forms)[id]?.sending || read(sent).includes(id)) return
-  changeForm(id, { sending: true, error: '' })
+  changeForm(id, { sending: true, error: '', submittedEntry: entry })
   try {
     await plugin.request('responder', input)
     update(sent, previous => [...previous, id])
@@ -83,12 +84,13 @@ function QuestionRow({ entry }: { entry: Entry }) {
 }
 
 function Detail({ entries, index }: { entries: Entry[]; index: number }) {
-  const { id, project, item, conflict } = entries[index]
+  const entry = entries[index]
+  const { id, project, item, conflict } = entry
   const { draft = '', error = '', sending = false } = read(forms)[id] ?? {}
   const next = entries[index + 1]?.id ?? null
   const send = (value: string) => {
     const body = cleanDraft(value)
-    if (body.trim()) return respond(id, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, next)
+    if (body.trim()) return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, next)
   }
   const terminal = item.terminal
   async function focus() {
@@ -151,7 +153,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
         </Box>
         <Row>
           <Button size="sm" variant="ghost" disabled={sending}
-            onPress={() => respond(id, { project: project.id, msg_id: item.msg_id, action: 'resuelta' }, next)}>
+            onPress={() => respond(entry, { project: project.id, msg_id: item.msg_id, action: 'resuelta' }, next)}>
             Ya resuelta
           </Button>
         </Row>
@@ -176,8 +178,13 @@ export default function Panel() {
   }))
   const entries = groups.flatMap(group => group.entries)
   const fallen = projects.flatMap(project => project.caidos.map((item: PanelFallen) => ({ project, item })))
-  const index = entries.findIndex(entry => entry.id === read(selected))
+  const selectedId = read(selected)
+  const index = entries.findIndex(entry => entry.id === selectedId)
   if (index !== -1) return <Detail entries={entries} index={index} />
+  const form = selectedId === null ? undefined : read(forms)[selectedId]
+  if (form?.submittedEntry && (form.sending || form.error)) {
+    return <Detail entries={[form.submittedEntry]} index={0} />
+  }
 
   return <Stack gap="md">
     <Row justify="between" align="center" wrap>

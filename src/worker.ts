@@ -215,6 +215,8 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
           closed: 'El orquestador cerró la corrida sin responder la pregunta',
           superseded: 'Otra corrida reemplazó a la original y la pregunta quedó sin respuesta',
           replaced: 'Otra pregunta reemplazó a esta y quedó sin respuesta',
+          archived: 'El intent se archivó y la pregunta quedó sin respuesta',
+          fallen: 'El orquestador ya no responde y la pregunta quedó sin respuesta',
           missing_tab: 'La pestaña del orquestador ya no está disponible y la pregunta quedó sin respuesta'
         }
         const reason = closedQuestion?.reason

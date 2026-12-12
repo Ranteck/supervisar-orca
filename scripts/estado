@@ -139,7 +139,7 @@ def question_fields(body):
     parts = re.split(r"(?:^| · )\s*([^\W\d][\w-]*)\s*:", body)
     data = dict(zip(parts[1::2], parts[2::2]))
     raw_options = data.get("opciones", "").strip()
-    options = raw_options.split(" · ")
+    options = re.split(r" · |\r?\n(?=\s*[a-zA-Z0-9]+\)\s)", raw_options)
     if len(options) == 1:
         options = []
         start = depth = 0
@@ -412,6 +412,8 @@ def snapshot():
             excluded_runs.setdefault(run_id, "archived")
         elif closure is not None and order(closure) > order(alta):
             excluded_runs.setdefault(run_id, "closed")
+        if tasks is None:
+            excluded_runs.setdefault(run_id, "fallen")
         if (run_id not in excluded_runs and
                 open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"):
             # Legacy handoffs could close without registering the new handle.
@@ -422,7 +424,7 @@ def snapshot():
             if verified_close:
                 excluded_runs[run_id] = "closed"
             # A newer alta may be a resume; only its own registration can diagnose a fall.
-            elif latest_alta[run_id] == alta and tasks is not None and (
+            elif latest_alta[run_id] == alta and (
                 datetime.fromisoformat(alta["created_at"].replace("Z", "+00:00")) > fall_cutoff
             ):
                 fallen[run_id] = []

@@ -473,7 +473,7 @@ async function loadHostContext(orca: OrcaWorkerApi, includeStatus: boolean) {
   return { local, truncated, settings, workspaces, workspaceTruncated, statusTruncated, workspace }
 }
 
-const closureReasons = ['answered', 'resolved', 'closed', 'superseded', 'replaced', 'missing_tab'] as const
+const closureReasons = ['answered', 'resolved', 'closed', 'superseded', 'replaced', 'missing_tab', 'archived', 'fallen'] as const
 
 function parseClosedQuestion(value: unknown) {
   if (value === undefined) return undefined
