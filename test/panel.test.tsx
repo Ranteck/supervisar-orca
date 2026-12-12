@@ -27,6 +27,13 @@ const beta = { ...empty, id: 'beta', name: 'beta', questions: [second] }
 const firstRow = { type: 'ListItem', text: /¿Importamos los datos\?/ }
 const secondRow = { type: 'ListItem', text: /¿Cuándo hacemos backup\?/ }
 const tab = { type: 'Button', text: 'Ir a la pestaña' }
+const firstTitle = '¿Importamos los datos?'
+const sendingButton = { type: 'Button', text: 'Enviando…' }
+const previous = { type: 'IconButton', label: 'Anterior' }
+const nextButton = { type: 'IconButton', label: 'Siguiente' }
+type Found = { props: Readonly<Record<string, unknown>> } | null
+const hasItems = (nodes: Found[], items: unknown) =>
+  nodes.some(node => JSON.stringify(node?.props.items) === JSON.stringify(items))
 
 test('counts questions and conflicts across projects, leaves out empty groups and preserves listing errors', async () => {
   let projects = [alpha, beta, empty]
@@ -38,8 +45,8 @@ test('counts questions and conflicts across projects, leaves out empty groups an
     assert.equal(ui.find({ type: 'Collapsible', label: /^Vacío/ }), null)
     projects = [{ ...empty, error: 'No se pudo consultar Vacío.' }]
     await ui.post('pendientes.changed', { ok: true })
-    assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 0' }))
-    assert.equal(ui.findAll({ type: 'EmptyState' }).length, 1)
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    assert.equal(ui.findAll({ type: 'EmptyState' }).length, 0)
     assert.equal(ui.findAll({ type: 'Collapsible' }).length, 0)
     assert.ok(ui.find({ text: 'Vacío · No se pudo consultar Vacío.' }))
     assert.ok(ui.find({ text: /lista incompleta/ }))
@@ -66,13 +73,14 @@ test('sends the literal option, focuses the tab, and removes confirmed rows even
     assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }])
     assert.ok(ui.find({ type: 'Heading', text: '¿Mostramos el aviso?' }))
     await ui.post('pendientes.changed', { ok: true })
-    await ui.press({ type: 'Button', text: '↓' })
+    await ui.press(nextButton)
     assert.ok(ui.find({ type: 'Heading', text: second.question }))
     await ui.press({ type: 'Button', text: 'Ya resuelta' })
+    await ui.press({ type: 'Button', text: 'Confirmar' })
     assert.deepEqual(replies[1], { project: 'beta', msg_id: 'msg_beta', action: 'resuelta' })
     assert.equal(ui.find(secondRow), null)
     assert.equal(ui.find(firstRow), null)
-    assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 1' }))
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
   } finally {
     ui.unmount()
   }
@@ -99,7 +107,7 @@ test('disables all question controls during a reply and retains the draft after 
     sending = ui.press(send)
     await Promise.race([requested, sending])
     await new Promise<void>(resolve => setImmediate(resolve))
-    for (const control of [input, send, tab, { type: 'Button', text: '← Pendientes' }, { type: 'Button', text: 'Ya resuelta' }]) {
+    for (const control of [input, sendingButton, tab, { type: 'Button', text: '← Pendientes' }, { type: 'Button', text: 'Ya resuelta' }]) {
       assert.equal(ui.find(control)?.disabled, true, JSON.stringify(control))
     }
     rejectReply(new Error('La pregunta ya no está abierta.'))
@@ -139,8 +147,8 @@ test('keeps the pending and rejected reply visible when a refresh removes the qu
     projects = [empty]
     const refreshing = ui.post('pendientes.changed', { ok: true })
     await new Promise<void>(resolve => setImmediate(resolve))
-    assert.ok(ui.find({ type: 'Heading', text: first.question }))
-    for (const control of [input, send, tab, { type: 'Button', text: '← Pendientes' }, { type: 'Button', text: 'Ya resuelta' }]) {
+    assert.ok(ui.find({ type: 'Heading', text: firstTitle }))
+    for (const control of [input, sendingButton, tab, { type: 'Button', text: '← Pendientes' }, { type: 'Button', text: 'Ya resuelta' }]) {
       assert.equal(ui.find(control)?.disabled, true, JSON.stringify(control))
     }
     rejectReply(new Error('La pregunta ya no está abierta.'))
@@ -173,6 +181,7 @@ for (const timing of ['during the send', 'after rejection']) {
     const input = { type: 'Input', label: 'Respuesta' }
     const send = { type: 'Button', text: 'Enviar' }
     const rejection = 'Ya tiene respuestas en conflicto. La tuya no se envió.'
+    const answers = [{ label: 'Supervisor', value: 'a) CSV' }, { label: 'Pestaña', value: 'b) JSON' }]
     let sending: Promise<void> | undefined
     let refreshing: Promise<void> | undefined
     try {
@@ -184,15 +193,14 @@ for (const timing of ['during the send', 'after rejection']) {
       if (timing === 'during the send') {
         refreshing = ui.post('pendientes.changed', { ok: true })
         await new Promise<void>(resolve => setImmediate(resolve))
-        assert.ok(ui.find({ type: 'Text', text: 'Supervisor · a) CSV' }))
+        assert.ok(hasItems(ui.findAll({ type: 'KeyValue' }), answers))
         assert.equal(ui.find(input)?.disabled, true)
-        assert.equal(ui.find(send)?.disabled, true)
+        assert.equal(ui.find(sendingButton)?.disabled, true)
       }
       rejectReply(new Error(rejection))
       await sending
       await (refreshing ?? ui.post('pendientes.changed', { ok: true }))
-      assert.ok(ui.find({ type: 'Text', text: 'Supervisor · a) CSV' }))
-      assert.ok(ui.find({ type: 'Text', text: 'Orquestador · b) JSON' }))
+      assert.ok(hasItems(ui.findAll({ type: 'KeyValue' }), answers))
       assert.ok(ui.find({ type: 'Text', text: rejection }))
       assert.equal(ui.valueOf(input), 'CSV por ahora')
       assert.equal(ui.find(send)?.disabled, true)
@@ -213,38 +221,36 @@ test('renders a compact list and opens details for questions and conflicts', asy
     assert.ok(ui.find({ type: 'Text', text: 'alpha' }))
     assert.equal(ui.findAll({ type: 'ListItem' }).length, 3)
     assert.equal(ui.find(firstRow)?.props.title, undefined)
-    assert.ok(ui.find({ type: 'Text', text: /orq-importar · ¿Importamos los datos/ })?.props.truncate)
+    assert.ok(ui.find({ type: 'Text', text: /^¿Importamos los datos\?/ })?.props.truncate)
     assert.ok(ui.findAll({ type: 'RelativeTime' }).some(node =>
       node.props.format === 'duration' && node.props.tone === 'warning'))
     assert.ok(ui.find({ type: 'Badge', text: 'Conflicto' }))
-    assert.equal(ui.find({ text: /Supervisor · sí/ }), null)
+    assert.equal(ui.find({ type: 'KeyValue' }), null)
     const fallen = { type: 'Collapsible', label: 'Sin nadie esperando · 1' }
     assert.equal(ui.find(fallen)?.props.open, false)
     await ui.toggle(fallen)
     assert.ok(ui.find({ text: '¿Retomamos la migración?' }))
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 3' }))
     await ui.press(firstRow)
-    assert.ok(ui.find({ type: 'Heading', text: first.question }))
-    assert.ok(ui.find({ type: 'Badge', text: 'Te necesita' }))
-    assert.ok(ui.findAll({ type: 'KeyValue' }).some(node =>
-      JSON.stringify(node.props.items).includes('"value":"alpha"')))
-    assert.ok(ui.findAll({ type: 'Markdown' }).some(node => node.props.content === '`' + first.context + '`'))
+    assert.ok(ui.find({ type: 'Heading', text: firstTitle }))
+    assert.equal(ui.find({ type: 'Badge', text: 'Te necesita' }), null)
+    assert.ok(ui.find({ type: 'Text', text: /alpha · orq-importar/ }))
+    assert.ok(hasItems(ui.findAll({ type: 'KeyValue' }), [{ label: 'Contexto', value: first.context, code: true }]))
     const csv = ui.find({ type: 'ListItem', text: 'a) CSV' })
-    const json = ui.find({ type: 'ListItem', text: /^b\) JSON\s*★$/ })
+    const json = ui.find({ type: 'ListItem', text: /^b\) JSON\s*Recomendada$/ })
     assert.ok(csv)
     assert.ok(json)
     assert.equal(csv.props.icon, undefined)
-    assert.equal(json.props.icon, undefined)
+    assert.equal(json.props.icon, 'star')
     assert.ok(ui.find({ text: '1 / 3' }))
-    await ui.press({ type: 'Button', text: '↓' })
-    assert.ok(ui.find({ text: 'Supervisor · sí' }))
-    assert.ok(ui.find({ text: 'Orquestador · no' }))
+    await ui.press(nextButton)
+    assert.ok(hasItems(ui.findAll({ type: 'KeyValue' }), [{ label: 'Supervisor', value: 'sí' }, { label: 'Pestaña', value: 'no' }]))
     assert.ok(ui.find({ text: '2 / 3' }))
-    await ui.press({ type: 'Button', text: '↓' })
+    await ui.press(nextButton)
     assert.ok(ui.find({ text: second.options_text }))
     assert.ok(ui.findAll({ type: 'Markdown' }).some(node => node.props.content === second.context))
     assert.equal(ui.find(tab)?.disabled, true)
-    await ui.press({ type: 'Button', text: '↑' })
+    await ui.press(previous)
     assert.ok(ui.find({ text: '2 / 3' }))
     await ui.press({ type: 'Button', text: '← Pendientes' })
     assert.ok(ui.find(firstRow))
