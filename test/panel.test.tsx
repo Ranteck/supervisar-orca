@@ -510,3 +510,172 @@ test('F36 keeps the selection in the named plugin atom the capture scenarios see
     ui.unmount()
   }
 })
+
+const question = (msg_id: string, minute: string) => ({
+  msg_id, question: 'Pregunta ' + msg_id, orchestrator: 'orq-' + msg_id,
+  created_at: '2026-12-12T13:' + minute + ':00Z', options: [], context: '', terminal: null
+})
+const a = question('msg_a', '00')
+const b = question('msg_b', '01')
+const c = question('msg_c', '02')
+const snapshot = (questions = [a, b, c]) => ({
+  incomplete: false, projects: [{ id: 'demo', name: 'Demo', questions, conflicts: [], caidos: [] }]
+})
+const row = (item: typeof a) => ({ type: 'ListItem', text: new RegExp(item.question) })
+const heading = (item: typeof a) => ({ type: 'Heading', text: item.question })
+const button = (text: string) => ({ type: 'Button', text })
+const input = { type: 'Input', label: 'Respuesta' }
+const confirm = button('Confirmar')
+
+test('F26 a background refresh cancels the pending confirmation', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => snapshot() } }) })
+  try {
+    await ui.press(row(a))
+    await ui.press(button('Ya resuelta'))
+    assert.ok(ui.find(confirm))
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(Boolean(ui.find(confirm)), false, 'Confirmar sigue habilitado tras releer')
+  } finally { ui.unmount() }
+})
+
+test('F26 starting a reply cancels confirmation even when the reply fails', async () => {
+  const calls: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => snapshot(),
+    responder: (request) => { calls.push(request); throw new Error('Orca no respondió') }
+  } }) })
+  try {
+    await ui.press(row(a))
+    await ui.type(input, 'Mi respuesta')
+    await ui.press(button('Ya resuelta'))
+    await ui.press(button('Enviar'))
+    assert.deepEqual(calls, [{ project: 'demo', msg_id: 'msg_a', action: 'reply', body: 'Mi respuesta' }])
+    assert.equal(ui.valueOf(input), 'Mi respuesta')
+    assert.equal(Boolean(ui.find(confirm)), false, 'Confirmar reaparece habilitado tras el rechazo')
+  } finally { ui.unmount() }
+})
+
+test('REQ-15 advances to the next live question when the original successor closes mid-send', async () => {
+  let questions = [a, b, c]
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const calls: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => snapshot(questions),
+    responder: async request => { calls.push(request); await pending; return { ok: true } }
+  } }) })
+  let sending: Promise<void> | undefined
+  try {
+    await ui.press(row(b))
+    await ui.type(input, 'Borrador para B')
+    await ui.press({ type: 'IconButton', label: 'Anterior' })
+    await ui.type(input, 'Respuesta para A')
+    sending = ui.press(button('Enviar'))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(ui.find({ type: 'IconButton', label: 'Anterior' })?.disabled, true)
+    assert.equal(ui.find({ type: 'IconButton', label: 'Siguiente' })?.disabled, true)
+    questions = [a, c]
+    const refreshing = ui.post('pendientes.changed', { ok: true })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    finish()
+    await sending
+    await refreshing
+    assert.deepEqual(calls, [{ project: 'demo', msg_id: 'msg_a', action: 'reply', body: 'Respuesta para A' }])
+    assert.ok(ui.find({ type: 'Callout', text: 'Enviado a orq-msg_a: «Respuesta para A»' }))
+    assert.equal(Boolean(ui.find(heading(c))), true, 'Vuelve a la lista aunque C sigue abierta')
+  } finally { finish(); await sending; ui.unmount() }
+})
+
+test('F36 reopening with a missing persisted selection displays the live list', async () => {
+  const ui = await mount(panel, {
+    host: mockHost({ requests: { pendientes: () => snapshot([c]) } }),
+    persisted: { plugin: { selected: JSON.stringify(['demo', a.msg_id]) } }
+  })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+    await ui.press(row(c))
+    assert.ok(ui.find(heading(c)))
+  } finally { ui.unmount() }
+})
+
+test('F36 remount preserves a typed draft alongside the selected question', async () => {
+  const host = mockHost({ requests: { pendientes: () => snapshot() } })
+  const first = await mount(panel, { host })
+  let persisted
+  try {
+    await first.press(row(a))
+    await first.type(input, 'Borrador sin enviar')
+    persisted = first.persisted
+  } finally { first.unmount() }
+  const reopened = await mount(panel, { host, persisted })
+  try {
+    assert.ok(reopened.find(heading(a)))
+    assert.equal(reopened.valueOf(input), 'Borrador sin enviar')
+  } finally { reopened.unmount() }
+})
+
+test('F27 toggling the fallen group clears the success notice', async () => {
+  const view = snapshot([a])
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...view, projects: view.projects.map(project => ({
+      ...project, caidos: [{ run: 'run_offline', msg_id: 'msg_offline', session: null, profile: null }]
+    })) }),
+    responder: () => ({ ok: true })
+  } }) })
+  const notice = { type: 'Callout', text: /Enviado a/ }
+  try {
+    await ui.press(row(a))
+    await ui.type(input, 'A')
+    await ui.press(button('Enviar'))
+    assert.ok(ui.find(notice))
+    await ui.toggle({ type: 'Collapsible' })
+    assert.equal(Boolean(ui.find(notice)), false, 'El aviso sigue en pantalla al desplegar los caídos')
+  } finally { ui.unmount() }
+})
+
+test('F17/F32 back control does not include an unlabelled arrow glyph in its text', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => snapshot() } }) })
+  try {
+    await ui.press(row(a))
+    const back = ui.find({ type: 'Button', text: /Pendientes/ })
+    assert.ok(back)
+    assert.equal(back.props.label ?? back.text, 'Pendientes')
+  } finally { ui.unmount() }
+})
+
+test('F26 confirmation does not return when an incomplete refresh temporarily removes the selected project', async () => {
+  let reading = snapshot()
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => reading } }) })
+  try {
+    await ui.press(row(a))
+    await ui.press(button('Ya resuelta'))
+    reading = { incomplete: true, projects: [] }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    assert.equal(ui.find(confirm), null)
+    reading = snapshot()
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(Boolean(ui.find(confirm)), false, 'El detalle vuelve con Confirmar armado')
+  } finally { ui.unmount() }
+})
+
+test('REQ-6 drafts stay with their questions and navigation is labelled', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => snapshot() } }) })
+  const prev = { type: 'IconButton', label: 'Anterior' }
+  const next = { type: 'IconButton', label: 'Siguiente' }
+  try {
+    assert.ok(ui.find({ type: 'List', label: 'Demo' }))
+    assert.ok(ui.find({ type: 'IconButton', label: 'Actualizar' }))
+    await ui.press(row(b))
+    assert.ok(ui.find({ type: 'Toolbar', label: 'Navegación' }))
+    await ui.type(input, 'Solo para B')
+    await ui.press(prev)
+    assert.equal(ui.valueOf(input), '')
+    await ui.type(input, 'Solo para A')
+    await ui.press(next)
+    assert.equal(ui.valueOf(input), 'Solo para B')
+    await ui.press(prev)
+    assert.equal(ui.valueOf(input), 'Solo para A')
+    assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
