@@ -84,7 +84,8 @@ for (const fixture of cases) {
           }] : [], vigia: { run: 'run_alpha', supervisor: 'term_sup' },
           caidos: caido ? [{ run: 'run_lost', msg_id: 'msg_lost',
             created_at: new Date(now - age * minute).toISOString(), session: 'bad/session',
-            profile: 'bad profile', worktree: '/alpha/lost', status: 'inactive' }] : [] }),
+            profile: 'bad profile', worktree: '/alpha/lost', status: 'inactive',
+            intent: alpha.caidos[0].intent, questions: alpha.caidos[0].questions }] : [] }),
           ...frame(marker + '_1', mail), marker + '_END 0']
           return { terminalId: 'term_read' }
         },
@@ -135,7 +136,13 @@ for (const fixture of cases) {
         line.includes(caido ? 'run_lost' : 'msg_reply') && line.includes(caido ? '"condition":"f"' : 'run_orq')), JSON.stringify(worker.logs))
       mock.timers.tick(13 * minute)
       const view = await worker.request('pendientes')
-      if (caido) assert.deepEqual(view.projects[0].caidos.map(item => item.run), ['run_lost'])
+      if (caido) {
+        assert.deepEqual(view.projects[0].caidos.map(item => item.run), ['run_lost'])
+        assert.equal(view.projects[0].caidos[0].questions.length, 1)
+        assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
+          id: 'preguntas', text: '0 preguntas', visible: false, tone: 'neutral'
+        })
+      }
       assert.equal(host.callsOf('terminal.sendText').length, 0)
       assert.equal(sent.length, 'failed' in fixture ? 2 : target ? 1 : 0)
       if ('failed' in fixture) assert.equal(Object.keys(host.data().storage).length, 1)

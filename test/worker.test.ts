@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../src/worker.ts'
 
@@ -13,6 +14,7 @@ const capabilities = ['workspace:read', 'workspace:write', 'agent:read', 'termin
 test('the manifest grants only the permissions Supervisar uses', () => {
   assert.deepEqual(manifest.capabilities.map(({ kind }: { kind: string }) => kind).sort(), capabilities.slice().sort())
   assert.equal(manifest.execution, 'trusted-worker')
+  assert.ok(!manifest.contributes.settings.some(({ key }: { key: string }) => key === 'skillPath'))
   assert.deepEqual(manifest.contributes.events, [{ on: 'agent.status.changed' }])
 })
 
@@ -22,6 +24,37 @@ test('plugin sources avoid direct process and filesystem imports', () => {
     if (!/\.tsx?$/.test(file)) continue
     const source = readFileSync(new URL(file, sources), 'utf8')
     assert.equal(source.match(/['"]node:(?:child_process|fs)(?:\/[^'"]*)?['"]/), null, file)
+  }
+})
+
+test('refresh reads the bundled estado even with a stale skill path', async () => {
+  const missing = join(tmpdir(), 'supervisar-missing-project')
+  const script = fileURLToPath(new URL('../scripts/estado', import.meta.url))
+  let lines: string[] = []
+  const host = mockHost({
+    capabilities,
+    results: {
+      'settings.get': { settings: { skillPath: './stale-checkout' } },
+      'project.list': { projects: [{ id: 'gone', name: 'gone', kind: 'git', path: missing, hostId: 'local' }], truncated: false },
+      'workspace.list': { workspaces: [{ id: 'local-folder', projectId: null, path: tmpdir(),
+        name: 'local folder', kind: 'folder', branch: null, hostId: null }], truncated: false },
+      'terminal.create': ({ command }: { command: string }) => {
+        assert.ok(command.includes(script))
+        assert.ok(!command.includes('stale-checkout'))
+        lines = execFileSync('sh', ['-c', command], { encoding: 'utf8' }).trimEnd().split('\n')
+        return { terminalId: 'term_fixture' }
+      },
+      'terminal.read': () => ({ lines, truncated: false }),
+      'terminal.close': { closed: true }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  try {
+    assert.deepEqual(await worker.request('pendientes'), { projects: [], incomplete: false })
+    assert.equal(host.callsOf('terminal.create').length, 1)
+    assert.ok(worker.logs.some(line => line.includes('project_directory_missing')))
+  } finally {
+    await worker.deactivate()
   }
 })
 
@@ -74,6 +107,10 @@ print(pathlib.Path("estado.json").read_text())
     assert.deepEqual(view.projects.flatMap(row => row.questions.map(q => q.created_at)),
       ['2026-12-08T13:00:00Z', '2026-12-08T14:00:00Z'])
     assert.deepEqual(view.projects[0].questions[0].options, fixture.alpha.questions[0].options)
+    assert.equal(view.projects[0].questions[0].options_text, fixture.alpha.questions[0].options_text)
+    assert.equal(view.projects[0].questions[0].recommended, 1)
+    assert.equal(view.projects[2].questions[0].options_text, fixture.beta.questions[0].options_text)
+    assert.equal(view.projects[2].questions[0].recommended, null)
     assert.equal(view.projects[0].questions[0].context, fixture.alpha.questions[0].context)
     assert.equal(view.projects[0].questions[0].terminal, fixture.alpha.questions[0].terminal)
     assert.equal(view.projects[0].conflicts[0].question, fixture.alpha.conflicts[0].question)
@@ -82,7 +119,12 @@ print(pathlib.Path("estado.json").read_text())
     assert.equal(view.projects[0].conflicts[0].terminal, fixture.alpha.conflicts[0].terminal)
     assert.deepEqual(view.projects[0].caidos, [{
       run: 'run_lost', msg_id: 'msg_alta', created_at: '2026-12-08T11:00:00Z', session: 'session-1',
-      profile: 'claude', worktree: '/alpha/lost', status: 'inactive'
+      profile: 'claude', worktree: '/alpha/lost', status: 'inactive', intent: 'intent/lost/intent.md',
+      questions: [{
+        msg_id: 'msg_lost', orchestrator: 'orq-lost', created_at: '2026-12-08T11:30:00Z',
+        question: '¿Seguimos con la migración?', options: ['1) sí', '2) no'],
+        options_text: '1) sí · 2) no', recommended: null, context: '', terminal: null
+      }]
     }])
     assert.equal(JSON.stringify(view).includes('mensaje ajeno'), false)
     assert.ok(view.projects[1].error)
@@ -236,7 +278,7 @@ test('discards malformed question and conflict rows and reports their codes', as
   const hiddenText = 'private invalid row text'
   writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
     ...fixture.alpha,
-    questions: [null, ...fixture.alpha.questions],
+    questions: [null, { ...fixture.alpha.questions[0], msg_id: 'msg_bad_index', recommended: 2 }, ...fixture.alpha.questions],
     conflicts: [{ question: hiddenText }, ...fixture.alpha.conflicts]
   }))
   const worker = await mountWorker(main, { host: env.host })
@@ -247,7 +289,7 @@ test('discards malformed question and conflict rows and reports their codes', as
     assert.equal(project.conflicts.length, 1)
     const refresh = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.refresh')
     assert.equal(refresh.outcome, 'degraded')
-    assert.deepEqual(refresh.failures.map(({ code }: { code: string }) => code), ['invalid_question', 'invalid_conflict'])
+    assert.deepEqual(refresh.failures.map(({ code }: { code: string }) => code), ['invalid_question', 'invalid_question', 'invalid_conflict'])
     assert.ok(refresh.failures.every(({ operation }: { operation: string }) => operation === 'interpretar estado'))
     assert.equal(worker.logs.some(line => line.includes(hiddenText)), false)
   } finally {
