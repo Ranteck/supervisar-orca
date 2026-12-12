@@ -138,7 +138,12 @@ test('renders a compact list and opens details for questions and conflicts', asy
     assert.ok(ui.findAll({ type: 'KeyValue' }).some(node =>
       JSON.stringify(node.props.items).includes('"value":"alpha"')))
     assert.ok(ui.findAll({ type: 'Markdown' }).some(node => node.props.content === '`' + first.context + '`'))
-    assert.equal(ui.find({ type: 'ListItem', text: /2\. .*JSON/ })?.props.icon, 'star')
+    const csv = ui.find({ type: 'ListItem', text: 'a) CSV' })
+    const json = ui.find({ type: 'ListItem', text: /^b\) JSON\s*★$/ })
+    assert.ok(csv)
+    assert.ok(json)
+    assert.equal(csv.props.icon, undefined)
+    assert.equal(json.props.icon, undefined)
     assert.ok(ui.find({ text: '1 / 3' }))
     await ui.press({ type: 'Button', text: '↓' })
     assert.ok(ui.find({ text: 'Supervisor · sí' }))
