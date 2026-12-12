@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Protege el contexto del supervisor de texto ajeno al aviso activo."""
+
+import json
+import logging
+import re
+import sys
+
+HEADER = "✦ Heads up · "
+FOOTER = "  1: Learn more   2: Knew this already   0: Dismiss"
+SEPARATOR = re.compile("─+")
+TOP_SEPARATOR = re.compile(r"─+(?: [^\n─]+ ─+)?")
+
+
+class _Rows(list):
+    """Lista de filas lógicas que conserva el ancho máximo físico de tail."""
+
+
+def screen_tail(screen):
+    if not isinstance(screen, dict) or screen.get("ok") is False:
+        return None
+    result = screen.get("result")
+    terminal = result.get("terminal") if isinstance(result, dict) else None
+    if not isinstance(terminal, dict) or terminal.get("source") != "screen":
+        return None
+    tail = terminal.get("tail")
+    if not isinstance(tail, list) or any(not isinstance(row, str) for row in tail):
+        return None
+    max_width = max((len(row) for row in tail), default=0)
+    if "tailRows" not in terminal:
+        rows = _Rows(tail)
+        rows.max_width = max_width
+        return rows
+
+    metadata = terminal["tailRows"]
+    if not isinstance(metadata, list) or len(metadata) != len(tail):
+        return None
+    rows = _Rows()
+    for row, info in zip(tail, metadata):
+        if not isinstance(info, dict) or type(info.get("wrapped")) is not bool:
+            return None
+        if info["wrapped"]:
+            if not rows:
+                return None
+            rows[-1] += row
+        else:
+            rows.append(row)
+    rows.max_width = max_width
+    return rows
+
+
+def active_notice(rows):
+    prompt = next(
+        (i for i in range(len(rows) - 1, -1, -1) if rows[i].startswith("❯")),
+        -1,
+    )
+    max_width = getattr(rows, "max_width", max((len(row) for row in rows), default=0))
+    if (
+        prompt < 3
+        or prompt + 1 >= len(rows)
+        or rows[prompt] != "❯"
+        or not TOP_SEPARATOR.fullmatch(rows[prompt - 1])
+        or not SEPARATOR.fullmatch(rows[prompt + 1])
+        or len(rows[prompt - 1]) != len(rows[prompt + 1])
+        or len(rows[prompt - 1]) < max_width
+        or rows[prompt - 2] != FOOTER
+        or any(
+            not row.startswith("  ")
+            or TOP_SEPARATOR.fullmatch(row.strip(" "))
+            or row.lstrip(" ").startswith("❯")
+            for row in rows[prompt + 2:]
+        )
+    ):
+        return ""
+
+    parts = []
+    for row in reversed(rows[max(0, prompt - 6):prompt - 2]):
+        if row.startswith(HEADER):
+            parts.append(row[len(HEADER):].strip(" "))
+            if all(part and part.isprintable() for part in parts):
+                return " ".join(reversed(parts))
+            return ""
+        if (
+            not row.startswith("  ")
+            or row.startswith("   ")
+            or row == FOOTER
+            or TOP_SEPARATOR.fullmatch(row.strip(" "))
+        ):
+            return ""
+        parts.append(row.strip(" "))
+    return ""
+
+
+def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format='{"event":"avisos","pid":%(process)d,"outcome":"%(message)s"}',
+    )
+    try:
+        rows = screen_tail(json.load(sys.stdin.buffer))
+    except (ValueError, RecursionError, OSError):
+        rows = None
+
+    if rows is None:
+        print("no se pudo leer")
+        logging.info("unreadable")
+        return
+    notice = active_notice(rows)
+    if notice:
+        sys.stdout.buffer.write(notice.encode("utf-8") + b"\n")
+    logging.info("shown" if notice else "empty")
+
+
+if __name__ == "__main__":
+    main()

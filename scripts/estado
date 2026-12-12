@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+"""Relee el estado del supervisor desde Orca."""
+
+import argparse
+from collections import Counter, defaultdict
+import json
+import logging
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shlex
+import subprocess
+import sys
+
+
+class ReadError(Exception):
+    def __init__(self, operation, code, message, request_id=None):
+        super().__init__(message)
+        self.operation = operation
+        self.code = code
+        self.request_id = request_id
+
+
+def run(command):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as error:
+        raise ReadError(" ".join(command[:3]), type(error).__name__,
+                        "no se pudo ejecutar el comando") from error
+
+
+def git(*args):
+    result = run(["git", *args])
+    if result.returncode:
+        raise ReadError("git " + (args[2] if args[0] == "-C" else args[0]), "git_failed", "no se pudo consultar el repositorio")
+    return result.stdout
+
+
+def orca_rows(*args, key, missing_run=False, limit=None):
+    operation = "orca " + " ".join(args[:2])
+    result = run(["orca", *args, "--json"])
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError as error:
+        raise ReadError(operation, "invalid_json", "Orca no devolvió JSON válido") from error
+    if not isinstance(payload, dict):
+        raise ReadError(operation, "invalid_json", "Orca devolvió una respuesta inválida")
+    error = payload.get("error")
+    code = error.get("code") if isinstance(error, dict) else None
+    if not isinstance(code, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", code):
+        code = "orca_failed"
+    if missing_run and payload.get("ok") is False and code == "run_not_found":
+        return None
+    request_id = payload.get("id")
+    if result.returncode or payload.get("ok") is not True:
+        raise ReadError(operation, code, "falló la lectura de Orca", request_id)
+    data = payload.get("result")
+    rows = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ReadError(operation, "invalid_rows", f"falta una lista válida en result.{key}", request_id)
+    if data.get("truncated") or (limit is not None and len(rows) >= limit):
+        raise ReadError(operation, "truncated", "Orca devolvió una lista incompleta", request_id)
+    return rows
+
+
+def order(row):
+    return row["created_at"], row["id"]
+
+
+def inbox():
+    # shortcut: 10 000 mensajes globales, subir el límite cuando el buzón llegue a ese volumen y falle con «truncated».
+    limit = 10_000
+    rows = orca_rows("orchestration", "inbox", "--limit", str(limit), "--full",
+                     key="messages", limit=limit)
+    for row in rows:
+        if any(not isinstance(row.get(field), str) for field in
+               ("id", "created_at", "subject", "body", "from_handle", "to_handle")):
+            raise ReadError("orca orchestration inbox", "invalid_message",
+                            "mensaje sin id, fecha, asunto, cuerpo, remitente o destinatario válido")
+    return sorted(rows, key=order)
+
+
+def fields(body):
+    return {key.strip(): value.strip()
+            for part in body.split(" · ")
+            for key, sep, value in [part.partition(":")] if sep}
+
+
+def identify(messages):
+    registrations = {}
+    by_handle = {}
+    closures = {}
+    last_message = {}
+    mixed = defaultdict(set)
+    senders = {}
+    invalid = []
+    latest_alta = {}
+    latest_intent = {}
+    for msg in messages:
+        kind, _, value = msg["subject"].partition(": ")
+        handle = msg["from_handle"]
+        if kind == "alta":
+            data = fields(msg["body"])
+            run_id = data.get("run", "")
+            if re.fullmatch(r"run_[\w-]+", run_id):
+                latest_alta[run_id] = msg
+            path = Path(data.get("proyecto", ""))
+            intent = PurePosixPath(value)
+            if (not re.fullmatch(r"run_[\w-]+", run_id) or not data.get("rama")
+                    or not path.is_absolute()
+                    or intent.parts[:1] != ("intent",) or intent.name != "intent.md"
+                    or ".." in intent.parts):
+                invalid.append(dict(msg_id=msg["id"], code="invalid_registration"))
+                continue
+            if "perfil" in data and data["perfil"] not in {"claude", "claude-personal"}:
+                invalid.append(dict(msg_id=msg["id"], code="invalid_profile"))
+                data.pop("perfil")
+            if "sesión" in data and not re.fullmatch(r"[A-Za-z0-9_-]{1,110}", data["sesión"]):
+                invalid.append(dict(msg_id=msg["id"], code="invalid_session"))
+                data.pop("sesión")
+            mixed[run_id].add(value)
+            by_handle[handle] = run_id
+            closures.pop(run_id, None)
+            registrations[run_id] = (value, path.resolve(), data, msg)
+            if value not in latest_intent or order(msg) > order(latest_intent[value]):
+                latest_intent[value] = msg
+        run_id = by_handle.get(handle)
+        if run_id:
+            senders[msg["id"]] = run_id
+            if handle == registrations[run_id][3]["from_handle"]:
+                last_message[run_id] = handle
+            if kind == "cierre" and value == registrations[run_id][0]:
+                closures[run_id] = msg
+    return registrations, closures, last_message, senders, mixed, invalid, latest_alta, latest_intent
+
+
+def question_fields(body):
+    parts = re.split(r"(?:^| · )\s*([^\W\d][\w-]*)\s*:", body)
+    data = dict(zip(parts[1::2], parts[2::2]))
+    raw_options = data.get("opciones", "")
+    options = raw_options.split(" · ")
+    if len(options) == 1:
+        options = []
+        start = depth = 0
+        for token in re.finditer(r"[()]|[,;](?=\s*[a-zA-Z0-9]+\)\s)", raw_options):
+            if token[0] == "(":
+                depth += 1
+            elif token[0] == ")":
+                depth = max(0, depth - 1)
+            elif depth == 0:
+                options.append(raw_options[start:token.start()])
+                start = token.end()
+        options.append(raw_options[start:])
+    return [option.strip() for option in options if option.strip()], data.get("contexto", "").strip()
+
+
+def questions(messages, replies, registrations, excluded_runs, senders, live_handles, project):
+    decisions = defaultdict(set)
+    resolved_in_panel = set()
+    for msg in messages:
+        if msg["subject"].startswith("decisión: "):
+            target = msg["subject"].removeprefix("decisión: ")
+            if msg["body"] == "ya resuelta (panel)":
+                resolved_in_panel.add(target)
+            else:
+                decisions[target].add(msg["body"].strip())
+
+    answers_by_thread = defaultdict(set)
+    for reply in replies:
+        thread = reply.get("thread_id")
+        if isinstance(thread, str) and reply["subject"].startswith("Re:"):
+            answers_by_thread[thread].add(reply["body"].strip())
+
+    previous = {}
+    replaced = set()
+    for msg in messages:
+        subject = msg["subject"]
+        if not subject.startswith("pregunta: "):
+            continue
+        msg_id = msg["id"].casefold()
+        for group in re.findall(
+            r"\breemplaza a\s+(msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*)", subject.casefold()
+        ):
+            for target in re.findall(r"msg_[\w-]+", group):
+                earlier = previous.get(target)
+                if earlier is not None and earlier < order(msg):
+                    replaced.add(target)
+        previous[msg_id] = order(msg)
+
+    opened, conflicts, closed_questions = [], [], {}
+    for msg in messages:
+        if not msg["subject"].startswith("pregunta: "):
+            continue
+        msg_id = msg["id"]
+        run_id = senders.get(msg_id)
+        handle = msg["from_handle"]
+        terminal = handle if handle in live_handles else None
+        if run_id:
+            latest_handle = registrations[run_id][3]["from_handle"]
+            if latest_handle in live_handles:
+                terminal = latest_handle
+        answers = answers_by_thread.get(msg_id, set())
+        from_tab = decisions.get(msg_id, set())
+        all_answers = answers | from_tab
+        reason = excluded_runs.get(run_id)
+        if reason is None and msg_id.casefold() in replaced:
+            reason = "replaced"
+        if reason is None and run_id is None and terminal is None:
+            reason = "missing_tab"
+        if reason is not None or len(all_answers) <= 1:
+            if all_answers:
+                reason = "answered"
+            elif msg_id in resolved_in_panel:
+                reason = "resolved"
+        if reason is not None:
+            closed_questions[msg_id] = dict(reason=reason, answers=sorted(all_answers))
+            continue
+        intent = registrations[run_id][0] if run_id else None
+        slug = (str(PurePosixPath(intent).parent.relative_to("intent")).replace("/", "-")
+                if intent and intent != "intent/intent.md" else project if intent else "?")
+        options, context = question_fields(msg["body"])
+        question = {
+            "msg_id": msg_id, "run": run_id, "intent": intent,
+            "orchestrator": f"orq-{slug}", "created_at": msg["created_at"],
+            "question": msg["subject"].removeprefix("pregunta: "),
+            "options": options, "context": context, "terminal": terminal,
+        }
+        if len(all_answers) > 1:
+            conflicts.append(dict(question, supervisor_answers=sorted(answers),
+                                  tab_answers=sorted(from_tab)))
+        else:
+            opened.append(dict(question, number=len(opened) + 1))
+    return opened, conflicts, closed_questions
+
+
+def open_status(live, has_sessions):
+    return "vivo" if live else "posible traspaso" if has_sessions else "sin sesiones y sin cierre"
+
+
+def task_status(tasks, closure, live, has_sessions):
+    if tasks is None:
+        state = ("abandonado" if closure and closure["body"].startswith("resultado: abandonado")
+                 else "no verificable")
+        return "no verificable", state, []
+    steps, finals = [], []
+    for task in tasks:
+        if task.get("parent_id") is not None:
+            continue
+        title = task["task_title"]
+        result = task.get("result")
+        if task["status"] == "failed" and "cancelado" in str(result).casefold():
+            continue
+        if re.match(r"paso \d+:", title):
+            steps.append(task)
+        if title == "prueba final":
+            finals.append(task)
+    blocked = sorted(task["task_title"] for task in steps if task["status"] == "blocked")
+    final = max(finals, key=order, default=None)
+    progress = f"{sum(step['status'] == 'completed' for step in steps)}/{len(steps)}" if steps else "sin plan"
+    if blocked:
+        progress += f" · {len(blocked)} bloqueados"
+    if final and final["status"] == "failed":
+        progress += " · prueba final: falla"
+    if not closure:
+        return progress, open_status(live, has_sessions), blocked
+    outcome, _, commit = closure["body"].removeprefix("resultado: ").partition(" · ")
+    if outcome == "abandonado":
+        return progress, "abandonado", blocked
+    status = "sin verificar"
+    if final and final["status"] == "completed":
+        result = final.get("result")
+        if isinstance(result, str):
+            try:
+                result = json.loads(result)
+            except ValueError:
+                result = None  # Un resultado ilegible impide verificar el cierre.
+        body = result.get("body") if isinstance(result, dict) else None
+        if not isinstance(body, str) or not body.strip():
+            status = "no verificable"
+        else:
+            heading, *checks = body.splitlines()
+            match = re.fullmatch(r"prueba final: aprueba · commit ([a-fA-F0-9]+)", heading)
+            if (outcome == "terminado" and commit.strip() and match
+                    and any(line.strip() for line in checks)
+                    and match[1].startswith(commit.strip())):
+                status = "terminado"
+    return progress, status, blocked
+
+
+def read_notice(handle):
+    screen = run(["orca", "terminal", "read", "--terminal", handle, "--screen", "--json"])
+    filtered = subprocess.run(
+        [sys.executable, Path(__file__).resolve().with_name("avisos")],
+        input=screen.stdout, capture_output=True, text=True, timeout=30,
+    )
+    if filtered.returncode:
+        raise ReadError("filtrar aviso", "filter_failed", "falló el filtro de avisos")
+    if screen.returncode:
+        return "no se pudo leer", True
+    notice = filtered.stdout.strip()
+    return notice, notice == "no se pudo leer"
+
+
+def proposal(intent, path, data, root):
+    feature = PurePosixPath(intent).parent.relative_to("intent")
+    archived = Path("intent/archivo") / feature / "intent.md"
+    if (root / archived.parent).exists() or (path / archived.parent).exists():
+        return None
+    branch = f"refs/heads/{data['rama']}"
+    refs = git("-C", str(root), "for-each-ref", "--format=%(refname) %(objectname)", "--", branch)
+    # A closed run may outlive its branch. The object ID also survives deletion during the check.
+    for line in refs.splitlines():
+        ref, _, commit = line.partition(" ")
+        if ref == branch and git("-C", str(root), "ls-tree", "--name-only", commit, "--", str(archived)).strip():
+            return None
+    return f"Proponer archivar `intent/{feature}/`"
+
+
+def snapshot():
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    root = common.parent
+    run_file = common / "supervisar/run"
+    try:
+        supervisor = run_file.read_text(encoding="utf-8").strip()
+    except FileNotFoundError as error:
+        raise ReadError("leer run", "missing_run", "falta el archivo supervisar/run") from error
+    if not supervisor or not re.fullmatch(r"run_[\w-]+", supervisor):
+        raise ReadError("leer run", "invalid_run", "supervisar/run no contiene un run válido")
+    mail = inbox()
+    messages = [msg for msg in mail if msg["to_handle"] == f"run:{supervisor}"]
+    registered, closed, latest, senders, mixed, invalid, _, latest_intent = identify(messages)
+    _, global_closures, _, global_senders, _, _, latest_alta, _ = identify(mail)
+    historical_closures = defaultdict(list)
+    for msg in messages:
+        kind, _, intent = msg["subject"].partition(": ")
+        if (kind == "cierre" and msg["id"] not in global_senders and
+                re.fullmatch(r"resultado: terminado · (?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", msg["body"])):
+            historical_closures[intent].append(msg)
+    worktrees = orca_rows("worktree", "ps", "--limit", "10000", key="worktrees")
+    terminal_rows = orca_rows("terminal", "list", "--limit", "10000", key="terminals")
+    live_handles, terminals = set(), {}
+    temporary = Counter()
+    for row in terminal_rows:
+        path = Path(row["worktreePath"]).resolve() if row.get("worktreePath") else None
+        if row.get("title") in {"Supervisar · lectura", "Supervisar · vigía"}:
+            if path:
+                temporary[path] += 1
+            continue
+        live_handles.add(row["handle"])
+        if path:
+            terminals[row["handle"]] = path
+    superseded = {run_id for run_id, (intent, _, _, alta) in registered.items()
+                  if order(alta) < order(latest_intent[intent])}
+    excluded_runs = dict.fromkeys(superseded, "superseded") | dict.fromkeys(closed, "closed")
+    paths = {Path(line).resolve() for field in git("worktree", "list", "--porcelain", "-z").split("\0")
+             if (line := field.removeprefix("worktree ")) != field}
+    worktrees = {Path(row["path"]).resolve(): row for row in worktrees}
+    registered_terminal = common / "supervisar/terminal"
+    supervisor_handle = (registered_terminal.read_text(encoding="utf-8").strip()
+                         if registered_terminal.exists() else "")
+    own_handles = {supervisor_handle, os.environ.get("ORCA_TERMINAL_HANDLE")}
+    stamp = messages[-1]["created_at"] if messages else None
+    report = {
+        "project": root.name, "as_of": stamp,
+        "orchestrators": [], "sessions": [], "caidos": [], "duplicates_and_blocks": [],
+        "notices": [], "close_candidates": [], "proposals": [],
+    }
+    groups = defaultdict(list)
+    notice_targets = defaultdict(set)
+    close_candidates = {}
+    active = {latest[run_id] for run_id in registered.keys() - closed.keys()}
+    active_paths = {registered[run_id][1] for run_id in registered.keys() - closed.keys()}
+    intent_counts = Counter(value[0] for value in registered.values())
+    unreadable = 0
+    for run_id, (intent, path, data, alta) in sorted(registered.items()):
+        groups["intent", intent].append(run_id)
+        groups["rama", data["rama"]].append(run_id)
+        tasks = orca_rows("orchestration", "task-list", "--run", run_id, "--full",
+                          key="tasks", missing_run=True)
+        terminal = latest[run_id]
+        live = path in paths and terminals.get(terminal) == path
+        tree = worktrees.get(path)
+        has_sessions = bool(tree and tree["liveTerminalCount"] > temporary[path]) or path in terminals.values()
+        session, profile = data.get("sesión"), data.get("perfil")
+        closure = global_closures.get(run_id)
+        # A newer malformed alta may be a resume; only its own registration can diagnose a fall.
+        if (latest_alta[run_id] == alta and
+                run_id not in superseded and
+                (closure is None or order(closure) <= order(alta)) and
+                open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"):
+            # Legacy handoffs could close without registering the new handle.
+            verified_close = intent_counts[intent] == 1 and any(
+                order(msg) > order(alta) and task_status(tasks, msg, False, False)[1] == "terminado"
+                for msg in historical_closures[intent]
+            )
+            if verified_close:
+                excluded_runs[run_id] = "closed"
+            else:
+                report["caidos"].append(dict(run=run_id, msg_id=alta["id"], created_at=alta["created_at"],
+                                             session=session, profile=profile, worktree=str(path),
+                                             status=tree.get("status") if tree else None))
+        progress, status, blocks = task_status(tasks, closed.get(run_id), live, has_sessions)
+        report["duplicates_and_blocks"].extend(f"{run_id} · {title}" for title in blocks)
+        mixed_intents = mixed[run_id]
+        if len(mixed_intents) > 1:
+            intents = ", ".join(sorted(mixed_intents))
+            report["duplicates_and_blocks"].append(f"{run_id} mezcla intents · {intents}")
+        else:
+            report["orchestrators"].append({
+                "run": run_id, "intent": intent, "branch": data["rama"],
+                "progress": progress, "status": status,
+            })
+        if run_id not in closed:
+            resumable = bool(session and profile)
+            command = (shlex.join([profile, "--resume", session]) if resumable
+                       else shlex.join(["orca", "orchestration", "run-use", "--id", run_id]))
+            report["sessions"].append(dict(run=run_id, intent=intent, live=live,
+                                           directory=str(path), command=command,
+                                           new_session=not resumable))
+        if live and terminal not in own_handles:
+            notice_targets[terminal].add(intent)
+        elif not live and run_id not in closed and has_sessions:
+            report["notices"].append(f"`{run_id}` ({intent}) · avisos sin leer (posible traspaso)")
+        if run_id not in closed or len(mixed_intents) > 1:
+            continue
+        if live and terminal not in active | own_handles:
+            command = shlex.join(["orca", "terminal", "close", "--terminal", terminal, "--tab"])
+            close_candidates[command] = f"pestaña `{terminal}` de {run_id}, cerrado"
+        if (tree and path in paths and not has_sessions and not tree.get("isMainWorktree")
+                and path != root and path not in active_paths
+                and status not in {"sin verificar", "no verificable"}):
+            command = shlex.join(["orca", "worktree", "rm", "--worktree", f"path:{path}"])
+            close_candidates[command] = f"worktree `{tree['displayName']}` ({data['rama']}), sin sesiones"
+        if status == "terminado" and intent != "intent/intent.md" and not progress.startswith("sin plan"):
+            archive = proposal(intent, path, data, root)
+            if archive:
+                report["proposals"].append(archive)
+    for (kind, value), runs in sorted(groups.items()):
+        if len(runs) > 1:
+            report["duplicates_and_blocks"].append(f"{', '.join(runs)} sobre {kind} `{value}`")
+    for terminal, intents in sorted(notice_targets.items()):
+        notice, failed = read_notice(terminal)
+        unreadable += failed
+        if notice:
+            report["notices"].append(f"`{terminal}` ({', '.join(sorted(intents))}) · {notice}")
+    report["close_candidates"] = [
+        dict(label=label, command=command) for command, label in close_candidates.items()
+    ]
+    report["proposals"] = sorted(set(report["proposals"]))
+    report["questions"], report["conflicts"], report["closed_questions"] = questions(
+        messages, mail, registered, excluded_runs, senders, live_handles, root.name
+    )
+    return report, unreadable, invalid
+
+
+def markdown(report):
+    stamp = report["as_of"]
+    date = stamp[:16].replace("T", " ") if stamp else "sin mensajes"
+    lines = [f"# Estado de {report['project']}: {date}"]
+
+    def section(title, rows):
+        if rows:
+            lines.extend(["", f"## {title}", *rows])
+
+    def question(row):
+        parts = [f"`{row['msg_id']}` ({row['orchestrator']})", row["question"], *row["options"]]
+        if row["context"]:
+            parts.append(f"contexto: {row['context']}")
+        return " · ".join(parts)
+
+    section("Preguntas abiertas", [f"{row['number']}. {question(row)}" for row in report["questions"]])
+    section("Conflictos", [
+        f"- {question(row)} · supervisor: {', '.join(row['supervisor_answers']) or '—'}"
+        f" · pestaña: {', '.join(row['tab_answers']) or '—'}. ¿Cuál vale?"
+        for row in report["conflicts"]
+    ])
+    columns = ("run", "intent", "branch", "progress", "status")
+    if report["orchestrators"]:
+        section("Orquestadores", ["| Run | Intent | Rama | Avance | Estado |",
+                                  "| --- | --- | --- | --- | --- |", *[
+            "| " + " | ".join(row[key].replace("|", r"\|") for key in columns) + " |"
+            for row in report["orchestrators"]
+        ]])
+    section("Sesiones", [
+        f"- `{row['run']}` ({row['intent']}) · pestaña {'viva' if row['live'] else 'ausente'}"
+        f" · en `{row['directory']}`: `{row['command']}`"
+        f"{' · sin sesión' if row['new_session'] else ''}"
+        for row in report["sessions"]
+    ])
+    section("Orquestadores caídos", [
+        f"- `{row['run']}` · pestaña registrada ausente · en `{row['worktree']}`"
+        f" · {row['profile'] + ' ' + row['session'] if row['session'] and row['profile'] else 'sin sesión'}"
+        for row in report["caidos"]
+    ])
+    section("Duplicados y bloqueos", [f"- {item}" for item in report["duplicates_and_blocks"]])
+    section("Avisos", [f"- {item}" for item in report["notices"]])
+    section("Para cerrar (un OK corre el lote, releyendo cada pestaña; una con aviso nuevo pide otro OK)", [
+        f"- {item['label']}: `{item['command']}`" for item in report["close_candidates"]
+    ])
+    section("Propuestas (esperan tu OK)", [f"- {item}" for item in report["proposals"]])
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Lista las preguntas abiertas y el estado del supervisor de este repositorio.",
+        epilog="Busca Re: en todos los buzones y altas y decisiones en el del supervisor. "
+               "Cualquier pregunta posterior en el buzón del supervisor cierra "
+               "las que nombra con «reemplaza a <msg_id>», sin distinguir mayúsculas. "
+               "Puede nombrar varios IDs. La fecha corresponde al último mensaje del supervisor.",
+    )
+    parser.add_argument("--json", action="store_true", help="emite el resumen como JSON")
+    args = parser.parse_args()
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    event = {"event": "estado", "pid": os.getpid()}
+    try:
+        report, unreadable, invalid = snapshot()
+    except (ReadError, OSError, UnicodeError, KeyError, TypeError, ValueError,
+            subprocess.TimeoutExpired) as error:
+        event.update(outcome="error")
+        if isinstance(error, ReadError):
+            event.update(operation=error.operation, code=error.code, detail=str(error))
+            if error.request_id:
+                event["request_id"] = error.request_id
+        else:
+            event.update(operation="armar resumen", code=type(error).__name__,
+                         detail="no se pudo leer el archivo o interpretar los datos del resumen")
+        logging.error(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
+        return 1
+    print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else markdown(report))
+    degraded = bool(unreadable or invalid)
+    event.update(outcome="degraded" if degraded else "success",
+                 runs=len(report["orchestrators"]), questions=len(report["questions"]),
+                 conflicts=len(report["conflicts"]), caidos=len(report["caidos"]), unreadable_notices=unreadable)
+    if unreadable:
+        event.update(operation="orca terminal read", code="unreadable_notice")
+    if invalid:
+        event["invalid_registrations"] = invalid
+    logging.log(logging.WARNING if degraded else logging.INFO,
+                json.dumps(event, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
