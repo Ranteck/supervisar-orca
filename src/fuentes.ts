@@ -6,12 +6,9 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { Conflict, Fallen, ProjectView, Question, Snapshot } from './protocol'
 import type { Mail, Project } from './vigia'
 
-const defaultSkill = '~/.claude/skills/supervisar'
-
 // Short ASCII lines survive PTY wrapping.
 const readEstado = `import base64, json, pathlib, re, stat, subprocess, sys, textwrap
-skill, batch, roots, watch, reply_to = sys.argv[1:]
-script = str(pathlib.Path(skill).expanduser() / "scripts/estado")
+script, batch, roots, watch, reply_to = sys.argv[1:]
 
 def frame(marker, data):
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
@@ -187,10 +184,9 @@ function question(row: Record<string, unknown>): Question {
     orchestrator: string(row.orchestrator),
     created_at,
     question: string(row.question),
-    // Older estado reports send a single option string and omit context and terminal.
-    options: typeof row.options === 'string' ? (row.options ? [row.options] : []) : list(row.options).map(string),
-    context: row.context === undefined ? '' : string(row.context),
-    terminal: row.terminal == null ? null : identifier(row.terminal, /^term_/)
+    options: list(row.options).map(string),
+    context: string(row.context),
+    terminal: row.terminal === null ? null : identifier(row.terminal, /^term_/)
   }
 }
 
@@ -337,12 +333,12 @@ async function readFrames(
   return { results, missing: new SourceError(operation, 'terminal_timeout', timeoutMessage) }
 }
 
-async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], skill: string, watch: boolean, own: Set<string>, replyTo = '') {
+async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], estadoPath: string, watch: boolean, own: Set<string>, replyTo = '') {
   const marker = 'SUPERVISAR_' + randomUUID().replaceAll('-', '')
   // shortcut: un solo comando de hasta 4096 caracteres (≈20 proyectos), dividir el lote si se supera.
   const code = deflateSync(readEstado).toString('base64')
   const bootstrap = 'import base64,sys,zlib; exec(zlib.decompress(base64.b64decode(sys.argv.pop(1))))'
-  const run = ['python3', '-u', '-c', bootstrap, code, skill, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo].map(quote).join(' ')
+  const run = ['python3', '-u', '-c', bootstrap, code, estadoPath, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo].map(quote).join(' ')
   const command = 'sh -c ' + quote(run + ' || printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
   return withTemporaryTerminal(orca, workspaceId, 'Supervisar · lectura', command, own, async terminalId => {
     const batch = await readFrames(orca, terminalId, marker, roots.length + Number(watch))
@@ -454,13 +450,9 @@ async function loadHostContext(orca: OrcaWorkerApi, includeStatus: boolean) {
     orca.host.call('settings.get', {}),
     orca.host.call('workspace.list', includeStatus ? { includeStatus: true } : {})
   ])
-  const path = settings.skillPath ?? defaultSkill
-  if (typeof path !== 'string' || /[\x00-\x1f\x7f]/.test(path) || !(isAbsolute(path) || path.startsWith('~/'))) {
-    throw new SourceError('leer configuración', 'invalid_skill_path', 'La ruta de la skill debe ser absoluta o empezar con ~/.')
-  }
   const local = listedProjects.filter(project => project.kind === 'git' && project.hostId === 'local')
   const workspace = workspaces.find(w => w.hostId === 'local' || (w.hostId === null && w.kind === 'folder'))
-  return { local, truncated, settings, path, workspaces, workspaceTruncated, statusTruncated, workspace }
+  return { local, truncated, settings, workspaces, workspaceTruncated, statusTruncated, workspace }
 }
 
 const closureReasons = ['answered', 'resolved', 'closed', 'superseded', 'replaced', 'missing_tab'] as const
@@ -474,8 +466,8 @@ function parseClosedQuestion(value: unknown) {
   return { reason, answers }
 }
 
-export async function readProjectState(orca: OrcaWorkerApi, projectId: string, msgId: string, own: Set<string>) {
-  const { local, path, workspace } = await loadHostContext(orca, false)
+export async function readProjectState(orca: OrcaWorkerApi, projectId: string, msgId: string, own: Set<string>, estadoPath: string) {
+  const { local, workspace } = await loadHostContext(orca, false)
   const project = local.find(item => item.id === projectId)
   if (!project) {
     throw new SourceError('buscar proyecto', 'unknown_project', 'No se encontró el proyecto indicado.')
@@ -483,7 +475,7 @@ export async function readProjectState(orca: OrcaWorkerApi, projectId: string, m
   if (!workspace) {
     throw new SourceError('buscar workspace', 'no_workspace', 'No hay un workspace disponible para leer estado.')
   }
-  const batch = await readProjects(orca, workspace.id, [project.path], path, false, own, msgId)
+  const batch = await readProjects(orca, workspace.id, [project.path], estadoPath, false, own, msgId)
   const result = batch.results.get(0)
   if (result === 'missing-directory') {
     throw new SourceError('localizar proyecto', 'project_directory_missing', 'No se encontró la carpeta del proyecto.')
@@ -503,9 +495,9 @@ export async function readProjectState(orca: OrcaWorkerApi, projectId: string, m
 
 type SourceIssue = { operation: string; code: string }
 
-export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], skipped: SourceIssue[], own: Set<string>) {
+export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], skipped: SourceIssue[], own: Set<string>, estadoPath: string) {
   const view: Snapshot = { projects: [], incomplete: false }
-  const { local, truncated, settings, path, workspaces, workspaceTruncated, statusTruncated, workspace } = await loadHostContext(orca, true)
+  const { local, truncated, settings, workspaces, workspaceTruncated, statusTruncated, workspace } = await loadHostContext(orca, true)
   view.incomplete = truncated || workspaceTruncated
   const watched = workspaces.filter(w => w.hostId === 'local' && local.some(p => p.id === w.projectId))
   if (!local.length) return { view, settings, watched, projects: [], mail: [], complete: !view.incomplete }
@@ -514,7 +506,7 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
   const batch = await (async () => {
     try {
       if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'No hay un workspace disponible para leer estado.')
-      return await readProjects(orca, workspace.id, local.map(project => project.path), path, watch, own)
+      return await readProjects(orca, workspace.id, local.map(project => project.path), estadoPath, watch, own)
     } catch (cause) {
       if (!(cause instanceof SourceError)) throw cause
       return { results: new Map<number, Frame>(), missing: cause }

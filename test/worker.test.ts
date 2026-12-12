@@ -6,10 +6,15 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../src/worker.ts'
+import type { OrcaWorkerApi } from 'orca/worker'
 
 const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/estado.json', import.meta.url), 'utf8'))
 const capabilities = ['workspace:read', 'workspace:write', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own']
+
+function fixtureWorker(root: string) {
+  return { ...main, default: (orca: OrcaWorkerApi) => main.default(orca, join(root, 'scripts/estado')) }
+}
 
 test('the manifest grants only the permissions Supervisar uses', () => {
   assert.deepEqual(manifest.capabilities.map(({ kind }: { kind: string }) => kind).sort(), capabilities.slice().sort())
@@ -85,7 +90,7 @@ print(pathlib.Path("estado.json").read_text())
   const host = mockHost({
     capabilities,
     results: {
-      'settings.get': { settings: { skillPath: root } },
+      'settings.get': { settings: {} },
       'project.list': { projects, truncated: false },
       'workspace.list': { workspaces: [
         { id: 'remote', projectId: null, path: root, name: 'remote', kind: 'folder', branch: null, hostId: 'ssh:fixture' },
@@ -101,7 +106,7 @@ print(pathlib.Path("estado.json").read_text())
     }
   })
   try {
-    const first = await mountWorker(main, { host, events: ['agent.status.changed'] })
+    const first = await mountWorker(fixtureWorker(root), { host, events: ['agent.status.changed'] })
     const view = await first.request('pendientes')
     assert.deepEqual(view.projects.map(row => row.name), ['alpha', 'broken', 'beta'])
     assert.deepEqual(view.projects.flatMap(row => row.questions.map(q => q.created_at)),
@@ -136,12 +141,12 @@ print(pathlib.Path("estado.json").read_text())
     assert.equal(host.callsOf('terminal.create').length, 1)
     await first.deactivate()
 
-    const restarted = await mountWorker(main, { host })
+    const restarted = await mountWorker(fixtureWorker(root), { host })
     assert.deepEqual(await restarted.request('pendientes'), view)
     await restarted.deactivate()
 
     writeFileSync(join(root, 'alpha/estado.json'), JSON.stringify({ ...fixture.alpha, questions: [] }))
-    const updated = await mountWorker(main, { host })
+    const updated = await mountWorker(fixtureWorker(root), { host })
     const next = await updated.request('pendientes')
     assert.deepEqual(next.projects[0].questions, [])
     assert.deepEqual(next.projects[0].conflicts, view.projects[0].conflicts)
@@ -225,7 +230,7 @@ sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
   const host = mockHost({
     capabilities,
     results: {
-      'settings.get': { settings: { skillPath: root } },
+      'settings.get': { settings: {} },
       'project.list': { projects: [
         { id: 'alpha', name: 'alpha', kind: 'git', path: alpha, hostId: 'local' },
         ...(includeMissing ? [{ id: 'gone', name: 'gone', kind: 'git', path: join(root, 'gone'), hostId: 'local' }] : [])
@@ -281,7 +286,7 @@ test('discards malformed question and conflict rows and reports their codes', as
     questions: [null, { ...fixture.alpha.questions[0], msg_id: 'msg_bad_index', recommended: 2 }, ...fixture.alpha.questions],
     conflicts: [{ question: hiddenText }, ...fixture.alpha.conflicts]
   }))
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     const { projects: [project] } = await worker.request('pendientes')
     assert.equal(project.error, undefined)
@@ -300,7 +305,7 @@ test('discards malformed question and conflict rows and reports their codes', as
 
 test('skips a missing project directory without logging a project failure', async () => {
   const env = setupPanelEnv('run_sup_alpha', true)
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     const { projects } = await worker.request('pendientes')
     assert.deepEqual(projects.map(({ id, error }) => ({ id, error })), [{ id: 'alpha', error: undefined }])
@@ -317,7 +322,7 @@ test('skips a missing project directory without logging a project failure', asyn
 
 test('reply reports success when delivery is confirmed but terminal cleanup fails', async () => {
   const env = setupPanelEnv()
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     env.failSendClose()
     const result = await worker.request('responder', {
@@ -333,7 +338,7 @@ test('reply reports success when delivery is confirmed but terminal cleanup fail
 
 test('reply sends plain text beginning with two hyphens as the body', async () => {
   const env = setupPanelEnv()
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     const result = await worker.request('responder', {
       project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: '--pendiente'
@@ -349,7 +354,7 @@ test('reply sends plain text beginning with two hyphens as the body', async () =
 test('reply updates the status bar as soon as the last question disappears', async () => {
   const env = setupPanelEnv()
   writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, conflicts: [] }))
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     await worker.request('pendientes')
     await worker.request('responder', {
@@ -367,7 +372,7 @@ test('reply updates the status bar as soon as the last question disappears', asy
 
 test('responder rereads estado and rejects closed or conflicted questions without running commands', async () => {
   const env = setupPanelEnv()
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     const initial = await worker.request('pendientes')
     assert.equal(initial.projects[0].questions.length, 1)
@@ -427,7 +432,7 @@ for (const { label, detail, conflict, message, code } of [
 ]) {
   test('responder explains rejection after ' + label + ' without sending or logging answers', async () => {
     const env = setupPanelEnv()
-    const worker = await mountWorker(main, { host: env.host })
+    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
     try {
       writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
         ...fixture.alpha,
@@ -461,7 +466,7 @@ test('responder reply sends reply, posts pendientes.changed, and hides msg_id ev
   const clock = mock.method(performance, 'now', () => now)
   mock.timers.enable({ apis: ['setTimeout'] })
   const env = setupPanelEnv()
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     await worker.request('pendientes')
     const postsBefore = worker.posts.length
@@ -492,7 +497,7 @@ test('responder reply sends reply, posts pendientes.changed, and hides msg_id ev
 
 test('responder keeps question open and returns Spanish error with code when Orca command fails', async () => {
   const env = setupPanelEnv()
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     await worker.request('pendientes')
     env.setSendExit(1)
@@ -512,7 +517,7 @@ test('responder keeps question open and returns Spanish error with code when Orc
 
 test('responder resuelta sends decisión to supervisor run and nothing to orchestrator', async () => {
   const env = setupPanelEnv('run_sup_custom')
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     await worker.request('pendientes')
     const res = await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'resuelta' })
@@ -530,7 +535,7 @@ test('responder resuelta sends decisión to supervisor run and nothing to orches
 
 test('responder validates input and rejects control chars or over-limit text without running commands', async () => {
   const env = setupPanelEnv()
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     const invalidCases: Parameters<typeof worker.request<'responder'>>[1][] = [
       { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: '' },
@@ -563,7 +568,7 @@ test('responder validates input and rejects control chars or over-limit text wit
 
 test('panel.responder logs metadata and outcome without ever logging response text', async () => {
   const env = setupPanelEnv()
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     const secretOk = 'secreto_panel_exitoso_123'
     const secretFail = 'secreto_panel_fallo_456'
@@ -628,7 +633,7 @@ test('ir-a-pestana focuses valid terminals and rejects invalid ones', async () =
 
 test('responder passes --help body safely so orca CLI does not print help and exit 0 without sending', async () => {
   const env = setupPanelEnv()
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     await worker.request('pendientes')
     const res = await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: '--help' })
@@ -646,7 +651,7 @@ test('responder passes --help body safely so orca CLI does not print help and ex
 test('responder updates the status bar count immediately and hides it at zero', async () => {
   const env = setupPanelEnv()
   writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, conflicts: [] }))
-  const worker = await mountWorker(main, { host: env.host })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     await worker.request('pendientes')
     assert.deepEqual(env.host.callsOf('statusBar.update').at(-1), {

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import type { HostErrorCode, OrcaWorkerApi } from 'orca/worker'
 import { identifier, readProjectState, sendPanelResponse, snapshot, SourceError } from './fuentes'
 import { updateQuestionsStatus, vigilar } from './vigia-worker'
@@ -97,7 +98,7 @@ function validateReplyInput(input: unknown, meta: { msgId?: string; action?: 're
   return { project: raw.project, msgId, action, body }
 }
 
-export default function activate(orca: OrcaWorkerApi) {
+export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath(new URL('../scripts/estado', import.meta.url))) {
   let started = -Infinity
   let stopped = false
   let dirty = false
@@ -118,7 +119,7 @@ export default function activate(orca: OrcaWorkerApi) {
     const skipped: typeof failures = []
     inflight = (async () => {
       try {
-        const source = await snapshot(orca, failures, skipped, own)
+        const source = await snapshot(orca, failures, skipped, own, estadoPath)
         const view = filterSnapshot(source.view, answered)
         const projects = answered.size
           ? source.projects.map(project => ({
@@ -202,7 +203,7 @@ export default function activate(orca: OrcaWorkerApi) {
       lockedMsgId = parsed.msgId
 
       operation = 'leer estado'
-      const { report, closedQuestion, workspaceId } = await readProjectState(orca, parsed.project, parsed.msgId, own)
+      const { report, closedQuestion, workspaceId } = await readProjectState(orca, parsed.project, parsed.msgId, own, estadoPath)
       operation = 'verificar pregunta abierta'
       if (!report.questions.some(item => item.msg_id === parsed.msgId)) {
         const conflict = report.conflicts.find(item => item.msg_id === parsed.msgId)
