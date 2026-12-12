@@ -377,6 +377,8 @@ test('F26 Ya resuelta asks for confirmation, can be cancelled, and changing ques
     assert.equal(ui.find(resolved), null)
     assert.equal(ui.find(confirm)?.props.tone, 'danger')
     assert.equal(ui.find(cancel)?.props.variant, 'ghost')
+    assert.deepEqual(ui.findAll({ type: 'Button', text: /^(Confirmar|Cancelar)$/ }).map(node => node.text),
+      ['Confirmar', 'Cancelar'])
     await ui.press(cancel)
     assert.ok(ui.find(resolved))
     assert.equal(ui.find(confirm), null)
@@ -468,6 +470,7 @@ test('F6 F7 F8 F12 F13 F16 F19 refresh chrome, read errors, fallen description, 
     const refresh = ui.find({ type: 'IconButton', label: 'Actualizar' })
     assert.equal(refresh?.props.icon, 'refresh')
     assert.ok(ui.find({ type: 'Text', text: /^Actualizado/ }))
+    assert.equal(ui.find({ type: 'RelativeTime' })?.props.muted, true)
     assert.ok(ui.find({ type: 'List', label: 'alpha' }))
     assert.equal(ui.find({ type: 'Collapsible' })?.props.description, 'Su orquestador se cayó; no suman al número')
     await ui.toggle({ type: 'Collapsible' })
@@ -496,16 +499,49 @@ test('F6 F7 F8 F12 F13 F16 F19 refresh chrome, read errors, fallen description, 
   }
 })
 
+const titleCases = [
+  ['1. ¿Apruebo el plan? 2. …', '1. ¿Apruebo el plan?'],
+  ['¿Publico la versión nueva (p. ej. hoy a la tarde) o espero al lunes?'],
+  ['Plan de claude-marketplace, rev. 3: ¿lo apruebo?']
+]
+
+for (const [question, expected = question] of titleCases) {
+  test('R1 keeps the complete title for ' + question, async () => {
+    const project = { ...alpha, questions: [{ ...first, question }], conflicts: [] }
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => ({ incomplete: false, projects: [project] })
+    } }) })
+    try {
+      await ui.press({ type: 'ListItem' })
+      assert.equal(ui.find({ type: 'Heading' })?.text, expected)
+    } finally { ui.unmount() }
+  })
+}
+
+test('R3 opens the live list when a saved selection is 30 minutes old', async () => {
+  const ui = await mount(panel, {
+    host: mockHost({ requests: { pendientes: () => snapshot([a]) } }),
+    persisted: { plugin: { selected: { id: JSON.stringify(['demo', a.msg_id]), at: Date.now() - 30 * 60_000 } } }
+  })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+    await ui.press(row(a))
+    assert.ok(ui.find(heading(a)))
+  } finally { ui.unmount() }
+})
+
 test('F36 keeps the selection in the named plugin atom the capture scenarios seed', async () => {
   const id = JSON.stringify(['beta', 'msg_beta'])
   const ui = await mount(panel, {
     host: mockHost({ requests: { pendientes: () => ({ incomplete: false, projects: [alpha, beta] }) } }),
-    persisted: { plugin: { selected: id } }
+    persisted: { plugin: { selected: { id, at: Date.now() } } }
   })
   try {
     assert.ok(ui.find({ type: 'Heading', text: second.question }))
     await ui.press(previous)
-    assert.equal(ui.persisted.plugin.selected, JSON.stringify(['alpha', 'msg_conflict']))
+    const saved = ui.persisted.plugin.selected as { id: string; at: number }
+    assert.equal(saved.id, JSON.stringify(['alpha', 'msg_conflict']))
+    assert.ok(saved.at <= Date.now() && saved.at > Date.now() - 30 * 60_000)
   } finally {
     ui.unmount()
   }
@@ -589,7 +625,7 @@ test('REQ-15 advances to the next live question when the original successor clos
 test('F36 reopening with a missing persisted selection displays the live list', async () => {
   const ui = await mount(panel, {
     host: mockHost({ requests: { pendientes: () => snapshot([c]) } }),
-    persisted: { plugin: { selected: JSON.stringify(['demo', a.msg_id]) } }
+    persisted: { plugin: { selected: { id: JSON.stringify(['demo', a.msg_id]), at: Date.now() } } }
   })
   try {
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
@@ -598,7 +634,7 @@ test('F36 reopening with a missing persisted selection displays the live list', 
   } finally { ui.unmount() }
 })
 
-test('F36 remount preserves a typed draft alongside the selected question', async () => {
+test('R3/F36 recent remount preserves a typed draft alongside the selected question', async () => {
   const host = mockHost({ requests: { pendientes: () => snapshot() } })
   const first = await mount(panel, { host })
   let persisted
