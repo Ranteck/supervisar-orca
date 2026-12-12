@@ -278,3 +278,235 @@ test('submits the edited single-line draft on Enter', async () => {
     ui.unmount()
   }
 })
+
+test('F1 rows put the question first and the orchestrator without orq- in muted small text', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ projects: [beta], incomplete: false })
+  } }) })
+  try {
+    const row = ui.find(secondRow)
+    assert.ok(row)
+    assert.match(row.text, /^¿Cuándo hacemos backup\?.*importar/)
+    assert.doesNotMatch(row.text, /orq-|●/)
+    const who = ui.find({ type: 'Text', text: 'importar' })
+    assert.equal(who?.props.muted, true)
+    assert.equal(who?.props.size, 'sm')
+    assert.equal(who?.props.truncate, true)
+    assert.ok(ui.findAll({ type: 'Box' }).some(node => node.props.maxWidth === '35%'))
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('F5 shows no empty state when a read failed or the list is incomplete', async () => {
+  let snapshot = { projects: [{ ...empty, error: 'No se pudo consultar Vacío.' }], incomplete: false }
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => snapshot } }) })
+  try {
+    assert.equal(ui.find({ type: 'EmptyState' }), null)
+    const callout = ui.find({ type: 'Callout', text: /Vacío · No se pudo consultar Vacío\./ })
+    assert.equal(callout?.props.tone, 'warning')
+    assert.equal(callout?.props.title, 'No pude leer todo')
+    snapshot = { projects: [empty], incomplete: true }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(ui.find({ type: 'EmptyState' }), null)
+    assert.ok(ui.find({ type: 'Callout', text: /lista incompleta/ }))
+    snapshot = { projects: [empty], incomplete: false }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(ui.find({ type: 'Callout' }), null)
+    assert.equal(ui.findAll({ type: 'EmptyState' }).length, 1)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('F9 F18 says Te necesita with one and shows a single titled empty state with zero', async () => {
+  let projects = [beta]
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ projects, incomplete: false })
+  } }) })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+    projects = [empty]
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    assert.equal(ui.find({ type: 'Heading', text: /Te necesita/ }), null)
+    const states = ui.findAll({ type: 'EmptyState' })
+    assert.equal(states.length, 1)
+    assert.equal(states[0].label, 'Nadie te necesita')
+    assert.equal(states[0].props.icon, 'check')
+    assert.ok(states[0].props.description)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('F14 orders each project by creation time with conflicts included', async () => {
+  const late = { ...first, msg_id: 'msg_late', question: 'Tarde', created_at: '2026-12-08T15:00:00Z' }
+  const early = { ...first, msg_id: 'msg_early', question: 'Temprano', created_at: '2026-12-08T11:00:00Z' }
+  const middle = {
+    ...first, msg_id: 'msg_middle', question: 'Medio', created_at: '2026-12-08T13:00:00Z',
+    supervisor_answers: ['sí'], tab_answers: ['no']
+  }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, projects: [{ ...empty, id: 'o', name: 'o', questions: [late, early], conflicts: [middle] }] })
+  } }) })
+  try {
+    assert.deepEqual(ui.findAll({ type: 'ListItem' }).map(row => row.text.split(' ')[0]), ['Temprano', 'Medio', 'Tarde'])
+    const conflictBadge = ui.find({ type: 'Badge', text: 'Conflicto' })
+    assert.equal(conflictBadge?.props.tone, 'danger')
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('F26 Ya resuelta asks for confirmation, can be cancelled, and changing question cancels it', async () => {
+  const replies: ReplyInput[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, projects: [alpha, beta] }),
+    responder: input => { replies.push(input); return { ok: true } }
+  } }) })
+  const resolved = { type: 'Button', text: 'Ya resuelta' }
+  const confirm = { type: 'Button', text: 'Confirmar' }
+  const cancel = { type: 'Button', text: 'Cancelar' }
+  try {
+    await ui.press(secondRow)
+    assert.equal(ui.find(resolved)?.props.tooltip, 'La saca del panel y del supervisor; el orquestador no recibe nada')
+    assert.ok(ui.find({ type: 'Separator' }))
+    await ui.press(resolved)
+    assert.deepEqual(replies, [])
+    assert.equal(ui.find(resolved), null)
+    assert.equal(ui.find(confirm)?.props.tone, 'danger')
+    assert.equal(ui.find(cancel)?.props.variant, 'ghost')
+    await ui.press(cancel)
+    assert.ok(ui.find(resolved))
+    assert.equal(ui.find(confirm), null)
+    await ui.press(resolved)
+    await ui.press(previous)
+    await ui.press(nextButton)
+    assert.ok(ui.find(resolved))
+    assert.equal(ui.find(confirm), null)
+    await ui.press(resolved)
+    await ui.press(confirm)
+    assert.deepEqual(replies, [{ project: 'beta', msg_id: 'msg_beta', action: 'resuelta' }])
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('F27 confirms a sent reply and a resolved question on the next screen until the next action', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, projects: [alpha, beta] }),
+    responder: () => ({ ok: true })
+  } }) })
+  try {
+    await ui.press(firstRow)
+    await ui.press({ type: 'ListItem', text: /JSON/ })
+    await ui.press({ type: 'Button', text: 'Enviar' })
+    const sentNotice = ui.find({ type: 'Callout', text: 'Enviado a orq-importar: «b) JSON»' })
+    assert.equal(sentNotice?.props.tone, 'success')
+    assert.ok(ui.find({ type: 'Heading', text: '¿Mostramos el aviso?' }))
+    await ui.press(nextButton)
+    assert.equal(ui.find({ type: 'Callout', text: /Enviado a/ }), null)
+    await ui.press({ type: 'Button', text: 'Ya resuelta' })
+    await ui.press({ type: 'Button', text: 'Confirmar' })
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+    assert.equal(ui.find({ type: 'Callout', text: 'Marcada como resuelta: «¿Cuándo hacemos backup?»' })?.props.tone, 'success')
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('F28 F29 F30 shows sending, titled errors and a conflict explanation with a solid tab button', async () => {
+  let rejectReply!: (error: Error) => void
+  let markRequested!: () => void
+  const requested = new Promise<void>(resolve => { markRequested = resolve })
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, projects: [alpha] }),
+    responder: () => new Promise((_resolve, reject) => { rejectReply = reject; markRequested() }),
+    'ir-a-pestana': () => ({ focused: false })
+  } }) })
+  let sending: Promise<void> | undefined
+  try {
+    await ui.press(firstRow)
+    await ui.type({ type: 'Input', label: 'Respuesta' }, 'CSV')
+    sending = ui.press({ type: 'Button', text: 'Enviar' })
+    await Promise.race([requested, sending])
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.ok(ui.find(sendingButton))
+    rejectReply(new Error('Orca rechazó el envío.'))
+    await sending
+    const failed = ui.find({ type: 'Callout', text: /Orca rechazó el envío\./ })
+    assert.equal(failed?.props.tone, 'danger')
+    assert.equal(failed?.props.title, 'No se envió')
+    assert.equal(ui.find(tab)?.props.variant, 'ghost')
+    assert.equal(ui.find(tab)?.props.icon, 'terminal')
+    await ui.press(tab)
+    assert.equal(ui.find({ type: 'Callout', text: /No se pudo enfocar la pestaña\./ })?.props.title, 'No se pudo ir a la pestaña')
+    await ui.press(nextButton)
+    const explained = ui.find({ type: 'Callout', label: 'Respondieron distinto' }) ??
+      ui.findAll({ type: 'Callout' }).find(node => node.props.title === 'Respondieron distinto') ?? null
+    assert.equal(explained?.props.tone, 'warning')
+    assert.notEqual(ui.find(tab)?.props.variant, 'ghost')
+  } finally {
+    rejectReply?.(new Error('Fin de la prueba'))
+    await sending
+    ui.unmount()
+  }
+})
+
+test('F6 F7 F8 F12 F13 F16 F19 refresh chrome, read errors, fallen description, last opened row and long titles', async () => {
+  const long = { ...second, msg_id: 'msg_long', question: 'Una pregunta muy larga sin puntuación que sigue y sigue con muchas palabras para pasar el tope de noventa caracteres del título' }
+  let fail = false
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => {
+      if (fail) throw new Error('Orca no respondió.')
+      return { incomplete: false, projects: [alpha, { ...beta, questions: [second, long] }] }
+    }
+  } }) })
+  try {
+    assert.equal(ui.find({ type: 'Spinner' }), null)
+    const refresh = ui.find({ type: 'IconButton', label: 'Actualizar' })
+    assert.equal(refresh?.props.icon, 'refresh')
+    assert.ok(ui.find({ type: 'Text', text: /^Actualizado/ }))
+    assert.ok(ui.find({ type: 'List', label: 'alpha' }))
+    assert.equal(ui.find({ type: 'Collapsible' })?.props.description, 'Su orquestador se cayó; no suman al número')
+    await ui.toggle({ type: 'Collapsible' })
+    const meta = ui.find({ type: 'Text', text: 'alpha · run_lost · session-1 · claude' })
+    assert.equal(meta?.props.muted, true)
+    assert.equal(meta?.props.size, 'sm')
+    await ui.press({ type: 'ListItem', text: /^Una pregunta muy larga/ })
+    const heading = ui.find({ type: 'Heading' })
+    assert.equal(heading?.props.level, 2)
+    assert.ok(heading && heading.text.length <= 90 && heading.text.endsWith('…'), heading?.text)
+    assert.ok(long.question.startsWith(heading.text.slice(0, -1)))
+    assert.ok(ui.findAll({ type: 'Markdown' }).some(node => node.props.content === long.question))
+    await ui.press({ type: 'Button', text: '← Pendientes' })
+    assert.equal(ui.find({ type: 'ListItem', text: /^Una pregunta muy larga/ })?.props.current, true)
+    assert.notEqual(ui.find(firstRow)?.props.current, true)
+    fail = true
+    await ui.press({ type: 'IconButton', label: 'Actualizar' })
+    const failed = ui.find({ type: 'Callout', text: /Orca no respondió\./ })
+    assert.equal(failed?.props.tone, 'danger')
+    assert.equal(failed?.props.title, 'No se pudo actualizar')
+    assert.match(failed.text, /Mostrando la última lectura/)
+    assert.ok(ui.find(firstRow))
+    assert.deepEqual(ui.warnings, [])
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('F36 keeps the selection in the named plugin atom the capture scenarios seed', async () => {
+  const id = JSON.stringify(['beta', 'msg_beta'])
+  const ui = await mount(panel, {
+    host: mockHost({ requests: { pendientes: () => ({ incomplete: false, projects: [alpha, beta] }) } }),
+    persisted: { plugin: { selected: id } }
+  })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: second.question }))
+    await ui.press(previous)
+    assert.equal(ui.persisted.plugin.selected, JSON.stringify(['alpha', 'msg_conflict']))
+  } finally {
+    ui.unmount()
+  }
+})
