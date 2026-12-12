@@ -20,8 +20,9 @@ const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
 const notice = atom<string | null>(null)
 const sent = atom<string[]>([])
+const drafts = atom<Record<string, string>>('drafts', {}, { persist: 'plugin' })
 type ReplyForm = {
-  draft?: string; sending?: boolean; action?: ReplyInput['action']; error?: string; errorTitle?: string
+  sending?: boolean; action?: ReplyInput['action']; error?: string; errorTitle?: string
   submittedEntry?: Entry
 }
 const forms = atom<Record<string, ReplyForm>>({})
@@ -38,7 +39,10 @@ async function refresh(signal: AbortSignal, requested = false) {
   } catch (cause) {
     if (!signal.aborted) set(error, cause instanceof Error ? cause.message : 'No se pudo actualizar el panel.')
   } finally {
-    if (!signal.aborted) set(loading, false)
+    if (!signal.aborted) {
+      set(confirming, null)
+      set(loading, false)
+    }
   }
 }
 
@@ -46,12 +50,13 @@ let manual: () => Promise<void>
 export function setup({ signal, subscriptions }: PanelContext) {
   manual = () => refresh(signal, true)
   subscriptions.push(plugin.on('pendientes.changed', () => {
+    set(confirming, null)
     if (!read(loading)) void refresh(signal)
   }))
   void refresh(signal)
 }
 
-// Every person's action ends the previous confirmation notice (F27) and a pending "Ya resuelta" (F26).
+// Changing questions ends the previous notice and any pending "Ya resuelta" confirmation.
 function go(id: string | null) {
   set(notice, null)
   set(confirming, null)
@@ -64,19 +69,32 @@ function changeForm(id: string, patch: ReplyForm) {
   update(forms, previous => ({ ...previous, [id]: { ...previous[id], ...patch } }))
 }
 
-async function respond(entry: Entry, input: ReplyInput, nextId: string | null) {
+function changeDraft(id: string, value: string) {
+  set(notice, null)
+  update(drafts, previous => ({ ...previous, [id]: cleanDraft(value) }))
+}
+
+async function respond(entry: Entry, input: ReplyInput) {
   const { id } = entry
   if (read(forms)[id]?.sending || read(sent).includes(id)) return
+  set(confirming, null)
   changeForm(id, { sending: true, action: input.action, error: '', submittedEntry: entry })
   try {
     await plugin.request('responder', input)
+    const entries = groupEntries(read(view)?.projects ?? [], read(sent), entry).flatMap(group => group.entries)
+    const index = entries.findIndex(item => item.id === id)
     update(sent, previous => [...previous, id])
+    update(drafts, previous => {
+      const next = { ...previous }
+      delete next[id]
+      return next
+    })
     update(forms, previous => {
       const next = { ...previous }
       delete next[id]
       return next
     })
-    go(nextId)
+    go(index === -1 ? null : entries[index + 1]?.id ?? null)
     set(notice, input.action === 'reply'
       ? `Enviado a ${entry.item.orchestrator}: «${input.body}»`
       : `Marcada como resuelta: «${title(entry.item.question)}»`)
@@ -135,12 +153,13 @@ const PATH = /^(?:[\w.@~-]+\/)+[\w.@~-]+$|^\/(?:[\w.@~-]+\/)*[\w.@~-]+$/
 function Detail({ entries, index }: { entries: Entry[]; index: number }) {
   const entry = entries[index]
   const { id, project, item, conflict } = entry
-  const { draft = '', error = '', errorTitle = '', sending = false, action, submittedEntry } = read(forms)[id] ?? {}
+  const draft = read(drafts)[id] ?? ''
+  const { error = '', errorTitle = '', sending = false, action, submittedEntry } = read(forms)[id] ?? {}
   const replyDisabled = sending || Boolean(conflict)
   const next = entries[index + 1]?.id ?? null
   const send = (value: string) => {
     const body = cleanDraft(value)
-    if (!replyDisabled && body.trim()) return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, next)
+    if (!replyDisabled && body.trim()) return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body })
   }
   const terminal = item.terminal
   async function focus() {
@@ -167,7 +186,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
     <Box grow scroll="y" gap="sm">
       <Notice />
       <Toolbar label="Navegación">
-        <Button variant="ghost" disabled={sending} onPress={() => go(null)}>← Pendientes</Button>
+        <Button icon="close" variant="ghost" disabled={sending} onPress={() => go(null)}>Pendientes</Button>
         <Text>{index + 1} / {entries.length}</Text>
         <IconButton icon="collapse" label="Anterior" variant="ghost" disabled={sending || index === 0}
           onPress={() => go(entries[index - 1].id)} />
@@ -206,7 +225,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
         <Box border radius="md">
           <List label="Opciones">{item.options.map((option, i) =>
             <ListItem key={i} icon={i === item.recommended ? 'star' : undefined}
-              current={draft === option} disabled={sending} onPress={() => changeForm(id, { draft: cleanDraft(option) })}>
+              current={draft === option} disabled={sending} onPress={() => changeDraft(id, option)}>
               <Box direction="row" grow justify="between" align="center" gap="xs">
                 <Text>{option}</Text>
                 {i === item.recommended && <Text muted size="sm">Recomendada</Text>}
@@ -224,7 +243,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
           <Box grow minWidth={0}>
             <Input key={id} label="Respuesta" labelHidden placeholder="Respondé o elegí una opción"
               value={draft} maxLength={500} disabled={sending}
-              onChange={value => changeForm(id, { draft: cleanDraft(value) })} onSubmit={send} />
+              onChange={value => changeDraft(id, value)} onSubmit={send} />
           </Box>
           <Button size="sm" disabled={replyDisabled || !draft.trim()} onPress={() => send(draft)}>
             {sending && action === 'reply' ? 'Enviando…' : 'Enviar'}
@@ -234,7 +253,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
           {read(confirming) === id ? <>
             <Button size="sm" variant="ghost" disabled={sending} onPress={() => set(confirming, null)}>Cancelar</Button>
             <Button size="sm" tone="danger" disabled={replyDisabled}
-              onPress={() => respond(entry, { project: project.id, msg_id: item.msg_id, action: 'resuelta' }, next)}>
+              onPress={() => respond(entry, { project: project.id, msg_id: item.msg_id, action: 'resuelta' })}>
               Confirmar
             </Button>
           </> : <Button size="sm" variant="ghost" disabled={replyDisabled}
@@ -250,19 +269,27 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
 
 const byCreation = (a: Question, b: Question) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0)
 
-export default function Panel() {
-  const snapshot = read(view)
-  const projects = snapshot?.projects ?? []
-  const resolved = read(sent)
-  const groups = projects.map(project => ({
-    project,
-    entries: [...project.questions, ...project.conflicts].sort(byCreation).flatMap((item): Entry[] => {
+function groupEntries(projects: ProjectView[], resolved: string[], submitted?: Entry) {
+  return projects.map(project => {
+    const questions = [...project.questions, ...project.conflicts]
+    // The worker may remove the submitted question before acknowledging the reply.
+    if (submitted?.project.id === project.id && !questions.some(item => item.msg_id === submitted.item.msg_id)) {
+      questions.splice(project.questions.length, 0, submitted.item)
+    }
+    const entries = questions.sort(byCreation).flatMap((item): Entry[] => {
       const id = JSON.stringify([project.id, item.msg_id])
       return resolved.includes(id) ? [] : [{
         id, project, item, conflict: 'supervisor_answers' in item ? item : undefined
       }]
     })
-  }))
+    return { project, entries }
+  })
+}
+
+export default function Panel() {
+  const snapshot = read(view)
+  const projects = snapshot?.projects ?? []
+  const groups = groupEntries(projects, read(sent))
   const entries = groups.flatMap(group => group.entries)
   const fallen = projects.flatMap(project => project.caidos.map((item: PanelFallen) => ({ project, item })))
   const selectedId = read(selected)
@@ -312,7 +339,7 @@ export default function Panel() {
     )}
     {fallen.length > 0 && <Collapsible title={'Sin nadie esperando · ' + fallen.length}
       description="Su orquestador se cayó; no suman al número"
-      open={read(fallenOpen)} onChange={open => set(fallenOpen, open)}>
+      open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>
       {read(fallenOpen) && fallen.map(({ project, item }) =>
         <Stack key={JSON.stringify([project.id, item.msg_id])} gap="xs">
           {(item.questions ?? []).map(question => <Text key={question.msg_id}>{question.question}</Text>)}

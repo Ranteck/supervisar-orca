@@ -107,7 +107,7 @@ test('disables all question controls during a reply and retains the draft after 
     sending = ui.press(send)
     await Promise.race([requested, sending])
     await new Promise<void>(resolve => setImmediate(resolve))
-    for (const control of [input, sendingButton, tab, { type: 'Button', text: '← Pendientes' }, { type: 'Button', text: 'Ya resuelta' }]) {
+    for (const control of [input, sendingButton, tab, { type: 'Button', text: 'Pendientes' }, { type: 'Button', text: 'Ya resuelta' }]) {
       assert.equal(ui.find(control)?.disabled, true, JSON.stringify(control))
     }
     rejectReply(new Error('La pregunta ya no está abierta.'))
@@ -148,7 +148,7 @@ test('keeps the pending and rejected reply visible when a refresh removes the qu
     const refreshing = ui.post('pendientes.changed', { ok: true })
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.ok(ui.find({ type: 'Heading', text: firstTitle }))
-    for (const control of [input, sendingButton, tab, { type: 'Button', text: '← Pendientes' }, { type: 'Button', text: 'Ya resuelta' }]) {
+    for (const control of [input, sendingButton, tab, { type: 'Button', text: 'Pendientes' }, { type: 'Button', text: 'Ya resuelta' }]) {
       assert.equal(ui.find(control)?.disabled, true, JSON.stringify(control))
     }
     rejectReply(new Error('La pregunta ya no está abierta.'))
@@ -252,7 +252,7 @@ test('renders a compact list and opens details for questions and conflicts', asy
     assert.equal(ui.find(tab)?.disabled, true)
     await ui.press(previous)
     assert.ok(ui.find({ text: '2 / 3' }))
-    await ui.press({ type: 'Button', text: '← Pendientes' })
+    await ui.press({ type: 'Button', text: 'Pendientes' })
     assert.ok(ui.find(firstRow))
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.warnings, [])
@@ -480,7 +480,7 @@ test('F6 F7 F8 F12 F13 F16 F19 refresh chrome, read errors, fallen description, 
     assert.ok(heading && heading.text.length <= 90 && heading.text.endsWith('…'), heading?.text)
     assert.ok(long.question.startsWith(heading.text.slice(0, -1)))
     assert.ok(ui.findAll({ type: 'Markdown' }).some(node => node.props.content === long.question))
-    await ui.press({ type: 'Button', text: '← Pendientes' })
+    await ui.press({ type: 'Button', text: 'Pendientes' })
     assert.equal(ui.find({ type: 'ListItem', text: /^Una pregunta muy larga/ })?.props.current, true)
     assert.notEqual(ui.find(firstRow)?.props.current, true)
     fail = true
