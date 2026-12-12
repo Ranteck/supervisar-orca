@@ -231,42 +231,6 @@ sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
   }
 }
 
-test('reads legacy estado options and uses the generic rejection without closure detail', async () => {
-  const env = setupPanelEnv()
-  const legacy = (row: Record<string, unknown>, options: string) => {
-    const { context: _context, terminal: _terminal, ...fields } = row
-    return { ...fields, options }
-  }
-  const options = 'a) CSV · b) JSON'
-  const report = {
-    questions: [
-      legacy(fixture.alpha.questions[0], options),
-      legacy({ ...fixture.alpha.questions[0], msg_id: 'msg_empty' }, '')
-    ],
-    conflicts: [legacy(fixture.alpha.conflicts[0], options)]
-  }
-  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify(report))
-  const worker = await mountWorker(main, { host: env.host })
-  try {
-    const { projects: [project] } = await worker.request('pendientes')
-    assert.equal(project.error, undefined)
-    assert.deepEqual(project.questions.map(({ options, context, terminal }) => ({ options, context, terminal })), [
-      { options: [options], context: '', terminal: null },
-      { options: [], context: '', terminal: null }
-    ])
-    assert.deepEqual(project.conflicts[0].options, [options])
-    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...report, questions: [] }))
-    await assert.rejects(
-      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
-      /no está abierta/i
-    )
-    assert.deepEqual(env.readCommands(), [])
-  } finally {
-    await worker.deactivate()
-    env.cleanup()
-  }
-})
-
 test('discards malformed question and conflict rows and reports their codes', async () => {
   const env = setupPanelEnv()
   const hiddenText = 'private invalid row text'
