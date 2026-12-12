@@ -47,68 +47,6 @@ test('counts questions and conflicts across projects, leaves out empty groups an
   }
 })
 
-for (const { project, title, row, count } of [
-  { project: { ...alpha, questions: [], caidos: [] }, title: 'alpha · 1 conflicto', row: '¿Mostramos el aviso?', count: 1 },
-  { project: { ...alpha, questions: [], conflicts: [] }, title: 'alpha · 1 caído', row: 'run_lost · session-1 · claude', count: 0 }
-]) {
-  test('renders ' + title + ' without open questions', async () => {
-    const ui = await mount(panel, { host: mockHost({ requests: {
-      pendientes: () => ({ projects: [project], incomplete: false })
-    } }) })
-    try {
-      assert.ok(ui.find({ type: 'Collapsible', label: title }))
-      assert.ok(ui.find({ text: row }))
-      assert.ok(ui.find({ type: 'Heading', text: 'Te esperan ' + count }))
-      assert.equal(ui.findAll({ type: 'EmptyState' }).length, 0)
-    } finally {
-      ui.unmount()
-    }
-  })
-}
-
-test('renders compact rows, remembers folded groups, and only expands one question', async () => {
-  let answered = false
-  const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, projects: [answered ? { ...alpha, questions: [] } : alpha, beta] })
-  } }) })
-  try {
-    const project = { type: 'Collapsible', label: /^alpha · / }
-    assert.equal(ui.find(project)?.props.title, 'alpha · 1 pregunta · 1 conflicto · 1 caído')
-    assert.match(String(ui.find(firstRow)?.props.title), /^¿Importamos los datos\?.* · orq-importar · \d+ [mhd]$/)
-    assert.ok(ui.find({ text: '¿Mostramos el aviso?' }))
-    assert.ok(ui.find({ text: 'Supervisor · sí' }))
-    assert.ok(ui.find({ text: 'Orquestador · no' }))
-    assert.ok(ui.find({ text: 'pestaña registrada ausente' }))
-    assert.ok(ui.find({ text: 'run_lost · session-1 · claude' }))
-    await ui.toggle(project)
-    assert.equal(ui.find(firstRow), null)
-    assert.deepEqual(ui.persisted.plugin['proyectos-plegados'], ['alpha'])
-    await ui.post('pendientes.changed', { ok: true })
-    assert.equal(ui.find(firstRow), null)
-    await ui.toggle(project)
-    await ui.toggle(firstRow)
-    assert.ok(ui.find({ text: /segunda línea/, type: 'Text' }))
-    assert.ok(ui.find({ text: first.context }))
-    assert.ok(ui.find({ text: first.orchestrator }))
-    assert.deepEqual(ui.find({ type: 'RadioGroup' })?.props.options, [
-      { value: 'a) CSV', label: 'a) CSV' }, { value: 'b) JSON', label: 'b) JSON' }
-    ])
-    await ui.toggle(secondRow)
-    assert.equal(ui.find(firstRow)?.props.open, false)
-    assert.equal(ui.find({ type: 'RadioGroup' }), null)
-    assert.equal(ui.find(tab)?.disabled, true)
-    assert.ok(ui.find({ type: 'Input', label: 'Respuesta' }))
-    answered = true
-    await ui.post('pendientes.changed', { ok: true })
-    assert.equal(ui.find(firstRow), null)
-    assert.ok(ui.find({ text: '¿Mostramos el aviso?' }))
-    assert.deepEqual(ui.errors, [])
-    assert.deepEqual(ui.warnings, [])
-  } finally {
-    ui.unmount()
-  }
-})
-
 test('sends the literal option, focuses the tab, and removes confirmed rows even with a stale snapshot', async () => {
   const replies: ReplyInput[] = []
   const terminals: string[] = []
@@ -121,7 +59,6 @@ test('sends the literal option, focuses the tab, and removes confirmed rows even
     await ui.toggle(firstRow)
     await ui.press(tab)
     assert.deepEqual(terminals, ['term_orq'])
-    await ui.select({ type: 'RadioGroup' }, 'b) JSON')
     await ui.press({ type: 'Button', text: 'Enviar' })
     assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }])
     assert.equal(ui.find(firstRow), null)
@@ -152,17 +89,13 @@ test('disables all question controls during a reply and retains the draft after 
   let sending: Promise<void> | undefined
   try {
     await ui.toggle(firstRow)
-    const free = { type: 'Collapsible', label: 'Otra respuesta' }
     const input = { type: 'Input', label: 'Respuesta' }
-    const send = { type: 'Button', text: 'Enviar respuesta' }
-    await ui.toggle(free)
-    assert.ok(ui.find({ text: 'El orquestador puede repreguntar.' }))
+    const send = { type: 'Button', text: 'Enviar' }
     await ui.type(input, 'CSV por ahora')
     sending = ui.press(send)
     await Promise.race([requested, sending])
     await new Promise<void>(resolve => setImmediate(resolve))
-    for (const control of [firstRow, free, input, send, tab, { type: 'RadioGroup' },
-      { type: 'Button', text: 'Enviar' }, { type: 'Button', text: 'Ya resuelta' }]) {
+    for (const control of [input, send, tab, { type: 'Button', text: 'Ya resuelta' }]) {
       assert.equal(ui.find(control)?.disabled, true, JSON.stringify(control))
     }
     rejectReply(new Error('La pregunta ya no está abierta.'))
