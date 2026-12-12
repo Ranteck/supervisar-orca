@@ -15,7 +15,7 @@ const error = atom('')
 const readAt = atom<number | null>(null)
 const fallenOpen = atom(false)
 // Named and persisted so a remounted panel keeps the open question; panel.check.ts seeds it.
-const selected = atom<string | null>('selected', null, { persist: 'plugin' })
+const selected = atom<{ id: string; at: number } | null>('selected', null, { persist: 'plugin' })
 const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
 const notice = atom<string | null>(null)
@@ -60,7 +60,7 @@ export function setup({ signal, subscriptions }: PanelContext) {
 function go(id: string | null) {
   set(notice, null)
   set(confirming, null)
-  set(selected, id)
+  set(selected, id === null ? null : { id, at: Date.now() })
   if (id !== null) set(lastOpened, id)
 }
 
@@ -114,7 +114,7 @@ function cleanDraft(value: string) {
 /** Up to the first sentence end or line break, at most 90 characters cut at a word. */
 function title(question: string) {
   const text = question.trim()
-  const end = text.search(/[.?!](?=\s|$)|\n/)
+  const end = text.search(/\n|(?<=[\s\S]{14})(?:\.(?= [\p{Lu}¿¡]|$)|[?!](?=\s|$))/u)
   const head = (end === -1 ? text : text.slice(0, text[end] === '\n' ? end : end + 1)).trim()
   if (head.length <= 90) return head
   const cut = head.slice(0, 89)
@@ -137,7 +137,7 @@ function QuestionRow({ entry }: { entry: Entry }) {
       <Box grow minWidth={0}>
         <Text truncate>{item.question.replace(/\s+/g, ' ').trim()}</Text>
       </Box>
-      <Box maxWidth="35%">
+      <Box shrink={false} maxWidth="35%">
         <Text muted size="sm" truncate>{item.orchestrator.replace(/^orq-/, '')}</Text>
       </Box>
       {conflict && <Box shrink={false}><Badge tone="danger">Conflicto</Badge></Box>}
@@ -186,7 +186,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
     <Box grow scroll="y" gap="sm">
       <Notice />
       <Toolbar label="Navegación">
-        <Button icon="close" variant="ghost" disabled={sending} onPress={() => go(null)}>Pendientes</Button>
+        <Button variant="ghost" disabled={sending} onPress={() => go(null)}>← Pendientes</Button>
         <Text>{index + 1} / {entries.length}</Text>
         <IconButton icon="collapse" label="Anterior" variant="ghost" disabled={sending || index === 0}
           onPress={() => go(entries[index - 1].id)} />
@@ -195,8 +195,10 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
       </Toolbar>
       <Heading level={2}>{heading}</Heading>
       <Row gap="xs" align="center" wrap>
-        <Text muted size="sm">{project.name} · {item.orchestrator} ·</Text>
-        <RelativeTime at={at} format="long" muted={!isOld(at)} tone={isOld(at) ? 'warning' : undefined} />
+        <Text muted size="sm">
+          {project.name} · {item.orchestrator} ·{' '}
+          <RelativeTime at={at} format="long" muted={!isOld(at)} tone={isOld(at) ? 'warning' : undefined} />
+        </Text>
         {conflict ? <Badge tone="danger">Conflicto</Badge> : tabButton(false)}
       </Row>
       <Separator />
@@ -251,11 +253,11 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
         </Box>
         <Row justify="end" gap="xs">
           {read(confirming) === id ? <>
-            <Button size="sm" variant="ghost" disabled={sending} onPress={() => set(confirming, null)}>Cancelar</Button>
             <Button size="sm" tone="danger" disabled={replyDisabled}
               onPress={() => respond(entry, { project: project.id, msg_id: item.msg_id, action: 'resuelta' })}>
               Confirmar
             </Button>
+            <Button size="sm" variant="ghost" disabled={sending} onPress={() => set(confirming, null)}>Cancelar</Button>
           </> : <Button size="sm" variant="ghost" disabled={replyDisabled}
             tooltip="La saca del panel y del supervisor; el orquestador no recibe nada"
             onPress={() => { set(notice, null); set(confirming, id) }}>
@@ -292,7 +294,10 @@ export default function Panel() {
   const groups = groupEntries(projects, read(sent))
   const entries = groups.flatMap(group => group.entries)
   const fallen = projects.flatMap(project => project.caidos.map((item: PanelFallen) => ({ project, item })))
-  const selectedId = read(selected)
+  const selection = read(selected)
+  const age = typeof selection?.at === 'number' ? Date.now() - selection.at : NaN
+  const selectedId = selection && typeof selection.id === 'string' && age >= 0 && age < 30 * 60_000
+    ? selection.id : null
   const index = entries.findIndex(entry => entry.id === selectedId)
   if (index !== -1) return <Detail entries={entries} index={index} />
   const form = selectedId === null ? undefined : read(forms)[selectedId]
@@ -314,7 +319,7 @@ export default function Panel() {
         <IconButton icon="refresh" label="Actualizar" variant="ghost" disabled={read(loading)}
           onPress={() => { set(notice, null); void manual() }} />
       </Row>
-      {at !== null && <Text muted size="sm">Actualizado <RelativeTime at={at} /></Text>}
+      {at !== null && <Text muted size="sm">Actualizado <RelativeTime at={at} muted /></Text>}
     </Stack>
     {!snapshot && read(loading) && <Spinner label="Leyendo proyectos" />}
     {read(error) && <Callout tone="danger" title="No se pudo actualizar">

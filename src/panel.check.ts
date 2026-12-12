@@ -13,10 +13,8 @@ const project = (id: string, fields: Partial<ProjectView>): ProjectView =>
 const snapshot = (...projects: ProjectView[]): Snapshot => ({ projects, incomplete: false })
 // Same id the panel builds for each entry.
 const entryId = (projectId: string, msgId: string) => JSON.stringify([projectId, msgId])
-// shortcut: the panel's `selected` atom is unkeyed today, so these scenarios assume it becomes
-// `atom('selected', null, { persist: 'plugin' })`; until then detail scenarios render the list.
 const selecting = (projectId: string, msgId: string) =>
-  ({ persisted: { plugin: { selected: entryId(projectId, msgId) } } })
+  ({ persisted: { plugin: { selected: { id: entryId(projectId, msgId), at: Date.now() } } } })
 
 const largo = question('msg_largo', {
   orchestrator: 'orq-importar',
