@@ -426,6 +426,14 @@ for (const { label, detail, conflict, message, code } of [
     code: 'already_closed'
   },
   {
+    label: 'archived intent', detail: { reason: 'archived', answers: [] },
+    message: 'El intent se archivó y la pregunta quedó sin respuesta. La tuya no se envió.', code: 'already_closed'
+  },
+  {
+    label: 'fallen orchestrator', detail: { reason: 'fallen', answers: [] },
+    message: 'El orquestador ya no responde y la pregunta quedó sin respuesta. La tuya no se envió.', code: 'already_closed'
+  },
+  {
     label: 'panel resolution', detail: { reason: 'resolved', answers: [] },
     message: 'La pregunta ya se marcó como resuelta. La tuya no se envió.', code: 'already_closed'
   }

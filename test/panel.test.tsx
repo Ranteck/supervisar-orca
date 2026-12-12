@@ -114,6 +114,48 @@ test('disables all question controls during a reply and retains the draft after 
   }
 })
 
+test('keeps the pending and rejected reply visible when a refresh removes the question', async () => {
+  let projects = [alpha]
+  let rejectReply!: (error: Error) => void
+  let markRequested!: () => void
+  const requested = new Promise<void>(resolve => { markRequested = resolve })
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, projects }),
+    responder: input => {
+      markRequested()
+      assert.deepEqual(input, { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'CSV por ahora' })
+      return new Promise((_resolve, reject) => { rejectReply = reject })
+    }
+  } }) })
+  let sending: Promise<void> | undefined
+  try {
+    await ui.press(firstRow)
+    const input = { type: 'Input', label: 'Respuesta' }
+    const send = { type: 'Button', text: 'Enviar' }
+    await ui.type(input, 'CSV por ahora')
+    sending = ui.press(send)
+    await Promise.race([requested, sending])
+    await new Promise<void>(resolve => setImmediate(resolve))
+    projects = [empty]
+    const refreshing = ui.post('pendientes.changed', { ok: true })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.ok(ui.find({ type: 'Heading', text: first.question }))
+    for (const control of [input, send, tab, { type: 'Button', text: '← Pendientes' }, { type: 'Button', text: 'Ya resuelta' }]) {
+      assert.equal(ui.find(control)?.disabled, true, JSON.stringify(control))
+    }
+    rejectReply(new Error('La pregunta ya no está abierta.'))
+    await sending
+    await refreshing
+    assert.ok(ui.find({ type: 'Text', text: 'La pregunta ya no está abierta.' }))
+    assert.equal(ui.valueOf(input), 'CSV por ahora')
+    assert.equal(ui.find(send)?.disabled, false)
+  } finally {
+    rejectReply?.(new Error('Fin de la prueba'))
+    await sending
+    ui.unmount()
+  }
+})
+
 test('renders a compact list and opens details for questions and conflicts', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ projects: [alpha, beta], incomplete: false })
