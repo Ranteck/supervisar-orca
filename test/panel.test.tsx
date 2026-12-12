@@ -679,3 +679,53 @@ test('REQ-6 drafts stay with their questions and navigation is labelled', async 
     assert.deepEqual(ui.warnings, [])
   } finally { ui.unmount() }
 })
+
+test('REQ-15 advances when the worker refresh already omits the sent question', async () => {
+  let questions = [a, b, c]
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => snapshot(questions),
+    responder: async () => { await pending; return { ok: true } }
+  } }) })
+  let sending: Promise<void> | undefined
+  try {
+    await ui.press(row(b))
+    await ui.type(input, 'Respuesta para B')
+    sending = ui.press(button('Enviar'))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    questions = [a, c]
+    const refreshing = ui.post('pendientes.changed', { ok: true })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    finish()
+    await sending
+    await refreshing
+    assert.ok(ui.find(heading(c)))
+  } finally { finish(); await sending; ui.unmount() }
+})
+
+for (const action of ['Enviar', 'Ya resuelta']) {
+  test('F36 clears only the completed draft after ' + action, async () => {
+    const host = mockHost({ requests: {
+      pendientes: () => snapshot([a, b]),
+      responder: () => ({ ok: true })
+    } })
+    const ui = await mount(panel, { host })
+    let persisted
+    try {
+      await ui.press(row(b))
+      await ui.type(input, 'Borrador para B')
+      await ui.press({ type: 'IconButton', label: 'Anterior' })
+      await ui.type(input, 'Borrador para A')
+      await ui.press(button(action))
+      if (action === 'Ya resuelta') await ui.press(confirm)
+      persisted = ui.persisted
+    } finally { ui.unmount() }
+    const reopened = await mount(panel, { host, persisted })
+    try {
+      assert.equal(reopened.valueOf(input), 'Borrador para B')
+      await reopened.press({ type: 'IconButton', label: 'Anterior' })
+      assert.equal(reopened.valueOf(input), '')
+    } finally { reopened.unmount() }
+  })
+}
