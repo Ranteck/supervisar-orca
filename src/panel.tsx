@@ -1,15 +1,19 @@
-import { atom, Badge, Button, Collapsible, EmptyState, Heading, Input, plugin, RadioGroup, read, RelativeTime,
-  Row, set, Spinner, Stack, Text, update } from 'orca'
+import { atom, Badge, Box, Button, Card, Collapsible, EmptyState, Heading, Input, KeyValue,
+  List, ListItem, Markdown, plugin, read, RelativeTime, Row, set, Spinner, Stack, Text, update } from 'orca'
 import type { PanelContext } from 'orca'
-import type { Question, ReplyInput, Snapshot } from './protocol'
+import type { Conflict, ProjectView, Question, ReplyInput, Snapshot } from './protocol'
+
+type PanelQuestion = Question & { recommended?: number | null; options_text?: string }
+type PanelFallen = ProjectView['caidos'][number] & { questions?: Question[] }
+type Entry = { id: string; project: ProjectView; item: PanelQuestion; conflict?: Conflict }
 
 const view = atom<Snapshot | null>(null)
 const loading = atom(false)
 const error = atom('')
-const folded = atom<string[]>('proyectos-plegados', [], { persist: 'plugin' })
-const expanded = atom<string | null>(null)
+const fallenOpen = atom(false)
+const selected = atom<string | null>(null)
 const sent = atom<string[]>([])
-type ReplyForm = { selected?: string; draft?: string; free?: boolean; sending?: boolean; error?: string }
+type ReplyForm = { draft?: string; sending?: boolean; error?: string }
 const forms = atom<Record<string, ReplyForm>>({})
 
 async function refresh(signal: AbortSignal, requested = false) {
@@ -40,7 +44,7 @@ function changeForm(id: string, patch: ReplyForm) {
   update(forms, previous => ({ ...previous, [id]: { ...previous[id], ...patch } }))
 }
 
-async function respond(id: string, input: ReplyInput) {
+async function respond(id: string, input: ReplyInput, nextId: string | null) {
   if (read(forms)[id]?.sending || read(sent).includes(id)) return
   changeForm(id, { sending: true, error: '' })
   try {
@@ -51,29 +55,44 @@ async function respond(id: string, input: ReplyInput) {
       delete next[id]
       return next
     })
-    update(expanded, previous => previous === id ? null : previous)
+    set(selected, nextId)
   } catch (cause) {
     changeForm(id, { sending: false, error: cause instanceof Error ? cause.message : 'No se pudo enviar la respuesta.' })
   }
 }
 
-function questionTitle(item: Question) {
-  const question = item.question.replace(/\s+/g, ' ').trim()
-  const excerpt = question.length > 72 ? question.slice(0, 71) + '…' : question
-  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(item.created_at)) / 60_000))
-  const age = minutes < 60 ? minutes + ' m' : minutes < 1440 ? Math.floor(minutes / 60) + ' h'
-    : Math.floor(minutes / 1440) + ' d'
-  return [excerpt, item.orchestrator, age].join(' · ')
+function cleanDraft(value: string) {
+  return value.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '').slice(0, 500)
 }
 
-function QuestionRow({ project, item }: { project: string; item: Question }) {
-  const id = JSON.stringify([project, item.msg_id])
-  const { selected = '', draft = '', free = false, sending = false, error = '' } = read(forms)[id] ?? {}
-  const open = read(expanded) === id
-  const hasOptions = item.options.length > 0
-  const selection = item.options.includes(selected) ? selected : ''
-  const reply = (body: string) => respond(id, { project, msg_id: item.msg_id, action: 'reply', body })
-  async function focus(terminal: string) {
+function QuestionRow({ entry }: { entry: Entry }) {
+  const { item, conflict, id } = entry
+  const at = Date.parse(item.created_at)
+  return <ListItem onPress={() => set(selected, id)}>
+    <Box direction="row" align="center" gap="xs" grow minWidth={0}>
+      <Box shrink={false}><Text tone="warning">●</Text></Box>
+      <Box grow minWidth={0}>
+        <Text truncate>{item.orchestrator} · {item.question.replace(/\s+/g, ' ').trim()}</Text>
+      </Box>
+      {conflict && <Badge tone="warning">Conflicto</Badge>}
+      <Box shrink={false}>
+        <RelativeTime at={at} format="duration" tone={Date.now() - at > 86_400_000 ? 'warning' : undefined} />
+      </Box>
+    </Box>
+  </ListItem>
+}
+
+function Detail({ entries, index }: { entries: Entry[]; index: number }) {
+  const { id, project, item, conflict } = entries[index]
+  const { draft = '', error = '', sending = false } = read(forms)[id] ?? {}
+  const next = entries[index + 1]?.id ?? null
+  const send = (value: string) => {
+    const body = cleanDraft(value)
+    if (body.trim()) return respond(id, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, next)
+  }
+  const terminal = item.terminal
+  async function focus() {
+    if (terminal === null) return
     changeForm(id, { error: '' })
     try {
       const result = await plugin.request('ir-a-pestana', { terminal })
@@ -82,53 +101,84 @@ function QuestionRow({ project, item }: { project: string; item: Question }) {
       changeForm(id, { error: cause instanceof Error ? cause.message : 'No se pudo enfocar la pestaña.' })
     }
   }
-  const freeReply = (free || !hasOptions) && <Stack gap="xs">
-    <Input label="Respuesta" value={draft} disabled={sending} onChange={value => changeForm(id, { draft: value })} />
-    <Text muted size="sm">El orquestador puede repreguntar.</Text>
-    <Button size="sm" disabled={sending || !draft.trim()} onPress={() => reply(draft)}>
-      {hasOptions ? 'Enviar respuesta' : 'Enviar'}
-    </Button>
-  </Stack>
+  const context = /^(?:[\w.@~-]+\/)+[\w.@~-]+$|^\/(?:[\w.@~-]+\/)*[\w.@~-]+$/.test(item.context)
+    ? '`' + item.context + '`' : item.context
 
-  return <Collapsible key={item.msg_id} title={questionTitle(item)} open={open} disabled={sending}
-    onChange={value => set(expanded, value ? id : null)}>
-    {open && <Stack gap="xs">
-      <Text weight="medium">{item.question}</Text>
-      {item.context && <Text>{item.context}</Text>}
-      <Text muted size="sm">{item.orchestrator}</Text>
-      {hasOptions && <RadioGroup label="Opciones" options={item.options.map(value => ({ value, label: value }))}
-        value={selection} disabled={sending} onChange={value => changeForm(id, { selected: value })} />}
-      <Row gap="xs" wrap>
-        {hasOptions && <Button size="sm" disabled={sending || !selection} onPress={() => reply(selection)}>Enviar</Button>}
-        <Button size="sm" variant="outline" disabled={sending || item.terminal === null}
-          onPress={() => { if (item.terminal !== null) return focus(item.terminal) }}>
-          Ir a la pestaña
-        </Button>
-        <Button size="sm" variant="outline" disabled={sending}
-          onPress={() => respond(id, { project, msg_id: item.msg_id, action: 'resuelta' })}>
-          Ya resuelta
-        </Button>
+  return <Box gap="sm">
+    <Row justify="between" align="center">
+      <Button variant="ghost" disabled={sending} onPress={() => set(selected, null)}>← Pendientes</Button>
+      <Row gap="xs" align="center">
+        <Text>{index + 1} / {entries.length}</Text>
+        <Button tooltip="Anterior" variant="ghost" disabled={sending || index === 0}
+          onPress={() => set(selected, entries[index - 1].id)}>↑</Button>
+        <Button tooltip="Siguiente" variant="ghost" disabled={sending || next === null}
+          onPress={() => set(selected, next)}>↓</Button>
       </Row>
-      {hasOptions ? <Collapsible key="otra-respuesta" title="Otra respuesta" open={free} disabled={sending}
-        onChange={value => changeForm(id, { free: value })}>{freeReply}</Collapsible> : freeReply}
+    </Row>
+    <Box gap="sm">
+      <Heading level={1}>{item.question}</Heading>
+      <Row><Badge tone="warning">{conflict ? 'Conflicto' : 'Te necesita'}</Badge></Row>
+      <KeyValue items={[
+        { label: 'Proyecto', value: project.name },
+        { label: 'Orquestador', value: item.orchestrator }
+      ]} />
+      <Button size="sm" variant="outline" disabled={sending || terminal === null} onPress={focus}>
+        Ir a la pestaña
+      </Button>
+      {context && <Card title="Contexto"><Markdown content={context} /></Card>}
+      {conflict ? <Stack gap="xs">
+        <Text>Supervisor · {conflict.supervisor_answers.join(' / ')}</Text>
+        <Text>Orquestador · {conflict.tab_answers.join(' / ')}</Text>
+      </Stack> : item.options.length ? <List label="Opciones">{item.options.map((option, i) =>
+        <ListItem key={i} icon={i === item.recommended ? 'star' : undefined}
+          current={draft === option} disabled={sending} onPress={() => changeForm(id, { draft: cleanDraft(option) })}>
+          <Text>{(i + 1) + '. ' + option.replace(/^(?:[a-z]|\d+)\)\s*/i, '')}</Text>
+        </ListItem>
+      )}</List> : item.options_text && <Text>{item.options_text}</Text>}
+    </Box>
+    <Box shrink={false} gap="xs">
+      {!conflict && <Stack gap="xs">
+        <Box direction="row" align="center" gap="xs">
+          <Box grow minWidth={0}>
+            <Input key={id} label="Respuesta" labelHidden placeholder="Respondé o elegí una opción"
+              value={draft} maxLength={500} disabled={sending}
+              onChange={value => changeForm(id, { draft: cleanDraft(value) })} onSubmit={send} />
+          </Box>
+          <Button size="sm" disabled={sending || !draft.trim()} onPress={() => send(draft)}>Enviar</Button>
+        </Box>
+        <Row>
+          <Button size="sm" variant="ghost" disabled={sending}
+            onPress={() => respond(id, { project: project.id, msg_id: item.msg_id, action: 'resuelta' }, next)}>
+            Ya resuelta
+          </Button>
+        </Row>
+      </Stack>}
       {error && <Text tone="danger">{error}</Text>}
-    </Stack>}
-  </Collapsible>
+    </Box>
+  </Box>
 }
 
 export default function Panel() {
   const snapshot = read(view)
+  const projects = snapshot?.projects ?? []
   const resolved = read(sent)
-  const projects = snapshot?.projects.map(project => ({
-    ...project,
-    questions: project.questions.filter(item => !resolved.includes(JSON.stringify([project.id, item.msg_id])))
-  })) ?? []
-  const count = projects.reduce((sum, project) => sum + project.questions.length + project.conflicts.length, 0)
-  const hasPending = count > 0 || projects.some(project => project.caidos.length > 0)
-  const hidden = read(folded)
+  const groups = projects.map(project => ({
+    project,
+    entries: [...project.questions, ...project.conflicts].flatMap((item): Entry[] => {
+      const id = JSON.stringify([project.id, item.msg_id])
+      return resolved.includes(id) ? [] : [{
+        id, project, item, conflict: 'supervisor_answers' in item ? item : undefined
+      }]
+    })
+  }))
+  const entries = groups.flatMap(group => group.entries)
+  const fallen = projects.flatMap(project => project.caidos.map((item: PanelFallen) => ({ project, item })))
+  const index = entries.findIndex(entry => entry.id === read(selected))
+  if (index !== -1) return <Detail entries={entries} index={index} />
+
   return <Stack gap="md">
     <Row justify="between" align="center" wrap>
-      <Heading level={1}>{snapshot ? 'Te esperan ' + count : 'Preguntas pendientes'}</Heading>
+      <Heading level={1}>{snapshot ? 'Te necesitan ' + entries.length : 'Preguntas pendientes'}</Heading>
       <Button icon="refresh" size="sm" variant="outline" disabled={read(loading)} onPress={() => manual()}>
         Actualizar
       </Button>
@@ -138,32 +188,22 @@ export default function Panel() {
     {snapshot?.incomplete && <Text tone="warning">Orca devolvió una lista incompleta de proyectos o workspaces.</Text>}
     {projects.filter(project => project.error).map(project =>
       <Text key={project.id} tone="danger">{project.name} · {project.error}</Text>)}
-    {snapshot && !hasPending && <EmptyState title="Sin preguntas abiertas" />}
-    {projects.map(project => {
-      const counts = [
-        [project.questions.length, 'pregunta'], [project.conflicts.length, 'conflicto'], [project.caidos.length, 'caído']
-      ] as const
-      const labels = counts.filter(([total]) => total > 0)
-        .map(([total, name]) => total + ' ' + name + (total === 1 ? '' : 's'))
-      if (!labels.length) return null
-      return <Collapsible key={project.id} title={[project.name, ...labels].join(' · ')}
-        open={!hidden.includes(project.id)} onChange={open => update(folded, previous =>
-          open ? previous.filter(id => id !== project.id) : [...previous, project.id])}>
-        {project.questions.map(item => <QuestionRow key={item.msg_id} project={project.id} item={item} />)}
-        {project.conflicts.map(item => <Row key={item.msg_id} gap="xs" wrap>
-          <Badge tone="warning">Respuestas en conflicto</Badge>
-          <Text>{item.question}</Text>
-          <Text muted>{item.orchestrator}</Text>
-          <RelativeTime at={Date.parse(item.created_at)} muted />
-          {item.supervisor_answers.length > 0 && <Text>Supervisor · {item.supervisor_answers.join(' / ')}</Text>}
-          {item.tab_answers.length > 0 && <Text>Orquestador · {item.tab_answers.join(' / ')}</Text>}
-        </Row>)}
-        {project.caidos.map(item => <Row key={item.msg_id} gap="xs" wrap>
-          <Badge tone="warning">pestaña registrada ausente</Badge>
-          <Text>{item.run} · {item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}</Text>
-          <RelativeTime at={Date.parse(item.created_at)} muted />
-        </Row>)}
-      </Collapsible>
-    })}
+    {snapshot && entries.length === 0 && <EmptyState title="Sin preguntas abiertas" />}
+    {groups.filter(group => group.entries.length > 0).map(({ project, entries }) =>
+      <Stack key={project.id} gap="xs">
+        <Text muted weight="medium">{project.name}</Text>
+        <List>{entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}</List>
+      </Stack>
+    )}
+    {fallen.length > 0 && <Collapsible title={'Sin nadie esperando · ' + fallen.length}
+      open={read(fallenOpen)} onChange={open => set(fallenOpen, open)}>
+      {read(fallenOpen) && fallen.map(({ project, item }) =>
+        <Stack key={JSON.stringify([project.id, item.msg_id])} gap="xs">
+          <Text weight="medium">{project.name} · {item.run}</Text>
+          <Text muted>{item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}</Text>
+          {(item.questions ?? []).map(question => <Text key={question.msg_id}>{question.question}</Text>)}
+        </Stack>
+      )}
+    </Collapsible>}
   </Stack>
 }
