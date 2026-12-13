@@ -223,11 +223,11 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
         ]} />
         <Row>{tabButton(true)}</Row>
       </Stack> : item.options.length ? <Stack gap="xs">
-        <Text muted size="sm">Opciones · tocá una para completar la respuesta</Text>
+        <Text muted size="sm">Opciones · tocá una para enviarla</Text>
         <Box border radius="md">
           <List label="Opciones">{item.options.map((option, i) =>
             <ListItem key={i} icon={i === item.recommended ? 'star' : undefined}
-              current={draft === option} disabled={sending} onPress={() => changeDraft(id, option)}>
+              disabled={sending} onPress={() => send(option)}>
               <Box direction="row" grow justify="between" align="center" gap="xs">
                 <Text>{option}</Text>
                 {i === item.recommended && <Text muted size="sm">Recomendada</Text>}
@@ -243,7 +243,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
         <Separator />
         <Box direction="row" align="center" gap="xs">
           <Box grow minWidth={0}>
-            <Input key={id} label="Respuesta" labelHidden placeholder="Respondé o elegí una opción"
+            <Input key={id} label="Respuesta" labelHidden placeholder="O escribí otra respuesta"
               value={draft} maxLength={500} disabled={sending}
               onChange={value => changeDraft(id, value)} onSubmit={send} />
           </Box>

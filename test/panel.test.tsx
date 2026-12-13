@@ -55,7 +55,7 @@ test('counts questions and conflicts across projects, leaves out empty groups an
   }
 })
 
-test('sends the literal option, focuses the tab, and removes confirmed rows even with a stale snapshot', async () => {
+test('sends the literal option once on touch, focuses the tab, and removes confirmed rows even with a stale snapshot', async () => {
   const replies: ReplyInput[] = []
   const terminals: string[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
@@ -67,10 +67,9 @@ test('sends the literal option, focuses the tab, and removes confirmed rows even
     await ui.press(firstRow)
     await ui.press(tab)
     await ui.press({ type: 'ListItem', text: /JSON/ })
-    assert.equal(ui.valueOf({ type: 'Input', label: 'Respuesta' }), 'b) JSON')
     assert.deepEqual(terminals, ['term_orq'])
-    await ui.press({ type: 'Button', text: 'Enviar' })
-    assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }])
+    assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }],
+      'Touching the option must send exactly one reply')
     assert.ok(ui.find({ type: 'Heading', text: '¿Mostramos el aviso?' }))
     await ui.post('pendientes.changed', { ok: true })
     await ui.press(nextButton)
@@ -81,6 +80,51 @@ test('sends the literal option, focuses the tab, and removes confirmed rows even
     assert.equal(ui.find(secondRow), null)
     assert.equal(ui.find(firstRow), null)
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('sends the touched option even when the composer has an unsent draft', async () => {
+  const replies: ReplyInput[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, projects: [alpha] }),
+    responder: input => { replies.push(input); return { ok: true } }
+  } }) })
+  try {
+    await ui.press(firstRow)
+    await ui.type({ type: 'Input', label: 'Respuesta' }, 'CSV por ahora')
+    await ui.press({ type: 'ListItem', text: /JSON/ })
+    assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }],
+      'Touching the option must send its text when a draft exists')
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('shows a failed option send and retries when touched again', async () => {
+  const replies: ReplyInput[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, projects: [alpha] }),
+    responder: input => {
+      replies.push(input)
+      if (replies.length === 1) throw new Error('Orca rechazó el envío.')
+      return { ok: true }
+    }
+  } }) })
+  try {
+    await ui.press(firstRow)
+    const option = { type: 'ListItem', text: /JSON/ }
+    const reply = { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }
+    const failure = { type: 'Callout', text: /Orca rechazó el envío\./ }
+    await ui.press(option)
+    assert.ok(ui.find(failure), 'A rejected option send must display its error')
+    assert.deepEqual(replies, [reply])
+    assert.equal(ui.find(option)?.disabled, false)
+    await ui.press(option)
+    assert.deepEqual(replies, [reply, reply])
+    assert.equal(ui.find(failure), null)
+    assert.equal(ui.find({ type: 'Callout', text: 'Enviado a orq-importar: «b) JSON»' })?.props.tone, 'success')
   } finally {
     ui.unmount()
   }
@@ -403,9 +447,8 @@ test('F27 confirms a sent reply and a resolved question on the next screen until
   try {
     await ui.press(firstRow)
     await ui.press({ type: 'ListItem', text: /JSON/ })
-    await ui.press({ type: 'Button', text: 'Enviar' })
     const sentNotice = ui.find({ type: 'Callout', text: 'Enviado a orq-importar: «b) JSON»' })
-    assert.equal(sentNotice?.props.tone, 'success')
+    assert.equal(sentNotice?.props.tone, 'success', 'Touching the option must show the success notice')
     assert.ok(ui.find({ type: 'Heading', text: '¿Mostramos el aviso?' }))
     await ui.press(nextButton)
     assert.equal(ui.find({ type: 'Callout', text: /Enviado a/ }), null)
