@@ -182,6 +182,8 @@ def answer_label(answer: str, options: list[str]) -> str | None:
         return answer
 
     prefix = answer.partition(")")[0].strip().casefold()
+    separated_prefix = re.split(r"[—–:.,-]", prefix, maxsplit=1)[0].rstrip()
+    matching_separator = None
     matching_text = []
     for option in options:
         label, _, value = option.partition(")")
@@ -190,7 +192,11 @@ def answer_label(answer: str, options: list[str]) -> str | None:
             return label
         if answer == value.strip():
             matching_text.append(label)
-    return matching_text[0] if len(matching_text) == 1 else None
+        if separated_prefix == label:
+            matching_separator = label
+    if matching_text:
+        return matching_text[0] if len(matching_text) == 1 else None
+    return matching_separator
 
 
 def questions(messages, replies, registrations, excluded_runs, fallen, senders, live_handles, project):
