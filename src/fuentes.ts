@@ -3,12 +3,11 @@ import { isAbsolute } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Conflict, Fallen, ProjectView, Question, Snapshot } from './protocol'
+import type { BotItem, Conflict, Fallen, ProjectView, Question, Reason, Snapshot } from './protocol'
 import type { Mail, Project } from './vigia'
 
 // Short ASCII lines survive PTY wrapping.
-const readEstado = `import base64, json, pathlib, re, stat, subprocess, sys, textwrap
-script, batch, roots, watch, reply_to = sys.argv[1:]
+const pythonFrame = `import base64, json, textwrap
 
 def frame(marker, data):
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
@@ -18,6 +17,10 @@ def frame(marker, data):
     print(marker + "_BEGIN")
     print("\\n".join(textwrap.wrap(base64.b64encode(payload).decode(), 60)))
     return 0
+`
+
+const readEstado = pythonFrame + `import pathlib, re, stat, subprocess, sys
+script, batch, roots, watch, reply_to = sys.argv[1:]
 
 registered = set()
 
@@ -160,6 +163,154 @@ if watch == "1":
     print(marker + "_END", read_mail(marker), flush=True)
 print(batch + "_END 0", flush=True)`
 
+const botPython = pythonFrame + `import re, subprocess, sys, time
+
+batch, operation, bot = sys.argv[1:]
+deadline = time.monotonic() + 18
+
+class OrcaCommandFailed(Exception):
+    def __init__(self, request_id):
+        self.request_id = request_id
+
+def checked(value, expected):
+    if type(value) is not expected:
+        raise TypeError("invalid Orca field type")
+    return value
+
+def text_or_empty(value):
+    return "" if value is None else checked(value, str)
+
+def cli(args, body=None, allow_missing=False):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(args[:3], 18)
+    reply = subprocess.run(["orca", *args, "--json"], input=body, capture_output=True, timeout=remaining)
+    data = checked(json.loads(reply.stdout), dict)
+    if data.get("ok") is not True or reply.returncode:
+        error = data.get("error")
+        if allow_missing and data.get("ok") is False and isinstance(error, dict) and error.get("code") == "not_found":
+            return None
+        request_id = data.get("id")
+        if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f-]{36}", request_id):
+            request_id = None
+        raise OrcaCommandFailed(request_id)
+    return checked(data["result"], dict)
+
+def flag(name, value):
+    # A flag-like value must travel as part of its own option.
+    return [name + "=" + value] if value.startswith("-") else [name, value]
+`
+
+const botRead = `
+def bot_event(event):
+    data = checked(event["data"], dict)
+    mapped = dict(id=checked(event["id"], str), kind=checked(event["kind"], str),
+                  actor=checked(event["actor"]["kind"], str))
+    if data.get("ask") is not None:
+        questions = checked(data["ask"]["questions"], list)
+        if len(questions) == 1:
+            question = questions[0]
+            options = question.get("options")
+            mapped["ask"] = dict(prompt=checked(question["prompt"], str), labels=[
+                checked(option["label"], str) for option in ([] if options is None else checked(options, list))
+            ])
+        else:
+            mapped["ask"] = dict(prompt="", labels=[])
+    if data.get("answers") is not None:
+        mapped["answers"] = checked(data["answers"], str)
+    if data.get("text") is not None:
+        text = checked(data["text"], str)
+        # Count UTF-16 units to match the panel's body length check.
+        length = len(text.encode("utf-16-le")) // 2
+        if length > 500:
+            mapped["textLength"] = length
+        else:
+            mapped["text"] = text
+    return mapped
+
+def bot_item(item, events=None):
+    description = text_or_empty(item.get("description"))
+    chat = item.get("chat")
+    number = checked(item["number"], int)
+    if not 0 < number <= 9007199254740991:
+        raise ValueError("invalid item number")
+    return dict(number=number, status=checked(item["status"], str),
+                chatId="" if chat is None else text_or_empty(checked(chat, dict).get("id")),
+                description=re.split(r"\\r\\n|[\\r\\n]", description, maxsplit=1)[0] if events is None else description,
+                events=[] if events is None else [bot_event(event) for event in events])
+
+def list_items(opts):
+    # shortcut: la lista crece con el historial, cortar por created_at de la pregunta más vieja sin registro cuando pese.
+    args = ["bot", "item", "list", *flag("--bot", bot), "--limit", "100"]
+    if opts.get("all"):
+        args.append("--all")
+    if opts.get("chatId") is not None:
+        args.extend(flag("--chat", opts["chatId"]))
+    items, cursors, page_args = [], set(), args
+    while True:
+        page = cli(page_args)
+        items.extend(bot_item(item) for item in checked(page["items"], list))
+        cursor = page.get("nextCursor")
+        if cursor is None:
+            return dict(items=items, missing=[])
+        if not checked(cursor, str) or cursor in cursors:
+            raise ValueError("invalid page cursor")
+        cursors.add(cursor)
+        page_args = args + flag("--cursor", cursor)
+
+def show_items(numbers):
+    items, missing = [], []
+    for number in numbers:
+        data = cli(["bot", "item", "show", str(number)], allow_missing=True)
+        if data is None:
+            missing.append(number)
+            continue
+        item = bot_item(data["item"], checked(data["events"], list))
+        if item["number"] != number:
+            raise ValueError("unexpected item number")
+        items.append(item)
+    return dict(items=items, missing=missing)
+
+def find_chat(subject):
+    # shortcut: chats no pagina, recorrer su paginación si Orca la incorpora.
+    data = cli(["bot", "chats", *flag("--bot", bot), "--all"])
+    matches = []
+    full_title = "your owner's agent: " + subject
+    for chat in checked(data["chats"], list):
+        title = checked(chat["title"], str)
+        if title.endswith(subject) or (title.endswith("…") and full_title.startswith(title[:-1])):
+            matches.append(dict(id=checked(chat["id"], str), closed=checked(chat["closed"], bool)))
+    return matches[0] if len(matches) == 1 else None
+
+def perform(params):
+    if operation == "orca bot item list":
+        return list_items(params)
+    if operation == "orca bot item show":
+        return show_items(params)
+    return find_chat(params)
+`
+
+const botSend = `
+def perform(params):
+    target, destination, subject, body = params
+    cli(["orchestration", "send", "--to", "bot:" + bot, "--type", "handoff",
+         *flag(target, destination), *flag("--subject", subject), "--body-file", "-"],
+        body=body.encode())
+`
+
+const botResult = `
+try:
+    result = dict(value=perform(json.loads(base64.b64decode(request, validate=True))))
+except OrcaCommandFailed as failure:
+    result = dict(error="orca_command_failed", requestId=failure.request_id)
+except subprocess.TimeoutExpired:
+    result = dict(error="orca_timeout")
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    result = dict(error="invalid_output")
+
+print(batch + "_0_END", frame(batch + "_0", result))
+print(batch + "_END 0", flush=True)`
+
 export class SourceError extends Error {
   constructor(readonly operation: string, readonly code: string, message: string, cause?: unknown) {
     super(message, { cause })
@@ -300,12 +451,13 @@ function parseMail(value: unknown): Mail[] {
 
 type Frame = { value: unknown } | SourceError | 'missing-directory' | null
 
-function decodeFrame(lines: string[], end: number, marker: string, code: string): Frame {
+function decodeFrame(lines: string[], end: number, marker: string, code: string, operation: string): Frame {
   if (code === 'skip') return null
   if (code === 'missing-directory') return 'missing-directory'
   if (code === 'git') return new SourceError('localizar supervisar/run', 'git_run_unavailable', 'No se pudo localizar supervisar/run.')
-  if (!/^-?\d+$/.test(code)) return new SourceError('leer estado', 'invalid_frame', 'La terminal devolvió un marcador inválido.')
-  if (code === '125') return new SourceError('leer estado', 'output_too_large', 'La salida de estado supera el límite de lectura del panel.')
+  if (!/^-?\d+$/.test(code)) return new SourceError(operation, 'invalid_frame', 'La terminal devolvió un marcador inválido.')
+  const source = operation === 'leer estado' ? ' de estado' : ''
+  if (code === '125') return new SourceError(operation, 'output_too_large', 'La salida' + source + ' supera el límite de lectura del panel.')
   if (code === '126') return new SourceError('leer estado', 'invalid_output', 'No se pudo ejecutar estado o interpretar su JSON.')
   if (code !== '0') return new SourceError('leer estado', 'estado_exit', 'estado terminó con código ' + code + '.')
   try {
@@ -316,7 +468,7 @@ function decodeFrame(lines: string[], end: number, marker: string, code: string)
     if (decoded.toString('base64') !== encoded) throw new Error('corrupted frame')
     return { value: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decoded)) }
   } catch (cause) {
-    return new SourceError('leer estado', 'invalid_frame', 'La salida de estado llegó incompleta o con formato inválido.', cause)
+    return new SourceError(operation, 'invalid_frame', 'La salida' + source + ' llegó incompleta o con formato inválido.', cause)
   }
 }
 
@@ -343,7 +495,7 @@ async function readFrames(
       if (!match) continue
       const index = Number(match[2])
       if (index < count && !results.has(index)) {
-        results.set(index, decodeFrame(normalized, end, match[1], match[3]))
+        results.set(index, decodeFrame(normalized, end, match[1], match[3], operation))
       }
     }
     await delay(200)
@@ -351,13 +503,18 @@ async function readFrames(
   return { results, missing: new SourceError(operation, 'terminal_timeout', timeoutMessage) }
 }
 
+const pythonBootstrap = 'import base64,sys,zlib; exec(zlib.decompress(base64.b64decode(sys.argv.pop(1))))'
+
+function framedPythonCommand(script: string, marker: string, args: string[]): string {
+  const code = deflateSync(script).toString('base64')
+  const run = ['python3', '-u', '-c', pythonBootstrap, code, ...args].map(quote).join(' ')
+  return 'sh -c ' + quote(run + ' || printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
+}
+
 async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], estadoPath: string, watch: boolean, own: Set<string>, replyTo = '') {
   const marker = 'SUPERVISAR_' + randomUUID().replaceAll('-', '')
   // shortcut: un solo comando de hasta 4096 caracteres (≈20 proyectos), dividir el lote si se supera.
-  const code = deflateSync(readEstado).toString('base64')
-  const bootstrap = 'import base64,sys,zlib; exec(zlib.decompress(base64.b64decode(sys.argv.pop(1))))'
-  const run = ['python3', '-u', '-c', bootstrap, code, estadoPath, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo].map(quote).join(' ')
-  const command = 'sh -c ' + quote(run + ' || printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
+  const command = framedPythonCommand(readEstado, marker, [estadoPath, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo])
   return withTemporaryTerminal(orca, workspaceId, 'Supervisar · lectura', command, own, async terminalId => {
     const batch = await readFrames(orca, terminalId, marker, roots.length + Number(watch))
     if (batch.exitCode) {
@@ -365,6 +522,97 @@ async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: str
     }
     return batch
   })
+}
+
+type BotReadOptions = { chatId?: string; numbers?: number[]; all?: boolean }
+type BotItems = { items: BotItem[]; missing: number[] }
+
+const botErrors = {
+  orca_command_failed: 'Orca rechazó la operación del bot.',
+  orca_timeout: 'Orca no confirmó la operación del bot a tiempo.',
+  invalid_output: 'No se pudo ejecutar la operación del bot o interpretar su respuesta.'
+}
+
+type BotCommandResult<T> = { value: T } | { error: keyof typeof botErrors; requestId?: string }
+
+async function runBotCommand<T>(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
+  operation: string, bot: string, params: unknown, program = botRead
+): Promise<T> {
+  const id = randomUUID()
+  const marker = 'SUPERVISAR_BOT_' + id.replaceAll('-', '')
+  let requestId: string | undefined
+  try {
+    const request = Buffer.from(JSON.stringify(params), 'utf8').toString('base64')
+    const script = 'request = "' + request + '"\n' + botPython + program + botResult
+    const command = framedPythonCommand(script, marker, [marker, operation, bot])
+    // shortcut: terminal.create admite hasta 4096 caracteres, cambiar el transporte si el brief no entra.
+    if (command.length > 4096) {
+      throw new SourceError(operation, 'command_too_large', 'La operación del bot supera el límite de la terminal.')
+    }
+    const value = await withTemporaryTerminal(orca, workspaceId, 'Supervisar · bot', command, own, async terminalId => {
+      const batch = await readFrames(orca, terminalId, marker, 1, operation, 'La terminal no confirmó la operación del bot a tiempo.')
+      if (batch.exitCode === undefined) throw batch.missing
+      if (batch.exitCode) throw new SourceError(operation, 'terminal_command_failed', 'No se pudo ejecutar la operación del bot.')
+      const frame = batch.results.get(0) ?? batch.missing
+      if (frame instanceof SourceError) throw frame
+      if (!frame || frame === 'missing-directory') throw batch.missing
+      const result = frame.value as BotCommandResult<T>
+      if ('error' in result) {
+        requestId = result.requestId ?? undefined
+        throw new SourceError(operation, result.error, botErrors[result.error])
+      }
+      return result.value
+    })
+    orca.log(JSON.stringify({ event: 'bot.io', id, operation, outcome: 'success' }))
+    return value
+  } catch (cause) {
+    const code = cause instanceof SourceError ? cause.code : 'unexpected_error'
+    const step = cause instanceof SourceError ? cause.operation : operation
+    orca.log(JSON.stringify({ event: 'bot.io', id, operation, outcome: 'error', code, step, requestId }))
+    throw cause
+  }
+}
+
+export function readBotItems(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, opts: BotReadOptions
+): Promise<BotItems> {
+  return opts.numbers === undefined
+    ? runBotCommand(orca, workspaceId, own, 'orca bot item list', bot, { all: opts.all, chatId: opts.chatId })
+    : runBotCommand(orca, workspaceId, own, 'orca bot item show', bot, opts.numbers)
+}
+
+export async function findBotChat(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, subject: string
+): Promise<{ id: string; open: boolean } | undefined> {
+  const match = await runBotCommand<{ id: string; closed: boolean } | null>(
+    orca, workspaceId, own, 'orca bot chats', bot, subject
+  )
+  return match === null ? undefined : { id: match.id, open: !match.closed }
+}
+
+async function handoffToBot(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
+  bot: string, target: '--chat' | '--item', destination: string, subject: string, brief: string
+): Promise<void> {
+  await runBotCommand(orca, workspaceId, own, 'orca orchestration send', bot, [target, destination, subject, brief], botSend)
+}
+
+export function sendToBot(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, subject: string, brief: string, chat: string
+): Promise<void> {
+  return handoffToBot(orca, workspaceId, own, bot, '--chat', chat, subject, brief)
+}
+
+export function noteBotItem(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, item: number, reason: Reason
+): Promise<void> {
+  const literal = '`' + reason + '`'
+  const brief = 'Motivo: ' + literal + '.\nRegistrá el motivo literal ' + literal +
+    ' en un comentario del ítem y cerralo con `orca bot item set <n> --status done --comment \'' + reason +
+    '\'`, usando el número del ítem al que llegó este aviso. Si ya está cerrado, no lo reabras. ' +
+    'Limitate a ese ítem. No uses `reply` ni `send` y no le respondas a nadie por fuera del ítem.'
+  return handoffToBot(orca, workspaceId, own, bot, '--item', String(item), 'Cerrar ítem', brief)
 }
 
 async function runOrcaCommand(
