@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { isAbsolute } from 'node:path'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -163,9 +165,9 @@ if watch == "1":
     print(marker + "_END", read_mail(marker), flush=True)
 print(batch + "_END 0", flush=True)`
 
-const botPython = pythonFrame + `import re, subprocess, sys, time
+const botPython = pythonFrame + `import pathlib, re, subprocess, sys, time
 
-batch, operation, bot = sys.argv[1:]
+batch, operation, bot, request_path = sys.argv[1:]
 deadline = time.monotonic() + 18
 
 class OrcaCommandFailed(Exception):
@@ -300,7 +302,12 @@ def perform(params):
 
 const botResult = `
 try:
-    result = dict(value=perform(json.loads(base64.b64decode(request, validate=True))))
+    path = pathlib.Path(request_path)
+    try:
+        request = path.read_text(encoding="utf-8")
+    finally:
+        path.unlink(missing_ok=True)
+    result = dict(value=perform(json.loads(request)))
 except OrcaCommandFailed as failure:
     result = dict(error="orca_command_failed", requestId=failure.request_id)
 except subprocess.TimeoutExpired:
@@ -541,16 +548,24 @@ async function runBotCommand<T>(
 ): Promise<T> {
   const id = randomUUID()
   const marker = 'SUPERVISAR_BOT_' + id.replaceAll('-', '')
+  let directory: string | undefined
   let requestId: string | undefined
+  let failure: { code: string; step: string } | undefined
   try {
-    const request = Buffer.from(JSON.stringify(params), 'utf8').toString('base64')
-    const script = 'request = "' + request + '"\n' + botPython + program + botResult
-    const command = framedPythonCommand(script, marker, [marker, operation, bot])
-    // shortcut: terminal.create admite hasta 4096 caracteres, cambiar el transporte si el brief no entra.
+    let requestPath: string
+    try {
+      directory = await mkdtemp(join(tmpdir(), 'supervisar-bot-'))
+      requestPath = join(directory, 'request.json')
+      await writeFile(requestPath, JSON.stringify(params), { mode: 0o600 })
+    } catch (cause) {
+      throw new SourceError('preparar petición temporal del bot', 'request_file_failed',
+        'No se pudo preparar la petición temporal del bot.', cause)
+    }
+    const command = framedPythonCommand(botPython + program + botResult, marker, [marker, operation, bot, requestPath])
     if (command.length > 4096) {
       throw new SourceError(operation, 'command_too_large', 'La operación del bot supera el límite de la terminal.')
     }
-    const value = await withTemporaryTerminal(orca, workspaceId, 'Supervisar · bot', command, own, async terminalId => {
+    return await withTemporaryTerminal(orca, workspaceId, 'Supervisar · bot', command, own, async terminalId => {
       const batch = await readFrames(orca, terminalId, marker, 1, operation, 'La terminal no confirmó la operación del bot a tiempo.')
       if (batch.exitCode === undefined) throw batch.missing
       if (batch.exitCode) throw new SourceError(operation, 'terminal_command_failed', 'No se pudo ejecutar la operación del bot.')
@@ -564,13 +579,23 @@ async function runBotCommand<T>(
       }
       return result.value
     })
-    orca.log(JSON.stringify({ event: 'bot.io', id, operation, outcome: 'success' }))
-    return value
   } catch (cause) {
     const code = cause instanceof SourceError ? cause.code : 'unexpected_error'
     const step = cause instanceof SourceError ? cause.operation : operation
-    orca.log(JSON.stringify({ event: 'bot.io', id, operation, outcome: 'error', code, step, requestId }))
+    failure = { code, step }
     throw cause
+  } finally {
+    let cleanupCode: string | undefined
+    if (directory !== undefined) {
+      try {
+        await rm(directory, { recursive: true, force: true })
+      } catch {
+        // Retrying a confirmed send could duplicate the handoff.
+        cleanupCode = 'request_cleanup_failed'
+      }
+    }
+    orca.log(JSON.stringify({ event: 'bot.io', id, operation, outcome: failure ? 'error' : 'success',
+      ...failure, requestId, cleanupCode }))
   }
 }
 

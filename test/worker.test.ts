@@ -1,6 +1,7 @@
 import { mock } from 'node:test'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,7 +18,7 @@ function fixtureWorker(root: string) {
   return { ...main, default: (orca: OrcaWorkerApi) => main.default(orca, join(root, 'scripts/estado')) }
 }
 
-function setupBotEnv(responses: Record<string, { result?: unknown; error?: string }>) {
+function setupBotEnv(responses: Record<string, { result?: unknown; error?: string }>, beforeCreate?: () => void) {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-bot-'))
   const callsPath = join(root, 'calls.jsonl')
   writeFileSync(join(root, 'responses.json'), JSON.stringify(responses))
@@ -56,6 +57,7 @@ print(json.dumps(dict(id=request_id, ok=True, result=response["result"])))
         switch (method) {
           case 'terminal.create':
             assert.ok(args.command.length <= 4096, 'Orca limit for terminal.create')
+            beforeCreate?.()
             lines = execFileSync('sh', ['-c', args.command], {
               cwd: root, encoding: 'utf8', env: { ...process.env, PATH: root + ':' + process.env.PATH }
             }).trimEnd().split('\n')
@@ -206,6 +208,53 @@ test('bot sends handoffs to the requested chat or item, feeds the body to stdin 
   }
 })
 
+test('bot sends 20,000 characters through stdin and cleans private requests on success and failure', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "supervisar bot's requests-"))
+  const options = Array.from({ length: 350 }, (_, i) => createHash('sha256').update(String(i)).digest('hex'))
+  const brief = ("¿Sigo? 'comillas', \"dobles\", `backticks` y $(exit 87).\n" + options.join('\n')).slice(0, 20_000)
+  assert.equal(brief.length, 20_000)
+  const checkRequestMode = () => {
+    const dirs = readdirSync(tmp)
+    assert.equal(dirs.length, 1)
+    const dir = join(tmp, dirs[0])
+    assert.equal(statSync(dir).mode & 0o777, 0o700)
+    const files = readdirSync(dir)
+    assert.equal(files.length, 1)
+    assert.equal(statSync(join(dir, files[0])).mode & 0o777, 0o600)
+  }
+  const sent = setupBotEnv({ send: { result: {} } }, checkRequestMode)
+  const rejected = setupBotEnv({ send: { error: 'delivery_failed' } }, checkRequestMode)
+  const terminalFailure = new Error('terminal unavailable')
+  const unavailable = setupBotEnv({}, () => {
+    checkRequestMode()
+    throw terminalFailure
+  })
+  const previousTmp = process.env.TMPDIR
+  process.env.TMPDIR = tmp
+  try {
+    await fuentes.sendToBot(...sent.context, 'Supervisor', 'Un asunto', brief, 'new')
+    const [call] = sent.calls()
+    assert.deepEqual(call.args.slice(-3), ['--body-file', '-', '--json'])
+    assert.equal(call.body, brief)
+    assert.deepEqual(readdirSync(tmp), [])
+
+    await assert.rejects(fuentes.sendToBot(...rejected.context, 'Supervisor', 'Un asunto', brief, 'new'),
+      { code: 'orca_command_failed' })
+    assert.deepEqual(readdirSync(tmp), [])
+
+    await assert.rejects(fuentes.sendToBot(...unavailable.context, 'Supervisor', 'Un asunto', brief, 'new'),
+      (error: unknown) => error instanceof fuentes.SourceError && error.code === 'terminal_host_error' && error.cause === terminalFailure)
+    assert.deepEqual(readdirSync(tmp), [])
+  } finally {
+    if (previousTmp === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previousTmp
+    sent.cleanup()
+    rejected.cleanup()
+    unavailable.cleanup()
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
 test('the manifest grants only the permissions Supervisar uses', () => {
   assert.deepEqual(manifest.capabilities.map(({ kind }: { kind: string }) => kind).sort(), capabilities.slice().sort())
   assert.equal(manifest.execution, 'trusted-worker')
@@ -213,12 +262,13 @@ test('the manifest grants only the permissions Supervisar uses', () => {
   assert.deepEqual(manifest.contributes.events, [{ on: 'agent.status.changed' }])
 })
 
-test('plugin sources avoid direct process and filesystem imports', () => {
+test('only the bot request transport may import filesystem APIs, and sources avoid direct process imports', () => {
   const sources = new URL('../src/', import.meta.url)
   for (const file of readdirSync(sources, { recursive: true, encoding: 'utf8' })) {
     if (!/\.tsx?$/.test(file)) continue
     const source = readFileSync(new URL(file, sources), 'utf8')
-    assert.equal(source.match(/['"]node:(?:child_process|fs)(?:\/[^'"]*)?['"]/), null, file)
+    const imports = source.match(/['"]node:(?:child_process|fs)(?:\/[^'"]*)?['"]/g) ?? []
+    assert.deepEqual(imports, file === 'fuentes.ts' ? ["'node:fs/promises'"] : [], file)
   }
 })
 
