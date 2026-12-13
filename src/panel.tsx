@@ -242,7 +242,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
         <Separator />
         <Box direction="row" align="center" gap="xs">
           <Box grow minWidth={0}>
-            <Input key={id} label="Respuesta" labelHidden placeholder="O escribí otra respuesta"
+            <Input key={id} label="Respuesta" labelHidden placeholder={item.options.length ? 'O escribí otra respuesta' : 'Escribí tu respuesta'}
               value={draft} maxLength={500} disabled={sending}
               onChange={value => changeDraft(id, value)} onSubmit={value => send(cleanDraft(value))} />
           </Box>
