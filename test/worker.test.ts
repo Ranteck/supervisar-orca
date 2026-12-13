@@ -1,11 +1,13 @@
 import { mock } from 'node:test'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../src/worker.ts'
+import * as fuentes from '../src/fuentes.ts'
 import type { OrcaWorkerApi } from 'orca/worker'
 
 const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
@@ -16,6 +18,243 @@ function fixtureWorker(root: string) {
   return { ...main, default: (orca: OrcaWorkerApi) => main.default(orca, join(root, 'scripts/estado')) }
 }
 
+function setupBotEnv(responses: Record<string, { result?: unknown; error?: string }>, beforeCreate?: () => void) {
+  const root = mkdtempSync(join(tmpdir(), 'supervisar-bot-'))
+  const callsPath = join(root, 'calls.jsonl')
+  writeFileSync(join(root, 'responses.json'), JSON.stringify(responses))
+  writeFileSync(join(root, 'orca'), `#!/usr/bin/env python3
+import json, pathlib, sys
+
+args = sys.argv[1:]
+body = sys.stdin.read() if "--body-file" in args else None
+with pathlib.Path("calls.jsonl").open("a") as calls:
+    calls.write(json.dumps(dict(args=args, body=body)) + "\\n")
+
+if args[:3] == ["bot", "item", "list"]:
+    key = "page:" + (args[args.index("--cursor") + 1] if "--cursor" in args else "")
+elif args[:3] == ["bot", "item", "show"]:
+    key = "item:" + args[3]
+elif args[:2] == ["bot", "chats"]:
+    key = "chats"
+elif args[:2] == ["orchestration", "send"]:
+    key = "send"
+else:
+    sys.exit(2)
+
+response = json.loads(pathlib.Path("responses.json").read_text())[key]
+request_id = "ab14229e-5d28-4238-8ce1-1ee900a7817a"
+if "error" in response:
+    print(json.dumps(dict(id=request_id, ok=False, error=dict(code=response["error"], message="private CLI error"))))
+    sys.exit(1)
+print(json.dumps(dict(id=request_id, ok=True, result=response["result"])))
+`)
+  chmodSync(join(root, 'orca'), 0o755)
+  const logs: string[] = []
+  let lines: string[]
+  const orca = {
+    host: {
+      async call(method: string, args: { command: string; maxLines: number }) {
+        switch (method) {
+          case 'terminal.create':
+            assert.ok(args.command.length <= 4096, 'Orca limit for terminal.create')
+            beforeCreate?.()
+            lines = execFileSync('sh', ['-c', args.command], {
+              cwd: root, encoding: 'utf8', env: { ...process.env, PATH: root + ':' + process.env.PATH }
+            }).trimEnd().split('\n')
+            return { terminalId: 'term_bot_fixture' }
+          case 'terminal.read': return { lines: lines.slice(-args.maxLines), truncated: lines.length > args.maxLines }
+          case 'terminal.close': return { closed: true }
+          default: throw new Error('Unexpected host call: ' + method)
+        }
+      }
+    },
+    log: (line: string) => logs.push(line)
+  } as unknown as OrcaWorkerApi
+  return {
+    context: [orca, 'local-folder', new Set<string>()] as const,
+    calls: () => readFileSync(callsPath, 'utf8').trimEnd().split('\n')
+      .map((line: string) => JSON.parse(line) as { args: string[]; body: string | null }),
+    logs,
+    cleanup: () => rmSync(root, { recursive: true, force: true })
+  }
+}
+
+test('bot list projects 100 long descriptions inside the frame and follows the cursor', async () => {
+  const items = Array.from({ length: 100 }, (_, i) => ({
+    number: i + 1, status: 'done', description: 'Mensaje original: msg_' + i + '\n' + 'x'.repeat(2048),
+    chat: { id: 'chat_a' }, events: [{ ignored: true }]
+  }))
+  const env = setupBotEnv({
+    'page:': { result: { items, nextCursor: 'page 2' } },
+    'page:page 2': { result: { items: [{ number: 101, status: 'needs_you', description: null }] } }
+  })
+  try {
+    assert.deepEqual(await fuentes.readBotItems(...env.context, 'Supervisor', { chatId: 'chat_a', all: true }), {
+      items: [...items.map(({ number, status, chat, description }) => ({
+        number, status, chatId: chat.id, description: description.split('\n')[0], events: []
+      })), { number: 101, status: 'needs_you', chatId: '', description: '', events: [] }],
+      missing: []
+    })
+    const first = ['bot', 'item', 'list', '--bot', 'Supervisor', '--limit', '100', '--all', '--chat', 'chat_a']
+    assert.deepEqual(env.calls().map(call => call.args), [[...first, '--json'], [...first, '--cursor', 'page 2', '--json']])
+    const [log] = env.logs.map(line => JSON.parse(line))
+    assert.equal(env.logs.length, 1)
+    assert.equal(log.operation, 'orca bot item list')
+    assert.equal(log.outcome, 'success')
+    assert.ok(log.id)
+    assert.equal(env.logs[0].includes('Mensaje original'), false)
+  } finally {
+    env.cleanup()
+  }
+})
+
+test('bot show maps sibling events, keeps the full description and returns only not_found in missing', async () => {
+  const description = 'Mensaje original: msg_9\r\nProyecto: alfa\nSegunda línea'
+  const env = setupBotEnv({
+    'item:8': { error: 'not_found' },
+    'item:9': { result: {
+      item: { number: 9, status: 'done', description, chat: { id: 'chat_a' }, events: ['ignored'] },
+      events: [
+        { id: 'e1', kind: 'commented', actor: { kind: 'bot', ignored: true }, data: {
+          ask: { questions: [{ prompt: '¿Sigo?', options: [{ label: 'sí', extra: 1 }, { label: 'no' }] }] },
+          text: 'a'.repeat(500), ignored: true
+        } },
+        { id: 'e2', kind: 'commented', actor: { kind: 'bot' }, data: { ask: { questions: [{}, {}] } } },
+        { id: 'e3', kind: 'commented', actor: { kind: 'owner' }, data: { answers: 'e2', text: 'á'.repeat(501) } }
+      ]
+    } },
+    'item:10': { error: 'backend_error' },
+    'item:11': { result: { item: { number: 11, status: 'done', description: null }, events: [] } }
+  })
+  try {
+    assert.deepEqual(await fuentes.readBotItems(...env.context, 'Supervisor', { numbers: [8, 9, 11] }), {
+      items: [{ number: 9, status: 'done', chatId: 'chat_a', description, events: [
+        { id: 'e1', kind: 'commented', actor: 'bot', ask: { prompt: '¿Sigo?', labels: ['sí', 'no'] }, text: 'a'.repeat(500) },
+        { id: 'e2', kind: 'commented', actor: 'bot', ask: { prompt: '', labels: [] } },
+        { id: 'e3', kind: 'commented', actor: 'owner', answers: 'e2', textLength: 501 }
+      ] }, { number: 11, status: 'done', chatId: '', description: '', events: [] }], missing: [8]
+    })
+    await assert.rejects(() => fuentes.readBotItems(...env.context, 'Supervisor', { numbers: [9, 10] }),
+      { operation: 'orca bot item show', code: 'orca_command_failed' })
+    const logs = env.logs.map(line => JSON.parse(line))
+    assert.deepEqual(logs.map(log => log.outcome), ['success', 'error'])
+    assert.equal(logs[1].requestId, 'ab14229e-5d28-4238-8ce1-1ee900a7817a')
+    assert.ok(env.logs.every(line => !line.includes('¿Sigo?') && !line.includes('private CLI error')))
+  } finally {
+    env.cleanup()
+  }
+})
+
+test('bot reads reject the full batch on a failed page or an oversized show frame', async () => {
+  const item = { number: 1, status: 'done', description: 'Mensaje original: msg_1' }
+  const env = setupBotEnv({
+    'page:': { result: { items: [item], nextCursor: 'next' } },
+    'page:next': { error: 'backend_error' },
+    'item:1': { result: { item: { ...item, description: item.description + '\n' + 'á'.repeat(23000) }, events: [] } }
+  })
+  try {
+    await assert.rejects(() => fuentes.readBotItems(...env.context, 'Supervisor', { all: true }),
+      { operation: 'orca bot item list', code: 'orca_command_failed' })
+    assert.equal(env.calls().length, 2)
+    await assert.rejects(() => fuentes.readBotItems(...env.context, 'Supervisor', { numbers: [1] }),
+      { operation: 'orca bot item show', code: 'output_too_large' })
+  } finally {
+    env.cleanup()
+  }
+})
+
+test('bot chat lookup requires a unique match and handles closed chats and truncated titles', async () => {
+  const env = setupBotEnv({ chats: { result: { chats: [
+    { id: 'a', title: 'From run · Subject A', closed: true, extra: 'private' },
+    { id: 'b', title: 'From run · Subject B', closed: false },
+    { id: 'c', title: 'From panel · Subject B', closed: true },
+    { id: 'd', title: "your owner's agent: Subject C [prueba…", closed: false },
+    { id: 'e', title: 'Subject A (older)', closed: false }
+  ] } } })
+  try {
+    assert.deepEqual(await fuentes.findBotChat(...env.context, 'Supervisor', 'Subject A'), { id: 'a', open: false })
+    assert.equal(await fuentes.findBotChat(...env.context, 'Supervisor', 'Subject B'), undefined)
+    assert.deepEqual(await fuentes.findBotChat(...env.context, 'Supervisor', 'Subject C [prueba 0b]'), { id: 'd', open: true })
+    assert.equal(await fuentes.findBotChat(...env.context, 'Supervisor', 'Missing'), undefined)
+    assert.deepEqual(env.calls().map(call => call.args),
+      Array.from({ length: 4 }, () => ['bot', 'chats', '--bot', 'Supervisor', '--all', '--json']))
+  } finally {
+    env.cleanup()
+  }
+})
+
+test('bot sends handoffs to the requested chat or item, feeds the body to stdin and reports failure', async () => {
+  const env = setupBotEnv({ send: { result: {} } })
+  const failed = setupBotEnv({ send: { error: 'delivery_failed' } })
+  const brief = "--help\n¿Sigo? Texto con 'comillas', `backticks` y $(exit 87).\n" +
+    'Opción del orquestador con su explicación y contexto.\n'.repeat(42)
+  try {
+    await fuentes.sendToBot(...env.context, 'Supervisor', 'Un asunto', brief, 'new')
+    await fuentes.sendToBot(...env.context, 'Supervisor', 'Otro asunto', brief, 'chat_a')
+    await fuentes.noteBotItem(...env.context, 'Supervisor', 9, 'respondida')
+    const [first, next, note] = env.calls()
+    const send = ['orchestration', 'send', '--to', 'bot:Supervisor', '--type', 'handoff']
+    assert.deepEqual(first, { args: [...send, '--chat', 'new', '--subject', 'Un asunto', '--body-file', '-', '--json'], body: brief })
+    assert.deepEqual(next, { args: [...send, '--chat', 'chat_a', '--subject', 'Otro asunto', '--body-file', '-', '--json'], body: brief })
+    assert.deepEqual(note.args, [...send, '--item', '9', '--subject', 'Cerrar ítem', '--body-file', '-', '--json'])
+    assert.ok(note.body?.includes("--status done --comment 'respondida'"))
+    assert.ok(note.body?.includes('No uses `reply` ni `send`'))
+    await assert.rejects(() => fuentes.sendToBot(...failed.context, 'Supervisor', 'Un asunto', brief, 'new'),
+      { operation: 'orca orchestration send', code: 'orca_command_failed' })
+    assert.ok([...env.logs, ...failed.logs].every(line => !line.includes('¿Sigo?') && !line.includes('Un asunto')))
+  } finally {
+    env.cleanup()
+    failed.cleanup()
+  }
+})
+
+test('bot sends 20,000 characters through stdin and cleans private requests on success and failure', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "supervisar bot's requests-"))
+  const options = Array.from({ length: 350 }, (_, i) => createHash('sha256').update(String(i)).digest('hex'))
+  const brief = ("¿Sigo? 'comillas', \"dobles\", `backticks` y $(exit 87).\n" + options.join('\n')).slice(0, 20_000)
+  assert.equal(brief.length, 20_000)
+  const checkRequestMode = () => {
+    const dirs = readdirSync(tmp)
+    assert.equal(dirs.length, 1)
+    const dir = join(tmp, dirs[0])
+    assert.equal(statSync(dir).mode & 0o777, 0o700)
+    const files = readdirSync(dir)
+    assert.equal(files.length, 1)
+    assert.equal(statSync(join(dir, files[0])).mode & 0o777, 0o600)
+  }
+  const sent = setupBotEnv({ send: { result: {} } }, checkRequestMode)
+  const rejected = setupBotEnv({ send: { error: 'delivery_failed' } }, checkRequestMode)
+  const terminalFailure = new Error('terminal unavailable')
+  const unavailable = setupBotEnv({}, () => {
+    checkRequestMode()
+    throw terminalFailure
+  })
+  const previousTmp = process.env.TMPDIR
+  process.env.TMPDIR = tmp
+  try {
+    await fuentes.sendToBot(...sent.context, 'Supervisor', 'Un asunto', brief, 'new')
+    const [call] = sent.calls()
+    assert.deepEqual(call.args.slice(-3), ['--body-file', '-', '--json'])
+    assert.equal(call.body, brief)
+    assert.deepEqual(readdirSync(tmp), [])
+
+    await assert.rejects(fuentes.sendToBot(...rejected.context, 'Supervisor', 'Un asunto', brief, 'new'),
+      { code: 'orca_command_failed' })
+    assert.deepEqual(readdirSync(tmp), [])
+
+    await assert.rejects(fuentes.sendToBot(...unavailable.context, 'Supervisor', 'Un asunto', brief, 'new'),
+      (error: unknown) => error instanceof fuentes.SourceError && error.code === 'terminal_host_error' && error.cause === terminalFailure)
+    assert.deepEqual(readdirSync(tmp), [])
+  } finally {
+    if (previousTmp === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previousTmp
+    sent.cleanup()
+    rejected.cleanup()
+    unavailable.cleanup()
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
 test('the manifest grants only the permissions Supervisar uses', () => {
   assert.deepEqual(manifest.capabilities.map(({ kind }: { kind: string }) => kind).sort(), capabilities.slice().sort())
   assert.equal(manifest.execution, 'trusted-worker')
@@ -23,12 +262,13 @@ test('the manifest grants only the permissions Supervisar uses', () => {
   assert.deepEqual(manifest.contributes.events, [{ on: 'agent.status.changed' }])
 })
 
-test('plugin sources avoid direct process and filesystem imports', () => {
+test('only the bot request transport may import filesystem APIs, and sources avoid direct process imports', () => {
   const sources = new URL('../src/', import.meta.url)
   for (const file of readdirSync(sources, { recursive: true, encoding: 'utf8' })) {
     if (!/\.tsx?$/.test(file)) continue
     const source = readFileSync(new URL(file, sources), 'utf8')
-    assert.equal(source.match(/['"]node:(?:child_process|fs)(?:\/[^'"]*)?['"]/), null, file)
+    const imports = source.match(/['"]node:(?:child_process|fs)(?:\/[^'"]*)?['"]/g) ?? []
+    assert.deepEqual(imports, file === 'fuentes.ts' ? ["'node:fs/promises'"] : [], file)
   }
 })
 
