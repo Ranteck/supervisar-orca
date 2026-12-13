@@ -176,8 +176,25 @@ def question_fields(body):
     return options, raw_options, marked[0] if len(marked) == 1 else None, data.get("contexto", "").strip()
 
 
+def answer_label(answer: str, options: list[str]) -> str | None:
+    answer = answer.strip()
+    if not options:
+        return answer
+
+    prefix = answer.partition(")")[0].strip().casefold()
+    matching_text = []
+    for option in options:
+        label, _, value = option.partition(")")
+        label = label.strip().casefold()
+        if prefix == label:
+            return label
+        if answer == value.strip():
+            matching_text.append(label)
+    return matching_text[0] if len(matching_text) == 1 else None
+
+
 def questions(messages, replies, registrations, excluded_runs, fallen, senders, live_handles, project):
-    decisions = defaultdict(set)
+    answer_messages = defaultdict(list)
     resolved_in_panel = set()
     for msg in messages:
         if msg["subject"].startswith("decisión: "):
@@ -185,13 +202,12 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             if msg["body"] == "ya resuelta (panel)":
                 resolved_in_panel.add(target)
             else:
-                decisions[target].add(msg["body"].strip())
+                answer_messages[target].append((msg, True))
 
-    answers_by_thread = defaultdict(set)
     for reply in replies:
         thread = reply.get("thread_id")
         if isinstance(thread, str) and reply["subject"].startswith("Re:"):
-            answers_by_thread[thread].add(reply["body"].strip())
+            answer_messages[thread].append((reply, False))
 
     previous = {}
     replaced = set()
@@ -221,26 +237,31 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             latest_handle = registrations[run_id][3]["from_handle"]
             if latest_handle in live_handles:
                 terminal = latest_handle
-        answers = answers_by_thread.get(msg_id, set())
-        from_tab = decisions.get(msg_id, set())
-        all_answers = answers | from_tab
+        options, options_text, recommended, context = question_fields(msg["body"])
+        answers_by_label = {}
+        for answer, is_decision in sorted(answer_messages.get(msg_id, ()), key=lambda item: order(item[0])):
+            body = answer["body"].strip()
+            label = answer_label(body, options)
+            if label is not None or is_decision:
+                answers_by_label.setdefault(label if label is not None else body, (body, is_decision))
         reason = excluded_runs.get(run_id)
         if reason is None and msg_id.casefold() in replaced:
             reason = "replaced"
         if reason is None and run_id is None and terminal is None:
             reason = "missing_tab"
-        if reason is not None or len(all_answers) <= 1:
-            if all_answers:
+        if reason is not None or len(answers_by_label) <= 1:
+            if answers_by_label:
                 reason = "answered"
             elif msg_id in resolved_in_panel:
                 reason = "resolved"
         if reason is not None:
-            closed_questions[msg_id] = dict(reason=reason, answers=sorted(all_answers))
+            closed_questions[msg_id] = dict(
+                reason=reason, answers=sorted(body for body, _ in answers_by_label.values())
+            )
             continue
         intent = registrations[run_id][0] if run_id else None
         slug = (str(PurePosixPath(intent).parent.relative_to("intent")).replace("/", "-")
                 if intent and intent != "intent/intent.md" else project if intent else "?")
-        options, options_text, recommended, context = question_fields(msg["body"])
         question = {
             "msg_id": msg_id, "run": run_id, "intent": intent,
             "orchestrator": f"orq-{slug}", "created_at": msg["created_at"],
@@ -248,11 +269,15 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             "options": options, "options_text": options_text, "recommended": recommended,
             "context": context, "terminal": terminal,
         }
-        if len(all_answers) > 1:
-            question.update(supervisor_answers=sorted(answers), tab_answers=sorted(from_tab))
+        conflicting = len(answers_by_label) > 1
+        if conflicting:
+            question.update(
+                supervisor_answers=sorted(body for body, decision in answers_by_label.values() if not decision),
+                tab_answers=sorted(body for body, decision in answers_by_label.values() if decision),
+            )
         if run_id in fallen:
             fallen[run_id].append(question)
-        elif len(all_answers) > 1:
+        elif conflicting:
             conflicts.append(question)
         else:
             opened.append(dict(question, number=len(opened) + 1))
@@ -370,7 +395,8 @@ def snapshot():
     temporary = Counter()
     for row in terminal_rows:
         path = Path(row["worktreePath"]).resolve() if row.get("worktreePath") else None
-        if row.get("title") in {"Supervisar · lectura", "Supervisar · vigía"}:
+        title = row.get("title")
+        if isinstance(title, str) and title.startswith("Supervisar · "):
             if path:
                 temporary[path] += 1
             continue
