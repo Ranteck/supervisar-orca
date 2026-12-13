@@ -102,6 +102,33 @@ test('sends the touched option even when the composer has an unsent draft', asyn
   }
 })
 
+for (const [label, body, message] of [
+  ['over 500 characters', 'b) ' + 'x'.repeat(498), 'La respuesta no puede superar los 500 caracteres.'],
+  ['with a tab', 'b) dos\tpalabras', 'La respuesta debe ser de una sola línea sin caracteres de control.']
+]) {
+  test('sends an option ' + label + ' verbatim and preserves the draft on rejection', async () => {
+    const replies: ReplyInput[] = []
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => ({ incomplete: false, projects: [{ ...alpha, questions: [{ ...first, options: [body] }] }] }),
+      responder: input => {
+        replies.push(input)
+        throw new Error(message)
+      }
+    } }) })
+    try {
+      await ui.press(firstRow)
+      const input = { type: 'Input', label: 'Respuesta' }
+      await ui.type(input, 'CSV por ahora')
+      await ui.press({ type: 'ListItem', text: /b\) / })
+      assert.ok(ui.find({ type: 'Text', text: message }))
+      assert.equal(ui.valueOf(input), 'CSV por ahora')
+      assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body }])
+    } finally {
+      ui.unmount()
+    }
+  })
+}
+
 test('shows a failed option send and retries when touched again', async () => {
   const replies: ReplyInput[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {

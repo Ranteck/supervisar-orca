@@ -157,8 +157,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
   const { error = '', errorTitle = '', sending = false, action, submittedEntry } = read(forms)[id] ?? {}
   const replyDisabled = sending || Boolean(conflict)
   const next = entries[index + 1]?.id ?? null
-  const send = (value: string) => {
-    const body = cleanDraft(value)
+  const send = (body: string) => {
     if (!replyDisabled && body.trim()) return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body })
   }
   const terminal = item.terminal
@@ -245,9 +244,9 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
           <Box grow minWidth={0}>
             <Input key={id} label="Respuesta" labelHidden placeholder="O escribí otra respuesta"
               value={draft} maxLength={500} disabled={sending}
-              onChange={value => changeDraft(id, value)} onSubmit={send} />
+              onChange={value => changeDraft(id, value)} onSubmit={value => send(cleanDraft(value))} />
           </Box>
-          <Button size="sm" disabled={replyDisabled || !draft.trim()} onPress={() => send(draft)}>
+          <Button size="sm" disabled={replyDisabled || !draft.trim()} onPress={() => send(cleanDraft(draft))}>
             {sending && action === 'reply' ? 'Enviando…' : 'Enviar'}
           </Button>
         </Box>
