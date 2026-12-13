@@ -45,7 +45,7 @@ export type BotEvent = {
   id: string
   kind: string
   actor: string
-  ask?: true
+  ask?: { prompt: string; labels: string[] }
   answers?: string
   text?: string
   textLength?: number
