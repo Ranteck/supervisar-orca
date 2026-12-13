@@ -40,6 +40,29 @@ export type ProjectView = {
 
 export type Snapshot = { projects: ProjectView[]; incomplete: boolean }
 
+// Bot relay contract, mapped from `orca bot item … --json` by the item reader.
+export type BotEvent = {
+  id: string
+  kind: string
+  actor: string
+  ask?: true
+  answers?: string
+  text?: string
+  textLength?: number
+}
+
+export type BotItem = {
+  number: number
+  status: string
+  chatId: string
+  description: string
+  events: BotEvent[]
+}
+
+export type Reason =
+  | 'respondida' | 'reemplazada' | 'caida' | 'conflicto'
+  | 'multilinea' | 'largo' | 'opcion_invalida' | 'fallo_envio'
+
 declare module 'orca' {
   interface PluginRequests {
     pendientes: { input: { refresh?: boolean }; output: Snapshot }
