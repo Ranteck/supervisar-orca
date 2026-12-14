@@ -1,7 +1,7 @@
 import { mock } from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -604,12 +604,12 @@ ${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
           ...(includeMissing ? [{ id: 'gone', name: 'gone', kind: 'git', path: join(root, 'gone'), hostId: 'local' }] : [])
         ], truncated: false }
       },
-      'workspace.list': {
+      'workspace.list': () => ({
         workspaces: options.noWorkspace ? [] : [
           { id: 'local-folder', projectId: null, path: root, name: 'local folder', kind: 'folder', branch: null, hostId: null }
         ],
         truncated: false
-      },
+      }),
       'terminal.create': async ({ command, title }: { command: string; title: string }) => {
         const sending = title === 'Supervisar · respuesta' || title === 'Supervisar · resuelta'
         fixtureTerminal(root, sending || title === 'Supervisar · lectura' || title === 'Supervisar · bot')
@@ -652,6 +652,7 @@ ${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
     failSendClose: () => { failSendClose = true },
     failSendRead: () => { failSendRead = true },
     failProjectList: (fail: boolean) => { projectListError = fail },
+    restoreWorkspace: () => { options.noWorkspace = false },
     beforeBot: (callback: (command: string) => void | Promise<void>) => { beforeBot = callback },
     beforeSend: (callback: () => void | Promise<void>) => { beforeSend = callback },
     readCommands,
@@ -1858,7 +1859,7 @@ test('review 3 and 4: one item exceeding the frame limit does not block another 
 
 for (const noWorkspace of [false, true]) {
   const unavailable = noWorkspace ? 'no workspace' : 'an oversized item'
-  test('review 1: removes a gone project mark even with ' + unavailable, async () => {
+  test('review 2.3: keeps a removed project mark with ' + unavailable + ' until caida can be sent', async () => {
     const env = setupPanelEnv(undefined, false, true, { noWorkspace, storage: {
       [key]: markFor(alphaQuestion, { project: 'gone', item: 9, state: 'envio_sin_confirmar' })
     } })
@@ -1868,7 +1869,33 @@ for (const noWorkspace of [false, true]) {
     env.botResponses({ 'item:9': { result: item } })
     const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
     try {
-      assert.deepEqual((await worker.request('bot', { away: false })).pending, [])
+      await worker.request('bot', { away: false })
+      assert.ok(env.host.data().storage[key])
+      assert.equal(commands(env, '--item').length, 0)
+
+      env.restoreWorkspace()
+      env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, undefined, 'needs_you', 'gone') }, send: sendOk })
+      await worker.request('bot', { away: false })
+      assert.equal(env.host.data().storage[key], undefined)
+      assert.equal(commands(env, '--item').length, 1)
+      assert.match(commands(env, '--item')[0].body ?? '', /caida/)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+
+  test('review 2.3: expires a removed project mark with ' + unavailable + ' after 24 hours', async () => {
+    const env = setupPanelEnv(undefined, false, true, { noWorkspace, storage: {
+      [key]: markFor(alphaQuestion, { project: 'gone', item: 9, closedAt: Date.now() - 24 * hour })
+    } })
+    sourceState(env, closedAlpha)
+    const item = mockItem(alphaQuestion, 'home', 9, undefined, 'needs_you', 'gone')
+    item.item.description += '\n' + 'á'.repeat(23000)
+    env.botResponses({ 'item:9': { result: item } })
+    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    try {
+      await worker.request('bot', { away: false })
       assert.equal(env.host.data().storage[key], undefined)
       assert.equal(commands(env, '--item').length, 0)
     } finally {
@@ -1877,3 +1904,77 @@ for (const noWorkspace of [false, true]) {
     }
   })
 }
+
+for (const unavailable of ['missing directory', 'null estado', 'unreadable estado']) {
+  test('review 2.1: keeps a listed project mark with ' + unavailable, async () => {
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+    const item = mockItem(alphaQuestion)
+    const run = join(env.alpha, '.git/supervisar/run')
+    if (unavailable === 'missing directory') renameSync(env.alpha, env.alpha + '-offline')
+    else if (unavailable === 'null estado') renameSync(run, run + '-offline')
+    else sourceState(env, { ...fixture.alpha, questions: 1 })
+    env.botResponses({ ...openHome, 'item:9': { result: item } })
+    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    try {
+      await worker.request('bot', { away: true })
+      assert.ok(env.host.data().storage[key])
+      assert.equal(commands(env, '--item').length, 0)
+
+      if (unavailable === 'missing directory') renameSync(env.alpha + '-offline', env.alpha)
+      else if (unavailable === 'null estado') renameSync(run + '-offline', run)
+      else sourceState(env, fixture.alpha)
+      await worker.request('bot', { away: true })
+      assert.equal(commands(env, 'handoff').length, 0)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+for (const createFails of [true, false]) {
+  const failure = createFails ? 'terminal creation fails' : 'reply exits nonzero and terminal close fails'
+  test('review 2.2: reports fallo_envio when ' + failure, async () => {
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+    env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
+    if (createFails) env.beforeSend(() => { throw new Error('fixture: terminal creation failed') })
+    else {
+      env.setSendExit(1)
+      env.failSendClose()
+    }
+    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    try {
+      const status = await worker.request('bot', { away: false })
+      assert.equal(env.readCommands().length, createFails ? 0 : 1)
+      assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'fallo_envio' }])
+      assert.equal(commands(env, '--item').length, 1)
+      assert.match(commands(env, '--item')[0].body ?? '', /fallo_envio/)
+      const code = createFails ? 'terminal_host_error' : 'terminal_close_failed'
+      assert.ok(worker.logs.some(line => line.includes('"event":"bot.answer"') && line.includes('"code":"' + code + '"')))
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+test('review 2.4: attempts only one restart when the first restart and handoff fail in a batch', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { 'bot:chat': { id: 'home', count: 12 } } })
+  const second = { ...alphaQuestion, msg_id: 'msg_second' }
+  sourceState(env, { ...fixture.alpha, questions: [alphaQuestion, second] })
+  env.botResponses({ ...openHome, 'new-chat': { error: 'failed' }, send: { error: 'unavailable' } })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('bot', { away: true })
+    assert.equal(commands(env, 'new-chat').length, 1)
+    assert.equal(commands(env, 'handoff').length, 1)
+    assert.equal(env.host.data().storage['bot:restart'], 'count')
+
+    await worker.request('bot', { away: true })
+    assert.equal(commands(env, 'new-chat').length, 2)
+    assert.equal(commands(env, 'handoff').length, 2)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})

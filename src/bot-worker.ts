@@ -181,7 +181,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         throw new SourceError(operation, 'invalid_bot_settings', 'La configuración del bot no es válida.')
       }
       const thresholdMs = threshold * minute
-      const { workspaceId, view, unreadable } = source
+      const { workspaceId, view, unreadable, listed } = source
       const projects = new Map(view.projects.filter(project => !unreadable.has(project.id)).map(project => [project.id, project]))
       const open = new Map<string, { question: Question; project: string; name: string }>()
       for (const project of projects.values()) {
@@ -200,7 +200,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       }
       if (!workspaceId) {
         for (const mark of marks.values()) {
-          if (!projects.has(mark.project)) await drop(mark.msgId)
+          if (!listed.has(mark.project)) {
+            if (mark.closedAt !== undefined && now >= mark.closedAt + retention) await drop(mark.msgId)
+            else if (mark.closedAt === undefined) await save({ ...mark, closedAt: now })
+          }
         }
         poll = marks.size > 0 || questions.length > 0
         return poll ? now + minute : undefined
@@ -271,14 +274,24 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
 
       for (const initial of stored) {
         let mark = initial
-        const gone = !projects.has(mark.project)
+        const gone = !listed.has(mark.project)
         const row = open.get(mark.msgId)
         const chatItems = mark.chatId ? lists.get(mark.chatId) : undefined
-        if (!gone && ((mark.item !== undefined && failedItems.has(mark.item)) ||
+        const itemUnread = (mark.item !== undefined && failedItems.has(mark.item)) ||
           (mark.item === undefined && mark.chatId && !chatItems) ||
-          chatItems?.some(item => failedItems.has(item.number) && canAnswer(item, mark)))) {
+          Boolean(chatItems?.some(item => failedItems.has(item.number) && canAnswer(item, mark)))
+        if (!gone && (!projects.has(mark.project) || itemUnread)) {
           unreadMarks.add(mark.msgId)
           if (mark.state === 'enviado' && now < mark.at + ITEM_WAIT) awaiting.add(mark.msgId)
+          continue
+        }
+        if (gone && itemUnread) {
+          const closedAt = mark.closedAt ?? now
+          if (now >= closedAt + retention) await drop(mark.msgId)
+          else {
+            if (closedAt !== mark.closedAt) await save({ ...mark, closedAt })
+            if (mark.state === 'enviado' && now < mark.at + ITEM_WAIT) awaiting.add(mark.msgId)
+          }
           continue
         }
         const publication = mark.publication ?? (row && botBrief(row.question, row.name))
@@ -365,11 +378,11 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
               await save(mark = previous)
               failure ??= error
               return now + minute
-            } else if (error.code === 'orca_command_failed') {
+            } else if (cause instanceof Error && 'uncertainDelivery' in cause && cause.uncertainDelivery === true) {
+              await save(mark = { ...mark, answer: 'respuesta_sin_confirmar' })
+            } else {
               note = 'fallo_envio'
               await save(mark = { ...mark, answer: 'rechazada', reason: note })
-            } else {
-              await save(mark = { ...mark, answer: 'respuesta_sin_confirmar' })
             }
           }
           if (result && 'busy' in result) await save(mark = previous)
@@ -390,7 +403,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
           log('bot.note', { msg_id: mark.msgId, reason: note, outcome: noteFailure ? 'error' : 'success', ...noteFailure })
         }
-        if (gone || (closed && closedAt !== undefined && ((item && linked && isClosed(item)) ||
+        if ((gone && !(state === 'enviado' && !item && now < mark.at + ITEM_WAIT)) ||
+          (closed && closedAt !== undefined && ((item && linked && isClosed(item)) ||
           (mark.item !== undefined && missingItems.has(mark.item)) || expired))) {
           await drop(mark.msgId)
           if (newlyRejected) for (const row of pendingMark(mark)) transient.set(row.msgId, row)
@@ -407,6 +421,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         let chat = parseStored('bot:chat', () => storedChat(chatValue))
         let restart = parseStored('bot:restart', () => storedRestart(restartValue))
         if (invalidStorage.length > beforeRouting) showUnsent()
+        let restarted = false
         for (const { msgId, trigger } of possible) {
           const row = open.get(msgId)!
           const existingMark = marks.get(msgId)
@@ -431,8 +446,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           const foreign = chat && chat.id !== home.id
           const automaticRetry = restart && restart !== 'manual' && !foreign
           const route = relayChat(automaticRetry ? undefined : chat, home, awaiting.size > 0, restart === 'manual', now)
-          if ('wait' in route) break
+          if ('wait' in route || (restarted && 'restart' in route)) break
           if ('restart' in route) {
+            restarted = true
             const reason = restart ?? (chat ? 'count' : 'first')
             homeFailure = undefined
             let restartError: ReturnType<typeof issue> | undefined
