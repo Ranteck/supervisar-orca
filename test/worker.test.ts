@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../src/worker.ts'
+import { botRelay } from '../src/bot-worker.ts'
 import { readAfterBotRefresh } from './bot-refresh.fixture.ts'
 import * as fuentes from '../src/fuentes.ts'
 import { botBrief } from '../src/bot.ts'
@@ -540,7 +541,7 @@ test('debounces agent events and coalesces refresh requests within one minute', 
 })
 
 function setupPanelEnv(supervisorRun = 'run_sup_alpha', includeMissing = false, botFixture = false,
-  options: { storage?: Record<string, JsonValue>; settings?: Record<string, JsonValue>; beta?: boolean; noWorkspace?: boolean } = {}) {
+  options: { storage?: Record<string, JsonValue>; settings?: Record<string, JsonValue>; beta?: boolean; noWorkspace?: boolean; emptyWorkspaces?: boolean; alphaKind?: string; alphaHost?: string } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-panel-'))
   const alpha = join(root, 'alpha')
   const localProjects = (options.beta ? ['alpha', 'beta'] : ['alpha']).map(id => {
@@ -550,7 +551,7 @@ function setupPanelEnv(supervisorRun = 'run_sup_alpha', includeMissing = false, 
     mkdirSync(join(path, '.git/supervisar'))
     writeFileSync(join(path, '.git/supervisar/run'), id === 'alpha' ? supervisorRun : 'run_sup_beta')
     writeFileSync(join(path, 'estado.json'), JSON.stringify(fixture[id]))
-    return { id, name: id, kind: 'git', path, hostId: 'local' }
+    return { id, name: id, kind: id === 'alpha' ? (options.alphaKind ?? 'git') : 'git', path, hostId: id === 'alpha' ? (options.alphaHost ?? 'local') : 'local' }
   })
   mkdirSync(join(root, 'scripts'))
   writeFileSync(join(root, 'scripts/estado'), `import pathlib, sys
@@ -605,7 +606,7 @@ ${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
         ], truncated: false }
       },
       'workspace.list': () => ({
-        workspaces: options.noWorkspace ? [] : [
+        workspaces: options.noWorkspace || options.emptyWorkspaces ? [] : [
           { id: 'local-folder', projectId: null, path: root, name: 'local folder', kind: 'folder', branch: null, hostId: null }
         ],
         truncated: false
@@ -1906,25 +1907,28 @@ for (const noWorkspace of [false, true]) {
 }
 
 for (const unavailable of ['missing directory', 'null estado', 'unreadable estado']) {
-  test('review 2.1: keeps a listed project mark with ' + unavailable, async () => {
+  test('review 2.1: ' + (unavailable === 'unreadable estado' ? 'keeps' : 'closes as caida') + ' a listed project mark with ' + unavailable, async () => {
     const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
     const item = mockItem(alphaQuestion)
     const run = join(env.alpha, '.git/supervisar/run')
     if (unavailable === 'missing directory') renameSync(env.alpha, env.alpha + '-offline')
     else if (unavailable === 'null estado') renameSync(run, run + '-offline')
     else sourceState(env, { ...fixture.alpha, questions: 1 })
-    env.botResponses({ ...openHome, 'item:9': { result: item } })
+    env.botResponses({ ...openHome, 'item:9': { result: item }, send: sendOk })
     const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
     try {
       await worker.request('bot', { away: true })
-      assert.ok(env.host.data().storage[key])
-      assert.equal(commands(env, '--item').length, 0)
-
-      if (unavailable === 'missing directory') renameSync(env.alpha + '-offline', env.alpha)
-      else if (unavailable === 'null estado') renameSync(run + '-offline', run)
-      else sourceState(env, fixture.alpha)
-      await worker.request('bot', { away: true })
-      assert.equal(commands(env, 'handoff').length, 0)
+      if (unavailable === 'unreadable estado') {
+        assert.ok(env.host.data().storage[key])
+        assert.equal(commands(env, '--item').length, 0)
+        sourceState(env, fixture.alpha)
+        await worker.request('bot', { away: true })
+        assert.equal(commands(env, 'handoff').length, 0)
+      } else {
+        assert.equal(env.host.data().storage[key], undefined)
+        assert.equal(commands(env, '--item').length, 1)
+        assert.match(commands(env, '--item')[0].body ?? '', /caida/)
+      }
     } finally {
       await worker.deactivate()
       env.cleanup()
@@ -1934,7 +1938,7 @@ for (const unavailable of ['missing directory', 'null estado', 'unreadable estad
 
 for (const createFails of [true, false]) {
   const failure = createFails ? 'terminal creation fails' : 'reply exits nonzero and terminal close fails'
-  test('review 2.2: reports fallo_envio when ' + failure, async () => {
+  test('review 2.2: reports ' + (createFails ? 'respuesta_sin_confirmar' : 'fallo_envio') + ' when ' + failure, async () => {
     const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
     env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
     if (createFails) env.beforeSend(() => { throw new Error('fixture: terminal creation failed') })
@@ -1946,10 +1950,15 @@ for (const createFails of [true, false]) {
     try {
       const status = await worker.request('bot', { away: false })
       assert.equal(env.readCommands().length, createFails ? 0 : 1)
-      assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'fallo_envio' }])
-      assert.equal(commands(env, '--item').length, 1)
-      assert.match(commands(env, '--item')[0].body ?? '', /fallo_envio/)
-      const code = createFails ? 'terminal_host_error' : 'terminal_close_failed'
+      if (createFails) {
+        assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
+        assert.equal(commands(env, '--item').length, 0)
+      } else {
+        assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'fallo_envio' }])
+        assert.equal(commands(env, '--item').length, 1)
+        assert.match(commands(env, '--item')[0].body ?? '', /fallo_envio/)
+      }
+      const code = createFails ? 'terminal_host_error' : 'orca_command_failed'
       assert.ok(worker.logs.some(line => line.includes('"event":"bot.answer"') && line.includes('"code":"' + code + '"')))
     } finally {
       await worker.deactivate()
@@ -1976,5 +1985,205 @@ test('review 2.4: attempts only one restart when the first restart and handoff f
   } finally {
     await worker.deactivate()
     env.cleanup()
+  }
+})
+
+for (const unavailable of ['missing directory', 'null estado', 'non-local', 'non-git'] as const) {
+  test('review 3.1: starts retention, expires after 24h, and notes caida when readable for listed ' + unavailable + ' project', async () => {
+    const options = {
+      ...(unavailable === 'non-local' && { alphaHost: 'ssh:dev' }),
+      ...(unavailable === 'non-git' && { alphaKind: 'folder' }),
+      storage: { [key]: markFor(alphaQuestion, { item: 9 }) }
+    }
+    const env = setupPanelEnv(undefined, false, true, options)
+    const run = join(env.alpha, '.git/supervisar/run')
+    if (unavailable === 'missing directory') renameSync(env.alpha, env.alpha + '-offline')
+    else if (unavailable === 'null estado') renameSync(run, run + '-offline')
+    const oversized = mockItem(alphaQuestion)
+    oversized.item.description += '\n' + 'á'.repeat(23000)
+    env.botResponses({ ...openHome, 'item:9': { result: oversized } })
+    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    try {
+      await worker.request('bot', { away: true })
+      const stamped = env.host.data().storage[key] as { closedAt?: number } | undefined
+      assert.equal(typeof stamped?.closedAt, 'number')
+      assert.equal(commands(env, '--item').length, 0)
+
+      env.botResponses({ ...openHome, 'item:9': { result: mockItem(alphaQuestion) }, send: sendOk })
+      await worker.request('bot', { away: true })
+      assert.equal(env.host.data().storage[key], undefined)
+      assert.equal(commands(env, '--item').length, 1)
+      assert.match(commands(env, '--item')[0].body ?? '', /caida/)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+
+  test('review 3.1: drops expired mark after 24h for listed ' + unavailable + ' project when item stays unreadable', async () => {
+    const options = {
+      ...(unavailable === 'non-local' && { alphaHost: 'ssh:dev' }),
+      ...(unavailable === 'non-git' && { alphaKind: 'folder' }),
+      storage: { [key]: markFor(alphaQuestion, { item: 9, closedAt: Date.now() - 24 * hour }) }
+    }
+    const env = setupPanelEnv(undefined, false, true, options)
+    const run = join(env.alpha, '.git/supervisar/run')
+    if (unavailable === 'missing directory') renameSync(env.alpha, env.alpha + '-offline')
+    else if (unavailable === 'null estado') renameSync(run, run + '-offline')
+    const oversized = mockItem(alphaQuestion)
+    oversized.item.description += '\n' + 'á'.repeat(23000)
+    env.botResponses({ ...openHome, 'item:9': { result: oversized } })
+    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    try {
+      await worker.request('bot', { away: true })
+      assert.equal(env.host.data().storage[key], undefined)
+      assert.equal(commands(env, '--item').length, 0)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+test('review 3.1: expires listed non-local project mark after 24h when no workspace is available', async () => {
+  const env = setupPanelEnv(undefined, false, true, {
+    alphaHost: 'ssh:dev',
+    emptyWorkspaces: true,
+    storage: { [key]: markFor(alphaQuestion, { item: 9 }) }
+  })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('bot', { away: true })
+    assert.equal(typeof (env.host.data().storage[key] as { closedAt?: number } | undefined)?.closedAt, 'number')
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+  const expiredEnv = setupPanelEnv(undefined, false, true, {
+    alphaHost: 'ssh:dev',
+    emptyWorkspaces: true,
+    storage: { [key]: markFor(alphaQuestion, { item: 9, closedAt: Date.now() - 24 * hour }) }
+  })
+  const expiredWorker = await mountWorker(fixtureWorker(expiredEnv.root), { host: expiredEnv.host })
+  try {
+    await expiredWorker.request('bot', { away: true })
+    assert.equal(expiredEnv.host.data().storage[key], undefined)
+  } finally {
+    await expiredWorker.deactivate()
+    expiredEnv.cleanup()
+  }
+})
+
+test('review 3.2: treats terminal.create failure during bot reply as respuesta_sin_confirmar without item note', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
+  env.beforeSend(() => { throw new Error('fixture: terminal creation failed') })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const status = await worker.request('bot', { away: false })
+    assert.equal(env.readCommands().length, 0)
+    assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
+    assert.equal(commands(env, '--item').length, 0)
+    assert.ok(worker.logs.some(line => line.includes('"event":"bot.answer"') && line.includes('"code":"terminal_host_error"')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('review 3.2: treats unknown non-orca_command_failed reply error as respuesta_sin_confirmar and pre-terminal error as fallo_envio', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
+  // Simulate an unexpected error thrown during sendPanelResponse after terminal creation
+  env.beforeSend(() => { throw Object.assign(new TypeError('unexpected failure after terminal request'), { code: undefined }) })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const status = await worker.request('bot', { away: false })
+    assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
+    assert.equal(commands(env, '--item').length, 0)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+  // Pre-terminal failure in sendPanelResponse (before terminal.create) is marked beforeTerminal
+  await assert.rejects(
+    () => fuentes.sendPanelResponse(
+      { host: { call: () => { throw new Error('unexpected host call') } }, log: () => {}, panels: { post: () => {} } } as unknown as OrcaWorkerApi,
+      'local-folder', new Set(), 'resuelta', 'msg_alpha', undefined, undefined, () => {}
+    ),
+    (err: unknown) => err instanceof fuentes.SourceError && err.code === 'missing_supervisor_run' && err.beforeTerminal === true && err.uncertainDelivery === false
+  )
+
+  // botRelay treats beforeTerminal errors as fallo_envio and unknown errors as respuesta_sin_confirmar
+  for (const beforeTerminal of [true, false]) {
+    const relayEnv = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+    relayEnv.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
+    const relay = botRelay(
+      {
+        host: {
+          call: async (method: string, params: unknown) => {
+            if (method === 'storage.get') return { value: relayEnv.host.data().storage[(params as { key: string }).key] ?? null }
+            if (method === 'storage.set') {
+              const { key: k, value } = params as { key: string; value: JsonValue }
+              relayEnv.host.data().storage[k] = value
+              return {}
+            }
+            if (method === 'storage.delete') {
+              delete relayEnv.host.data().storage[(params as { key: string }).key]
+              return {}
+            }
+            if (method === 'storage.keys') return { keys: Object.keys(relayEnv.host.data().storage) }
+            if (method === 'terminal.create') {
+              const { title, command } = params as { title: string; command: string }
+              return { terminalId: (() => {
+                const id = 'term_tmp_' + Math.random().toString(16).slice(2, 8)
+                const lines = runFixtureCommand(command, relayEnv.root, join(relayEnv.root, 'bin'))
+                ;(relayEnv as unknown as { _terms?: Map<string, string[]> })._terms ??= new Map()
+                ;(relayEnv as unknown as { _terms: Map<string, string[]> })._terms.set(id, lines)
+                assert.equal(title, 'Supervisar · bot')
+                return id
+              })() }
+            }
+            if (method === 'terminal.read') {
+              return { lines: (relayEnv as unknown as { _terms: Map<string, string[]> })._terms.get((params as { terminalId: string }).terminalId)!, truncated: false }
+            }
+            if (method === 'terminal.close') return { closed: true }
+            throw new Error('unexpected host call: ' + method)
+          }
+        },
+        log: () => {},
+        panels: { post: () => {} }
+      } as unknown as OrcaWorkerApi,
+      new Set(),
+      async () => {
+        const err = new fuentes.SourceError('orca orchestration reply', 'pre_terminal_error', 'pre-terminal failure')
+        err.beforeTerminal = beforeTerminal
+        throw err
+      },
+      () => { throw new Error('unexpected readState') },
+      new Set()
+    )
+    try {
+      await relay.refresh({
+        view: { projects: [{ id: 'alpha', name: 'alpha', questions: [alphaQuestion], conflicts: [], caidos: [] }], incomplete: false },
+        settings: {},
+        watched: [],
+        workspaceId: 'local-folder',
+        unreadable: new Set(),
+        projects: [],
+        mail: [],
+        complete: true
+      }, 'run_test')
+      if (beforeTerminal) {
+        assert.deepEqual(relay.status().pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'fallo_envio' }])
+        assert.equal(commands(relayEnv, '--item').length, 1)
+        assert.match(commands(relayEnv, '--item')[0].body ?? '', /fallo_envio/)
+      } else {
+        assert.deepEqual(relay.status().pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
+        assert.equal(commands(relayEnv, '--item').length, 0)
+      }
+    } finally {
+      relayEnv.cleanup()
+    }
   }
 })

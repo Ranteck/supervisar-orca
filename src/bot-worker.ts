@@ -181,7 +181,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         throw new SourceError(operation, 'invalid_bot_settings', 'La configuración del bot no es válida.')
       }
       const thresholdMs = threshold * minute
-      const { workspaceId, view, unreadable, listed } = source
+      const { workspaceId, view, unreadable } = source
       const projects = new Map(view.projects.filter(project => !unreadable.has(project.id)).map(project => [project.id, project]))
       const open = new Map<string, { question: Question; project: string; name: string }>()
       for (const project of projects.values()) {
@@ -200,7 +200,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       }
       if (!workspaceId) {
         for (const mark of marks.values()) {
-          if (!listed.has(mark.project)) {
+          if (!projects.has(mark.project) && !unreadable.has(mark.project)) {
             if (mark.closedAt !== undefined && now >= mark.closedAt + retention) await drop(mark.msgId)
             else if (mark.closedAt === undefined) await save({ ...mark, closedAt: now })
           }
@@ -274,7 +274,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
 
       for (const initial of stored) {
         let mark = initial
-        const gone = !listed.has(mark.project)
+        const gone = !projects.has(mark.project) && !unreadable.has(mark.project)
         const row = open.get(mark.msgId)
         const chatItems = mark.chatId ? lists.get(mark.chatId) : undefined
         const itemUnread = (mark.item !== undefined && failedItems.has(mark.item)) ||
@@ -378,11 +378,12 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
               await save(mark = previous)
               failure ??= error
               return now + minute
-            } else if (cause instanceof Error && 'uncertainDelivery' in cause && cause.uncertainDelivery === true) {
-              await save(mark = { ...mark, answer: 'respuesta_sin_confirmar' })
-            } else {
+            } else if (error.code === 'orca_command_failed' ||
+              (cause instanceof Error && 'beforeTerminal' in cause && cause.beforeTerminal === true)) {
               note = 'fallo_envio'
               await save(mark = { ...mark, answer: 'rechazada', reason: note })
+            } else {
+              await save(mark = { ...mark, answer: 'respuesta_sin_confirmar' })
             }
           }
           if (result && 'busy' in result) await save(mark = previous)

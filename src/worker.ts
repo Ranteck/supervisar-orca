@@ -20,6 +20,7 @@ let stop: (() => Promise<void>) | undefined
 
 class PanelError extends Error {
   answerAttempted = false
+  beforeTerminal = false
   uncertainDelivery = false
   constructor(
     readonly code: HostErrorCode,
@@ -43,6 +44,7 @@ function toPanelError(cause: unknown, fallbackOperation: string, fallbackMessage
       ? 'invalid_params'
       : cause.code === 'terminal_timeout' ? 'timeout' : 'action_failed'
     const error = new PanelError(code, cause.message, cause.code, cause.operation, cause)
+    error.beforeTerminal = cause.beforeTerminal
     error.uncertainDelivery = cause.uncertainDelivery
     return error
   }

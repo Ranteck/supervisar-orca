@@ -341,6 +341,7 @@ print(batch + "_0_END", frame(batch + "_0", result))
 print(batch + "_END 0", flush=True)`
 
 export class SourceError extends Error {
+  beforeTerminal = false
   uncertainDelivery = false
   constructor(readonly operation: string, readonly code: string, message: string, cause?: unknown) {
     super(message, { cause })
@@ -675,7 +676,9 @@ async function runOrcaCommand(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
   title: string, prefix: string, operation: string, args: string[],
   onSuccess?: () => Promise<unknown>,
-  onUncertain?: () => void
+  onUncertain?: () => void,
+  onCreateAttempt?: () => void,
+  onNonZero?: () => void
 ): Promise<number> {
   const marker = prefix + '_' + randomUUID().replaceAll('-', '')
   const command = 'sh -c ' + quote(args.map(quote).join(' ') + ' >/dev/null 2>&1; printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
@@ -693,8 +696,9 @@ async function runOrcaCommand(
     }
     // Record delivery before cleanup, whose failure cannot undo a successful send.
     if (batch.exitCode === 0 && onSuccess) await onSuccess()
+    else if (batch.exitCode !== 0) onNonZero?.()
     return batch.exitCode
-  })
+  }, onCreateAttempt)
 }
 
 export async function sendWake(
@@ -712,18 +716,20 @@ export async function sendPanelResponse(
   onDelivered: () => void
 ): Promise<SourceError | undefined> {
   const operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
-  if (action === 'resuelta' && !supervisorRun) {
-    throw new SourceError(operation, 'missing_supervisor_run', 'No se encontró el supervisor del proyecto.')
-  }
-  const replyBody = body ?? ''
-  const args = action === 'reply'
-    ? ['orca', 'orchestration', 'reply', '--id', msgId,
-        ...(replyBody.startsWith('-') ? ['--body=' + replyBody] : ['--body', replyBody])]
-    : ['orca', 'orchestration', 'send', '--to', 'run:' + supervisorRun, '--subject', 'decisión: ' + msgId, '--body', 'ya resuelta (panel)']
   let delivered = false
+  let terminalRequested = false
   let uncertain = false
+  let failedExit = false
   let exitCode: number
   try {
+    if (action === 'resuelta' && !supervisorRun) {
+      throw new SourceError(operation, 'missing_supervisor_run', 'No se encontró el supervisor del proyecto.')
+    }
+    const replyBody = body ?? ''
+    const args = action === 'reply'
+      ? ['orca', 'orchestration', 'reply', '--id', msgId,
+          ...(replyBody.startsWith('-') ? ['--body=' + replyBody] : ['--body', replyBody])]
+      : ['orca', 'orchestration', 'send', '--to', 'run:' + supervisorRun, '--subject', 'decisión: ' + msgId, '--body', 'ya resuelta (panel)']
     exitCode = await runOrcaCommand(
       orca, workspaceId, own,
       action === 'reply' ? 'Supervisar · respuesta' : 'Supervisar · resuelta',
@@ -732,11 +738,24 @@ export async function sendPanelResponse(
         onDelivered()
         delivered = true
       },
-      () => { uncertain = true }
+      () => { uncertain = true },
+      () => { terminalRequested = true; uncertain = true },
+      () => { failedExit = true }
     )
   } catch (cause) {
     if (delivered && cause instanceof SourceError && cause.code === 'terminal_close_failed') return cause
-    if (uncertain && cause instanceof SourceError) cause.uncertainDelivery = true
+    if (failedExit && cause instanceof SourceError && cause.code === 'terminal_close_failed') {
+      throw new SourceError(
+        operation,
+        'orca_command_failed',
+        action === 'reply'
+          ? 'No se pudo enviar la respuesta en Orca.'
+          : 'No se pudo marcar la pregunta como resuelta en Orca.',
+        cause
+      )
+    }
+    if (!terminalRequested && cause instanceof SourceError) cause.beforeTerminal = true
+    else if (uncertain && cause instanceof SourceError) cause.uncertainDelivery = true
     throw cause
   }
   if (exitCode !== 0) {
@@ -752,13 +771,15 @@ export async function sendPanelResponse(
 
 async function withTemporaryTerminal<T>(
   orca: OrcaWorkerApi, workspaceId: string, title: string, command: string,
-  own: Set<string>, read: (terminalId: string) => Promise<T>
+  own: Set<string>, read: (terminalId: string) => Promise<T>,
+  onCreateAttempt?: () => void
 ): Promise<T> {
   let operation = 'abrir terminal temporal'
   let terminalId: string | undefined
   let failure: unknown
   try {
-    ({ terminalId } = await orca.host.call('terminal.create', { workspaceId, title, command }))
+    onCreateAttempt?.()
+    ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId, title, command }))
     own.add(terminalId)
     operation = 'leer terminal temporal'
     return await read(terminalId)
@@ -787,7 +808,7 @@ async function loadHostContext(orca: OrcaWorkerApi, includeStatus: boolean) {
   ])
   const local = listedProjects.filter(project => project.kind === 'git' && project.hostId === 'local')
   const workspace = workspaces.find(w => w.hostId === 'local' || (w.hostId === null && w.kind === 'folder'))
-  return { listedProjects, local, truncated, settings, workspaces, workspaceTruncated, statusTruncated, workspace }
+  return { local, truncated, settings, workspaces, workspaceTruncated, statusTruncated, workspace }
 }
 
 const closureReasons = ['answered', 'resolved', 'closed', 'superseded', 'replaced', 'missing_tab', 'archived', 'fallen'] as const
@@ -834,12 +855,11 @@ type SourceIssue = { operation: string; code: string }
 
 export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], skipped: SourceIssue[], own: Set<string>, estadoPath: string) {
   const view: Snapshot = { projects: [], incomplete: false }
-  const { listedProjects, local, truncated, settings, workspaces, workspaceTruncated, statusTruncated, workspace } = await loadHostContext(orca, true)
+  const { local, truncated, settings, workspaces, workspaceTruncated, statusTruncated, workspace } = await loadHostContext(orca, true)
   view.incomplete = truncated || workspaceTruncated
   const watched = workspaces.filter(w => w.hostId === 'local' && local.some(p => p.id === w.projectId))
   const unreadable = new Set<string>()
-  const listed = new Set(listedProjects.map(project => project.id))
-  if (!local.length) return { view, settings, watched, workspaceId: workspace?.id, unreadable, listed, projects: [], mail: [], complete: !view.incomplete }
+  if (!local.length) return { view, settings, watched, workspaceId: workspace?.id, unreadable, projects: [], mail: [], complete: !view.incomplete }
   const watch = watched.length > 0
 
   const batch = await (async () => {
@@ -889,6 +909,6 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
       failures.push({ operation: 'leer bandeja del vigía', code: error instanceof SourceError ? error.code : 'invalid_mail' })
     }
   }
-  return { view, settings, watched, workspaceId: workspace?.id, unreadable, listed, projects, mail,
+  return { view, settings, watched, workspaceId: workspace?.id, unreadable, projects, mail,
     complete: !view.incomplete && !statusTruncated && !failures.length }
 }
