@@ -755,7 +755,7 @@ export async function sendPanelResponse(
       )
     }
     if (!terminalRequested && cause instanceof SourceError) cause.beforeTerminal = true
-    else if (uncertain && cause instanceof SourceError) cause.uncertainDelivery = true
+    else if (uncertain && cause instanceof SourceError && !cause.beforeTerminal) cause.uncertainDelivery = true
     throw cause
   }
   if (exitCode !== 0) {
@@ -769,6 +769,8 @@ export async function sendPanelResponse(
   }
 }
 
+const definiteTerminalErrors = new Set(['not_permitted', 'capability_denied', 'unavailable', 'invalid_argument'])
+
 async function withTemporaryTerminal<T>(
   orca: OrcaWorkerApi, workspaceId: string, title: string, command: string,
   own: Set<string>, read: (terminalId: string) => Promise<T>,
@@ -779,7 +781,16 @@ async function withTemporaryTerminal<T>(
   let failure: unknown
   try {
     onCreateAttempt?.()
-    ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId, title, command }))
+    try {
+      ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId, title, command }))
+    } catch (cause) {
+      const error = cause instanceof SourceError ? cause : new SourceError(operation, 'terminal_host_error',
+        'Orca no pudo ' + operation + '.', cause)
+      const hostCode = cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string'
+        ? cause.code : undefined
+      if (hostCode && definiteTerminalErrors.has(hostCode)) error.beforeTerminal = true
+      throw error
+    }
     own.add(terminalId)
     operation = 'leer terminal temporal'
     return await read(terminalId)

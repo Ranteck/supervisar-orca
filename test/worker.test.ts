@@ -1689,15 +1689,15 @@ test('review 1: a removed project closes its linked item as caida, keeps the mar
     await worker.request('bot', { away: false })
     const kept = env.host.data().storage[key] as { closedAt?: number; noted?: boolean } | undefined
     assert.equal(typeof kept?.closedAt, 'number')
-    assert.equal(kept?.noted, true)
-    assert.deepEqual(commands(env, '--item').map(call => call.args[7]), ['9'])
-    assert.match(commands(env, '--item')[0].body ?? '', /caida/)
+    assert.equal(kept?.noted, undefined)
+    assert.equal(commands(env, '--item').length, 0)
     assert.ok(worker.logs.every(line => !line.includes('unknown_project')))
 
     mock.timers.tick(24 * hour)
     await worker.request('bot', { away: false })
     assert.equal(env.host.data().storage[key], undefined)
-    assert.equal(commands(env, '--item').length, 1)
+    assert.deepEqual(commands(env, '--item').map(call => call.args[7]), ['9'])
+    assert.match(commands(env, '--item')[0].body ?? '', /caida/)
   } finally {
     await worker.deactivate()
     mock.timers.reset()
@@ -1891,14 +1891,14 @@ for (const noWorkspace of [false, true]) {
       await worker.request('bot', { away: false })
       const kept = env.host.data().storage[key] as { closedAt?: number; noted?: boolean } | undefined
       assert.equal(typeof kept?.closedAt, 'number')
-      assert.equal(kept?.noted, true)
-      assert.equal(commands(env, '--item').length, 1)
-      assert.match(commands(env, '--item')[0].body ?? '', /caida/)
+      assert.equal(kept?.noted, undefined)
+      assert.equal(commands(env, '--item').length, 0)
 
       mock.timers.tick(24 * hour)
       await worker.request('bot', { away: false })
       assert.equal(env.host.data().storage[key], undefined)
       assert.equal(commands(env, '--item').length, 1)
+      assert.match(commands(env, '--item')[0].body ?? '', /caida/)
     } finally {
       await worker.deactivate()
       mock.timers.reset()
@@ -1949,20 +1949,19 @@ for (const unavailable of ['missing directory', 'null estado', 'unreadable estad
       } else {
         const noted = env.host.data().storage[key] as { closedAt?: number; noted?: boolean } | undefined
         assert.equal(typeof noted?.closedAt, 'number')
-        assert.equal(noted?.noted, true)
-        assert.equal(commands(env, '--item').length, 1)
-        assert.match(commands(env, '--item')[0].body ?? '', /caida/)
+        assert.equal(noted?.noted, undefined)
+        assert.equal(commands(env, '--item').length, 0)
 
         mock.timers.tick(23 * hour)
         await worker.request('bot', { away: true })
         assert.ok(env.host.data().storage[key])
-        assert.equal(commands(env, '--item').length, 1)
+        assert.equal(commands(env, '--item').length, 0)
 
         if (unavailable === 'missing directory') renameSync(env.alpha + '-offline', env.alpha)
         else renameSync(run + '-offline', run)
         await worker.request('bot', { away: true })
         assert.equal(commands(env, '--chat').length, 0)
-        assert.equal(commands(env, 'handoff').length, 1)
+        assert.equal(commands(env, 'handoff').length, 0)
         assert.ok(env.host.data().storage[key])
 
         if (unavailable === 'missing directory') renameSync(env.alpha, env.alpha + '-offline')
@@ -1973,6 +1972,7 @@ for (const unavailable of ['missing directory', 'null estado', 'unreadable estad
         await worker.request('bot', { away: true })
         assert.equal(env.host.data().storage[key], undefined)
         assert.equal(commands(env, '--item').length, 1)
+        assert.match(commands(env, '--item')[0].body ?? '', /caida/)
       }
     } finally {
       await worker.deactivate()
@@ -2089,14 +2089,14 @@ for (const unavailable of ['missing directory', 'null estado', 'non-local', 'non
       await worker.request('bot', { away: true })
       const kept = env.host.data().storage[key] as { closedAt?: number; noted?: boolean } | undefined
       assert.equal(kept?.closedAt, stamped?.closedAt)
-      assert.equal(kept?.noted, true)
-      assert.equal(commands(env, '--item').length, 1)
-      assert.match(commands(env, '--item')[0].body ?? '', /caida/)
+      assert.equal(kept?.noted, undefined)
+      assert.equal(commands(env, '--item').length, 0)
 
       mock.timers.tick(24 * hour)
       await worker.request('bot', { away: true })
       assert.equal(env.host.data().storage[key], undefined)
       assert.equal(commands(env, '--item').length, 1)
+      assert.match(commands(env, '--item')[0].body ?? '', /caida/)
     } finally {
       await worker.deactivate()
       mock.timers.reset()
@@ -2270,4 +2270,152 @@ test('review 3.2: treats unknown non-orca_command_failed reply error as respuest
       relayEnv.cleanup()
     }
   }
+})
+
+test('review 4.1: offline project for one cycle stays open and delivers choice on return, and notes caida only at 24h expiry', async () => {
+  const origin = Date.now()
+  mock.timers.enable({ apis: ['Date'], now: origin })
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  const openItem = mockItem(alphaQuestion, 'home', 9)
+  env.botResponses({ ...openHome, 'item:9': { result: openItem }, send: sendOk })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    // Offline for one cycle: no --item caida, no new handoff, mark keeps closedAt without reason/noted.
+    renameSync(env.alpha, env.alpha + '-offline')
+    await worker.request('bot', { away: true })
+    assert.equal(commands(env, '--item').length, 0)
+    assert.equal(commands(env, 'handoff').length, 0)
+    const offlineMark = env.host.data().storage[key] as { closedAt?: number; reason?: string; noted?: boolean } | undefined
+    assert.equal(typeof offlineMark?.closedAt, 'number')
+    assert.equal(offlineMark?.reason, undefined)
+    assert.equal(offlineMark?.noted, undefined)
+
+    // Project returns before 24h: no --item, no new handoff, mark restored, and subsequent choice is sent.
+    renameSync(env.alpha + '-offline', env.alpha)
+    await worker.request('bot', { away: true })
+    assert.equal(commands(env, '--item').length, 0)
+    assert.equal(commands(env, 'handoff').length, 0)
+    const restoredMark = env.host.data().storage[key] as { closedAt?: number; reason?: string; noted?: boolean } | undefined
+    assert.equal(restoredMark?.closedAt, undefined)
+    assert.equal(restoredMark?.reason, undefined)
+    assert.equal(restoredMark?.noted, undefined)
+
+    env.botResponses({ ...openHome, 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
+    await worker.request('bot', { away: false })
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV']])
+    assert.equal((env.host.data().storage[key] as { answer?: string } | undefined)?.answer, 'respondida')
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    env.cleanup()
+  }
+
+  // Offline for 24h: no caida before expiry, one caida note at expiry right before dropping the mark.
+  const expiryOrigin = Date.now()
+  mock.timers.enable({ apis: ['Date'], now: expiryOrigin })
+  const expiredEnv = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  expiredEnv.botResponses({ ...openHome, 'item:9': { result: mockItem(alphaQuestion) }, send: sendOk })
+  renameSync(expiredEnv.alpha, expiredEnv.alpha + '-offline')
+  const expiredWorker = await mountWorker(fixtureWorker(expiredEnv.root), { host: expiredEnv.host })
+  try {
+    await expiredWorker.request('bot', { away: true })
+    assert.equal(commands(expiredEnv, '--item').length, 0)
+    assert.ok(expiredEnv.host.data().storage[key])
+
+    mock.timers.tick(23 * hour)
+    await expiredWorker.request('bot', { away: true })
+    assert.equal(commands(expiredEnv, '--item').length, 0)
+    assert.ok(expiredEnv.host.data().storage[key])
+
+    mock.timers.tick(hour)
+    await expiredWorker.request('bot', { away: true })
+    assert.equal(commands(expiredEnv, '--item').length, 1)
+    assert.match(commands(expiredEnv, '--item')[0].body ?? '', /caida/)
+    assert.equal(expiredEnv.host.data().storage[key], undefined)
+  } finally {
+    await expiredWorker.deactivate()
+    mock.timers.reset()
+    expiredEnv.cleanup()
+  }
+})
+
+test('review 4.1: project returning after closing while offline reads real closure reason instead of keeping caida', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  env.botResponses({ ...openHome, 'item:9': { result: mockItem(alphaQuestion) }, send: sendOk })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    renameSync(env.alpha, env.alpha + '-offline')
+    await worker.request('bot', { away: true })
+    assert.equal(commands(env, '--item').length, 0)
+
+    renameSync(env.alpha + '-offline', env.alpha)
+    sourceState(env, closedAlpha)
+    await worker.request('bot', { away: true })
+    assert.equal(commands(env, '--item').length, 1)
+    assert.match(commands(env, '--item')[0].body ?? '', /'respondida'/)
+    assert.equal((env.host.data().storage[key] as { reason?: string } | undefined)?.reason, 'respondida')
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+for (const hostCode of ['not_permitted', 'capability_denied', 'unavailable', 'invalid_argument'] as const) {
+  test('review 4.2: treats definite terminal.create host rejection ' + hostCode + ' as fallo_envio with item note', async () => {
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+    env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
+    env.beforeSend(() => { throw Object.assign(new Error('host rejected: ' + hostCode), { code: hostCode }) })
+    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    try {
+      const status = await worker.request('bot', { away: false })
+      assert.equal(env.readCommands().length, 0)
+      assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'fallo_envio' }])
+      assert.equal(commands(env, '--item').length, 1)
+      assert.match(commands(env, '--item')[0].body ?? '', /fallo_envio/)
+      assert.ok(worker.logs.some(line => line.includes('"event":"bot.answer"') && line.includes('"code":"terminal_host_error"')))
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+for (const hostCode of ['timeout', 'rate_limited'] as const) {
+  test('review 4.2: keeps terminal.create ' + hostCode + ' as respuesta_sin_confirmar without item note', async () => {
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+    env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
+    env.beforeSend(() => { throw Object.assign(new Error('host error: ' + hostCode), { code: hostCode }) })
+    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    try {
+      const status = await worker.request('bot', { away: false })
+      assert.equal(env.readCommands().length, 0)
+      assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
+      assert.equal(commands(env, '--item').length, 0)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+test('review 4.2: treats definite host error during terminal.read after terminal.create as uncertainDelivery', async () => {
+  await assert.rejects(
+    () => fuentes.sendPanelResponse(
+      {
+        host: {
+          call: async (method: string) => {
+            if (method === 'terminal.create') return { terminalId: 'term_tmp_1' }
+            if (method === 'terminal.read') throw Object.assign(new Error('unavailable during read'), { code: 'unavailable' })
+            if (method === 'terminal.close') return { closed: true }
+            throw new Error('unexpected host call: ' + method)
+          }
+        },
+        log: () => {},
+        panels: { post: () => {} }
+      } as unknown as OrcaWorkerApi,
+      'local-folder', new Set(), 'reply', 'msg_alpha', 'a) CSV', undefined, () => {}
+    ),
+    (err: unknown) => err instanceof fuentes.SourceError && err.code === 'terminal_host_error' &&
+      err.beforeTerminal === false && err.uncertainDelivery === true
+  )
 })

@@ -200,7 +200,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       }
       if (!workspaceId) {
         for (const mark of marks.values()) {
-          if (!projects.has(mark.project) && !unreadable.has(mark.project)) {
+          if (!projects.has(mark.project)) {
             if (mark.closedAt !== undefined && now >= mark.closedAt + retention) await drop(mark.msgId)
             else if (mark.closedAt === undefined) await save({ ...mark, closedAt: now })
           } else if (open.has(mark.msgId) && mark.closedAt !== undefined) {
@@ -276,13 +276,13 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
 
       for (const initial of stored) {
         let mark = initial
-        const gone = !projects.has(mark.project) && !unreadable.has(mark.project)
+        const gone = !projects.has(mark.project)
         const row = open.get(mark.msgId)
         const chatItems = mark.chatId ? lists.get(mark.chatId) : undefined
         const itemUnread = (mark.item !== undefined && failedItems.has(mark.item)) ||
           (mark.item === undefined && mark.chatId && !chatItems) ||
           Boolean(chatItems?.some(item => failedItems.has(item.number) && canAnswer(item, mark)))
-        if (!gone && (!projects.has(mark.project) || itemUnread)) {
+        if (!gone && itemUnread) {
           unreadMarks.add(mark.msgId)
           if (mark.state === 'enviado' && now < mark.at + ITEM_WAIT) awaiting.add(mark.msgId)
           continue
@@ -313,9 +313,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const provisionalReason = !answer && mark.reason === 'opcion_invalida'
         if (answer === 'respondiendo' && answered.has(mark.msgId)) answer = 'respondida'
         if (gone) {
-          reason = 'caida'
           closedAt ??= now
-        } else if (closed && (closedAt === undefined || answer === 'respondiendo' || provisionalReason)) {
+          if (now >= closedAt + retention) reason = 'caida'
+        } else if (closed && (closedAt === undefined || answer === 'respondiendo' || provisionalReason ||
+          (!mark.reason && answer !== 'respondida'))) {
           operation = 'leer estado'
           const latest = await readState(mark.project, mark.msgId)
           // A newer report can have reopened the question while this cycle was reading items.
@@ -324,7 +325,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             ? 'conflict' : latest.closedQuestion?.reason
           if (answer === 'respondiendo') answer = closure === 'answered' ? 'respondida' : 'respuesta_sin_confirmar'
           reason = statusReason(closure)
-          closedAt ??= now
+          if (closedAt === undefined || !mark.reason || provisionalReason) closedAt = now
         } else if (!closed) {
           closedAt = undefined
           if (answer === 'respondiendo') answer = 'respuesta_sin_confirmar'
@@ -348,7 +349,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         let newlyRejected = false
         const expired = closedAt !== undefined && now >= closedAt + retention
         if (gone) {
-          if (item && linked && !expired && !isClosed(item)) note = reason
+          if (item && linked && expired && !isClosed(item)) note = reason
         } else if (item && linked && closed && !expired && mark.answer !== 'respondida' && mark.answer !== 'respuesta_sin_confirmar') {
           const owner = ownerEvent(item)
           const closureReason = reason ?? mark.reason
