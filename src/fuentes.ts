@@ -208,6 +208,10 @@ def bot_event(event):
     data = checked(event["data"], dict)
     mapped = dict(id=checked(event["id"], str), kind=checked(event["kind"], str),
                   actor=checked(event["actor"]["kind"], str))
+    if mapped["kind"] == "made":
+        for field in ("title", "description"):
+            if field in data:
+                mapped[field] = checked(data[field], str)
     if data.get("ask") is not None:
         questions = checked(data["ask"]["questions"], list)
         if len(questions) == 1:
@@ -251,6 +255,8 @@ def list_items(opts):
     items, cursors, page_args = [], set(), args
     while True:
         page = cli(page_args)
+        if page.get("truncated"):
+            raise ValueError("truncated item list")
         items.extend(bot_item(item) for item in checked(page["items"], list))
         cursor = page.get("nextCursor")
         if cursor is None:
@@ -267,29 +273,46 @@ def show_items(numbers):
         if data is None:
             missing.append(number)
             continue
-        item = bot_item(data["item"], checked(data["events"], list))
+        initial = data["item"]
+        events, seen = [], set()
+        while True:
+            page = checked(data["events"], list)
+            if data.get("truncated"):
+                raise ValueError("truncated event page")
+            if not page:
+                break
+            for event in page:
+                cursor = checked(event["id"], str)
+                if not cursor or cursor in seen:
+                    raise ValueError("invalid event cursor")
+                seen.add(cursor)
+                events.append(event)
+            data = cli(["bot", "item", "show", str(number), *flag("--after", cursor)])
+        item = bot_item(initial, events)
         if item["number"] != number:
             raise ValueError("unexpected item number")
+        if initial.get("lastEventId") and initial["lastEventId"] not in seen:
+            raise ValueError("incomplete event history")
         items.append(item)
     return dict(items=items, missing=missing)
 
-def find_chat(subject):
-    # shortcut: chats no pagina, recorrer su paginación si Orca la incorpora.
-    data = cli(["bot", "chats", *flag("--bot", bot), "--all"])
-    matches = []
-    full_title = "your owner's agent: " + subject
-    for chat in checked(data["chats"], list):
-        title = checked(chat["title"], str)
-        if title.endswith(subject) or (title.endswith("…") and full_title.startswith(title[:-1])):
-            matches.append(dict(id=checked(chat["id"], str), closed=checked(chat["closed"], bool)))
-    return matches[0] if len(matches) == 1 else None
+def home_chat():
+    data = cli(["bot", "chats", *flag("--bot", bot)])
+    matches = [dict(id=checked(chat["id"], str), lastActivityAt=checked(chat["lastActivityAt"], int))
+               for chat in checked(data["chats"], list)
+               if chat.get("home") is True and chat.get("homeOf") == "owner"
+               and checked(chat["closed"], bool) is False]
+    return matches[0] if len(matches) == 1 and matches[0]["id"] not in ("", "new") else None
 
 def perform(params):
     if operation == "orca bot item list":
         return list_items(params)
     if operation == "orca bot item show":
         return show_items(params)
-    return find_chat(params)
+    if operation == "orca bot new-chat":
+        cli(["bot", "new-chat", *flag("--bot", bot)])
+        return None
+    return home_chat()
 `
 
 const botSend = `
@@ -607,13 +630,18 @@ export function readBotItems(
     : runBotCommand(orca, workspaceId, own, 'orca bot item show', bot, opts.numbers)
 }
 
-export async function findBotChat(
-  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, subject: string
-): Promise<{ id: string; open: boolean } | undefined> {
-  const match = await runBotCommand<{ id: string; closed: boolean } | null>(
-    orca, workspaceId, own, 'orca bot chats', bot, subject
-  )
-  return match === null ? undefined : { id: match.id, open: !match.closed }
+export async function homeChat(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string
+): Promise<{ id: string; lastActivityAt: number } | undefined> {
+  return (await runBotCommand<{ id: string; lastActivityAt: number } | null>(
+    orca, workspaceId, own, 'orca bot chats', bot, null
+  )) ?? undefined
+}
+
+export async function restartHome(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string
+): Promise<void> {
+  await runBotCommand(orca, workspaceId, own, 'orca bot new-chat', bot, null)
 }
 
 async function handoffToBot(
@@ -626,6 +654,9 @@ async function handoffToBot(
 export function sendToBot(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, subject: string, brief: string, chat: string
 ): Promise<void> {
+  if (!chat || chat === 'new') {
+    return Promise.reject(new SourceError('orca orchestration send', 'invalid_home_id', 'El identificador del Inicio no es válido.'))
+  }
   return handoffToBot(orca, workspaceId, own, bot, '--chat', chat, subject, brief)
 }
 
@@ -784,6 +815,8 @@ export async function readProjectState(orca: OrcaWorkerApi, projectId: string, m
   }
 }
 
+export type ClosedReason = typeof closureReasons[number] | 'conflict'
+
 type SourceIssue = { operation: string; code: string }
 
 export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], skipped: SourceIssue[], own: Set<string>, estadoPath: string) {
@@ -791,7 +824,8 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
   const { local, truncated, settings, workspaces, workspaceTruncated, statusTruncated, workspace } = await loadHostContext(orca, true)
   view.incomplete = truncated || workspaceTruncated
   const watched = workspaces.filter(w => w.hostId === 'local' && local.some(p => p.id === w.projectId))
-  if (!local.length) return { view, settings, watched, projects: [], mail: [], complete: !view.incomplete }
+  const unreadable = new Set<string>()
+  if (!local.length) return { view, settings, watched, workspaceId: workspace?.id, unreadable, projects: [], mail: [], complete: !view.incomplete }
   const watch = watched.length > 0
 
   const batch = await (async () => {
@@ -814,14 +848,19 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
     const row = { id: project.id, name: project.name, questions: [], conflicts: [], caidos: [] }
     const outcome = result ?? batch.missing
     if (outcome instanceof SourceError) {
+      unreadable.add(project.id)
       failures.push({ operation: outcome.operation, code: outcome.code })
       return [{ ...row, error: outcome.message }]
     }
     try {
-      const { vigia, run: _run, ...panel } = parseReport(record(outcome.value), code => failures.push({ operation: 'interpretar estado', code }))
+      const { vigia, run: _run, ...panel } = parseReport(record(outcome.value), code => {
+        unreadable.add(project.id)
+        failures.push({ operation: 'interpretar estado', code })
+      })
       if (vigia) projects.push({ id: project.id, name: project.name, ...vigia })
       return [{ ...row, ...panel }]
     } catch {
+      unreadable.add(project.id)
       failures.push({ operation: 'interpretar estado', code: 'invalid_report' })
       return [{ ...row, error: 'estado devolvió un informe inválido.' }]
     }
@@ -836,6 +875,6 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
       failures.push({ operation: 'leer bandeja del vigía', code: error instanceof SourceError ? error.code : 'invalid_mail' })
     }
   }
-  return { view, settings, watched, projects, mail,
+  return { view, settings, watched, workspaceId: workspace?.id, unreadable, projects, mail,
     complete: !view.incomplete && !statusTruncated && !failures.length }
 }
