@@ -452,6 +452,9 @@ async function runRealMail(missingRun: boolean, readWake = false) {
       { id: 'msg_worker_st', run_id: 'run_orq', from_handle: 'term_worker', to_handle: 'run:run_orq',
         subject: 'avance', body: 'ok', type: 'status',
         thread_id: null, read: 0, created_at: new Date(now - 30 * minute).toISOString(), delivered_at: null },
+      { id: 'msg_worker_resource_st', run_id: 'run_orq', from_handle: 'term_worker_resource', to_handle: 'run:run_orq',
+        subject: 'avance', body: 'ok', type: 'status',
+        thread_id: null, read: 0, created_at: new Date(now - 30 * minute).toISOString(), delivered_at: null },
       // Old read vigía mail must not push the read_mail frame over the PTY limit.
       ...Array.from({ length: 300 }, (_, n) => ({ id: 'msg_vigia_old_' + n, run_id: 'run_orq', from_handle: 'term_plugin',
         to_handle: 'run:run_orq', subject: 'vigía: orquestador quieto', body: 'run_orq ' + 'x'.repeat(150), type: 'handoff',
@@ -479,11 +482,12 @@ elif args[:2] == ["orchestration", "worker-list"]:
     assert limit == 100 and "--full" in args
     if "--cursor" not in args:
         rows = [{"dispatchId": f"ctx_{n}"} for n in range(100)]
-        page = {"total": 101, "hasMore": True, "nextCursor": "second"}
+        page = {"total": 102, "hasMore": True, "nextCursor": "second"}
     else:
         assert args[args.index("--cursor") + 1] == "second"
-        rows = [{"dispatchId": "ctx_w1", "agentTerminalHandle": "term_worker"}]
-        page = {"total": 101, "hasMore": False}
+        rows = [{"dispatchId": "ctx_w1", "agentTerminalHandle": "term_worker"},
+                {"resource": {"terminalHandle": "term_worker_resource"}}]
+        page = {"total": 102, "hasMore": False}
     print(json.dumps({"ok": True, "result": {"workers": rows, "page": page}}))
 elif args[:2] == ["orchestration", "send"]:
     to = args[args.index("--to") + 1]
