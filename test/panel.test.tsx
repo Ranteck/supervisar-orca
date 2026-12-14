@@ -900,7 +900,7 @@ test('shows all pending bot states and only retries an unconfirmed forward', asy
     }
   } }) })
   try {
-    for (const label of ['Envío sin confirmar', 'Respuesta sin confirmar', 'Elección rechazada', 'Ítem sin chat']) {
+    for (const label of ['Envío sin confirmar', 'Respuesta sin confirmar', 'Elección rechazada', 'Ítem en otro chat']) {
       assert.ok(ui.find({ type: 'Callout', label }), label)
     }
     assert.ok(ui.find({ text: 'Falló el envío.' }))

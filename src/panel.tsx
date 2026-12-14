@@ -135,7 +135,7 @@ const botStates: Record<BotStatus['pending'][number]['state'], { label: string; 
   envio_sin_confirmar: { label: 'Envío sin confirmar', detail: 'El bot todavía no confirmó el ítem.' },
   respuesta_sin_confirmar: { label: 'Respuesta sin confirmar', detail: 'No se pudo confirmar que el orquestador recibió la respuesta.' },
   rechazada: { label: 'Elección rechazada', detail: 'No se pudo enviar la elección.' },
-  sin_chat: { label: 'Ítem sin chat', detail: 'No hay un chat registrado para verificar el ítem.' }
+  sin_chat: { label: 'Ítem en otro chat', detail: 'El ítem apareció en un chat distinto del que recibió la pregunta: respondé en la PC.' }
 }
 
 const botReasons: Record<Reason, string> = {

@@ -82,5 +82,5 @@ chat del bot**. El pedido se guarda y se procesa en una tanda de envíos. El rei
 alguna pregunta todavía espera su ítem. El automático espera además a que pasen 5 minutos sin
 actividad en el Inicio.
 
-Si queda un envío o una respuesta sin confirmar, una elección rechazada o un ítem sin chat, el
+Si queda un envío o una respuesta sin confirmar, una elección rechazada o un ítem que apareció en otro chat, el
 panel lo muestra con su motivo. Para volver a intentar un envío sin confirmar, tocá **Reintentar**.
