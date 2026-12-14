@@ -203,6 +203,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           if (!projects.has(mark.project) && !unreadable.has(mark.project)) {
             if (mark.closedAt !== undefined && now >= mark.closedAt + retention) await drop(mark.msgId)
             else if (mark.closedAt === undefined) await save({ ...mark, closedAt: now })
+          } else if (open.has(mark.msgId) && mark.closedAt !== undefined) {
+            await save({ ...mark, closedAt: undefined, ...(mark.reason === 'caida' && { reason: undefined }) })
           }
         }
         poll = marks.size > 0 || questions.length > 0
@@ -323,18 +325,20 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           if (answer === 'respondiendo') answer = closure === 'answered' ? 'respondida' : 'respuesta_sin_confirmar'
           reason = statusReason(closure)
           closedAt ??= now
-        } else if (!closed && answer === 'respondiendo') {
-          answer = 'respuesta_sin_confirmar'
+        } else if (!closed) {
+          closedAt = undefined
+          if (answer === 'respondiendo') answer = 'respuesta_sin_confirmar'
         }
 
         if (linked) state = 'enviado'
         else if (state === 'enviando' || (mark.item !== undefined && missingItems.has(mark.item)) ||
           (state === 'enviado' && now >= mark.at + ITEM_WAIT)) state = 'envio_sin_confirmar'
-        const previousReason = (linked || closed) && provisionalReason ? undefined : mark.reason
+        const previousReason = ((linked || closed) && provisionalReason) || (!gone && !closed && mark.reason === 'caida')
+          ? undefined : mark.reason
+        const nextReason = previousReason ?? (answer !== 'respondida' ? reason : undefined)
         if ((linked && mark.item !== item.number) || state !== mark.state || answer !== mark.answer ||
-          closedAt !== mark.closedAt || previousReason !== mark.reason) {
-          mark = { ...mark, state, answer, closedAt, reason: previousReason ?? (answer !== 'respondida' ? reason : undefined),
-            ...(linked && { item: item.number }) }
+          closedAt !== mark.closedAt || nextReason !== mark.reason) {
+          mark = { ...mark, state, answer, closedAt, reason: nextReason, ...(linked && { item: item.number }) }
           await save(mark)
         }
 
@@ -344,7 +348,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         let newlyRejected = false
         const expired = closedAt !== undefined && now >= closedAt + retention
         if (gone) {
-          if (item && linked && !isClosed(item)) note = reason
+          if (item && linked && !expired && !isClosed(item)) note = reason
         } else if (item && linked && closed && !expired && mark.answer !== 'respondida' && mark.answer !== 'respuesta_sin_confirmar') {
           const owner = ownerEvent(item)
           const closureReason = reason ?? mark.reason
@@ -404,8 +408,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
           log('bot.note', { msg_id: mark.msgId, reason: note, outcome: noteFailure ? 'error' : 'success', ...noteFailure })
         }
-        if ((gone && !(state === 'enviado' && !item && now < mark.at + ITEM_WAIT)) ||
-          (closed && closedAt !== undefined && ((item && linked && isClosed(item)) ||
+        if ((gone && expired) ||
+          (!gone && closed && closedAt !== undefined && ((item && linked && isClosed(item)) ||
           (mark.item !== undefined && missingItems.has(mark.item)) || expired))) {
           await drop(mark.msgId)
           if (newlyRejected) for (const row of pendingMark(mark)) transient.set(row.msgId, row)
