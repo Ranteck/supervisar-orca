@@ -1,14 +1,15 @@
 import { mock } from 'node:test'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../src/worker.ts'
 import * as fuentes from '../src/fuentes.ts'
-import type { OrcaWorkerApi } from 'orca/worker'
+import { botBrief } from '../src/bot.ts'
+import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 
 const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/estado.json', import.meta.url), 'utf8'))
@@ -18,12 +19,45 @@ function fixtureWorker(root: string) {
   return { ...main, default: (orca: OrcaWorkerApi) => main.default(orca, join(root, 'scripts/estado')) }
 }
 
-function setupBotEnv(responses: Record<string, { result?: unknown; error?: string }>, beforeCreate?: () => void) {
-  const root = mkdtempSync(join(tmpdir(), 'supervisar-bot-'))
-  const callsPath = join(root, 'calls.jsonl')
-  writeFileSync(join(root, 'responses.json'), JSON.stringify(responses))
-  writeFileSync(join(root, 'orca'), `#!/usr/bin/env python3
-import json, pathlib, sys
+function fixturePath(directory: string) {
+  for (const tool of ['python3', 'git', 'sh']) symlinkSync('/usr/bin/' + tool, join(directory, tool))
+  writeFileSync(join(directory, 'orca-ide'), `#!/usr/bin/python3
+import os, pathlib
+pathlib.Path(os.environ["ORCA_UNMOCKED"]).touch()
+raise SystemExit(99)
+`, { mode: 0o755 })
+  if (!existsSync(join(directory, 'orca'))) symlinkSync('orca-ide', join(directory, 'orca'))
+  return directory
+}
+
+function fixtureTerminal(root: string, condition: boolean) {
+  if (!condition) writeFileSync(join(root, 'unmocked-cli'), '')
+  assert.ok(condition, 'unmocked terminal')
+}
+
+function cleanFixture(root: string) {
+  const unmocked = existsSync(join(root, 'unmocked-cli'))
+  rmSync(root, { recursive: true, force: true })
+  assert.equal(unmocked, false, 'fixture received an unmocked terminal or Orca CLI operation')
+}
+
+function runFixtureCommand(command: string, cwd: string, bin: string, extra: Record<string, string> = {}) {
+  const unmocked = join(cwd, 'unmocked-cli')
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ORCA_')))
+  try {
+    return execFileSync('/usr/bin/sh', ['-c', command], {
+      cwd, encoding: 'utf8', env: { ...env, ...extra, PATH: bin, ORCA_UNMOCKED: unmocked }
+    }).trimEnd().split('\n')
+  } finally {
+    assert.equal(existsSync(unmocked), false, 'fixture attempted an unmocked Orca CLI operation')
+  }
+}
+
+const sourceFailure = (operation: string, code: string) =>
+  (error: unknown) => error instanceof fuentes.SourceError && error.operation === operation && error.code === code
+
+const botCliFixture = `#!/usr/bin/env python3
+import json, os, pathlib, sys
 
 args = sys.argv[1:]
 body = sys.stdin.read() if "--body-file" in args else None
@@ -33,22 +67,42 @@ with pathlib.Path("calls.jsonl").open("a") as calls:
 if args[:3] == ["bot", "item", "list"]:
     key = "page:" + (args[args.index("--cursor") + 1] if "--cursor" in args else "")
 elif args[:3] == ["bot", "item", "show"]:
-    key = "item:" + args[3]
+    key = "item:" + args[3] + (":" + args[args.index("--after") + 1] if "--after" in args else "")
+elif args[:2] == ["bot", "new-chat"]:
+    key = "new-chat"
 elif args[:2] == ["bot", "chats"]:
     key = "chats"
 elif args[:2] == ["orchestration", "send"]:
     key = "send"
 else:
-    sys.exit(2)
+    pathlib.Path(os.environ["ORCA_UNMOCKED"]).touch()
+    sys.exit(99)
 
-response = json.loads(pathlib.Path("responses.json").read_text())[key]
+responses = json.loads(pathlib.Path("responses.json").read_text())
+response = responses.get(key)
+if key.startswith("page:") and "--chat" in args:
+    response = responses.get("chat:" + args[args.index("--chat") + 1] + ":" + key, response)
+if key == "chats" and any("new-chat" in row["args"] for row in map(json.loads, pathlib.Path("calls.jsonl").read_text().splitlines())):
+    response = responses.get("after-restart", response)
+if response is None and "--after" in args:
+    response = {"result": {"events": []}}
+if response is None:
+    pathlib.Path(os.environ["ORCA_UNMOCKED"]).touch()
+    sys.exit(99)
 request_id = "ab14229e-5d28-4238-8ce1-1ee900a7817a"
 if "error" in response:
     print(json.dumps(dict(id=request_id, ok=False, error=dict(code=response["error"], message="private CLI error"))))
     sys.exit(1)
 print(json.dumps(dict(id=request_id, ok=True, result=response["result"])))
-`)
+`
+
+function setupBotEnv(responses: Record<string, { result?: unknown; error?: string }>, beforeCreate?: () => void) {
+  const root = mkdtempSync(join(tmpdir(), 'supervisar-bot-'))
+  const callsPath = join(root, 'calls.jsonl')
+  writeFileSync(join(root, 'responses.json'), JSON.stringify(responses))
+  writeFileSync(join(root, 'orca'), botCliFixture)
   chmodSync(join(root, 'orca'), 0o755)
+  const bin = fixturePath(root)
   const logs: string[] = []
   let lines: string[]
   const orca = {
@@ -58,9 +112,7 @@ print(json.dumps(dict(id=request_id, ok=True, result=response["result"])))
           case 'terminal.create':
             assert.ok(args.command.length <= 4096, 'Orca limit for terminal.create')
             beforeCreate?.()
-            lines = execFileSync('sh', ['-c', args.command], {
-              cwd: root, encoding: 'utf8', env: { ...process.env, PATH: root + ':' + process.env.PATH }
-            }).trimEnd().split('\n')
+            lines = runFixtureCommand(args.command, root, bin)
             return { terminalId: 'term_bot_fixture' }
           case 'terminal.read': return { lines: lines.slice(-args.maxLines), truncated: lines.length > args.maxLines }
           case 'terminal.close': return { closed: true }
@@ -75,9 +127,19 @@ print(json.dumps(dict(id=request_id, ok=True, result=response["result"])))
     calls: () => readFileSync(callsPath, 'utf8').trimEnd().split('\n')
       .map((line: string) => JSON.parse(line) as { args: string[]; body: string | null }),
     logs,
-    cleanup: () => rmSync(root, { recursive: true, force: true })
+    cleanup: () => cleanFixture(root)
   }
 }
+
+test('fixture transport fails on an unmocked terminal CLI even if its command exits successfully', () => {
+  const root = mkdtempSync(join(tmpdir(), 'supervisar-guard-'))
+  try {
+    assert.throws(() => runFixtureCommand('orca unexpected >/dev/null 2>&1 || true', root, fixturePath(root)),
+      /attempted an unmocked Orca CLI operation/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test('bot list projects 100 long descriptions inside the frame and follows the cursor', async () => {
   const items = Array.from({ length: 100 }, (_, i) => ({
@@ -163,21 +225,51 @@ test('bot reads reject the full batch on a failed page or an oversized show fram
   }
 })
 
-test('bot chat lookup requires a unique match and handles closed chats and truncated titles', async () => {
-  const env = setupBotEnv({ chats: { result: { chats: [
-    { id: 'a', title: 'From run · Subject A', closed: true, extra: 'private' },
-    { id: 'b', title: 'From run · Subject B', closed: false },
-    { id: 'c', title: 'From panel · Subject B', closed: true },
-    { id: 'd', title: "your owner's agent: Subject C [prueba…", closed: false },
-    { id: 'e', title: 'Subject A (older)', closed: false }
-  ] } } })
+test('reads only an unambiguous open owner Home and reports restart rejection', async () => {
+  const home = { id: 'home', home: true, homeOf: 'owner', closed: false, lastActivityAt: 25 }
+  const other = { ...home, id: 'other', homeOf: null }
+  for (const [rows, expected] of [
+    [[home, other], { id: 'home', lastActivityAt: 25 }],
+    [[other], undefined],
+    [[{ ...home, closed: true }], undefined],
+    [[home, { ...home, id: 'second' }], undefined]
+  ] as const) {
+    const env = setupBotEnv({ chats: { result: { chats: rows } }, 'new-chat': { error: 'failed' } })
+    try {
+      assert.deepEqual(await fuentes.homeChat(...env.context, 'Supervisor'), expected)
+      await assert.rejects(() => fuentes.restartHome(...env.context, 'Supervisor'),
+        sourceFailure('orca bot new-chat', 'orca_command_failed'))
+      assert.deepEqual(env.calls().map(call => call.args), [
+        ['bot', 'chats', '--bot', 'Supervisor', '--json'],
+        ['bot', 'new-chat', '--bot', 'Supervisor', '--json']
+      ])
+    } finally {
+      env.cleanup()
+    }
+  }
+})
+
+test('show maps made fields, rejects malformed ones and reads the choice and edit past 50 events', async () => {
+  const item = { number: 12, status: 'done', description: 'Mensaje original: msg_12', lastEventId: 'e60' }
+  const events = Array.from({ length: 60 }, (_, i) =>
+    ({ id: 'e' + (i + 1), kind: 'commented', actor: { kind: 'bot' }, data: {} }))
+  Object.assign(events[0], { kind: 'made', data: { title: 'Pregunta?', description: item.description, private: true } })
+  Object.assign(events[54], { actor: { kind: 'owner' }, data: { answers: 'e2', text: 'yes' } })
+  Object.assign(events[59], { kind: 'edited' })
+  const env = setupBotEnv({
+    'item:12': { result: { item, events: events.slice(0, 50) } },
+    'item:12:e50': { result: { item, events: events.slice(50) } },
+    'item:12:e60': { result: { item, events: [] } },
+    'item:13': { result: { item: { ...item, number: 13 }, events: [{ ...events[0], data: { description: 42 } }] } }
+  })
   try {
-    assert.deepEqual(await fuentes.findBotChat(...env.context, 'Supervisor', 'Subject A'), { id: 'a', open: false })
-    assert.equal(await fuentes.findBotChat(...env.context, 'Supervisor', 'Subject B'), undefined)
-    assert.deepEqual(await fuentes.findBotChat(...env.context, 'Supervisor', 'Subject C [prueba 0b]'), { id: 'd', open: true })
-    assert.equal(await fuentes.findBotChat(...env.context, 'Supervisor', 'Missing'), undefined)
-    assert.deepEqual(env.calls().map(call => call.args),
-      Array.from({ length: 4 }, () => ['bot', 'chats', '--bot', 'Supervisor', '--all', '--json']))
+    const { items: [shown] } = await fuentes.readBotItems(...env.context, 'Supervisor', { numbers: [12] })
+    assert.equal(shown.events.length, 60)
+    assert.deepEqual(shown.events[0], { id: 'e1', kind: 'made', actor: 'bot', title: 'Pregunta?', description: item.description })
+    assert.equal(shown.events[54].answers, 'e2')
+    assert.equal(shown.events[59].kind, 'edited')
+    await assert.rejects(() => fuentes.readBotItems(...env.context, 'Supervisor', { numbers: [13] }),
+      sourceFailure('orca bot item show', 'invalid_output'))
   } finally {
     env.cleanup()
   }
@@ -189,17 +281,17 @@ test('bot sends handoffs to the requested chat or item, feeds the body to stdin 
   const brief = "--help\n¿Sigo? Texto con 'comillas', `backticks` y $(exit 87).\n" +
     'Opción del orquestador con su explicación y contexto.\n'.repeat(42)
   try {
-    await fuentes.sendToBot(...env.context, 'Supervisor', 'Un asunto', brief, 'new')
+    await assert.rejects(() => fuentes.sendToBot(...env.context, 'Supervisor', 'Otro asunto', brief, 'new'),
+      sourceFailure('orca orchestration send', 'invalid_home_id'))
     await fuentes.sendToBot(...env.context, 'Supervisor', 'Otro asunto', brief, 'chat_a')
     await fuentes.noteBotItem(...env.context, 'Supervisor', 9, 'respondida')
-    const [first, next, note] = env.calls()
+    const [next, note] = env.calls()
     const send = ['orchestration', 'send', '--to', 'bot:Supervisor', '--type', 'handoff']
-    assert.deepEqual(first, { args: [...send, '--chat', 'new', '--subject', 'Un asunto', '--body-file', '-', '--json'], body: brief })
     assert.deepEqual(next, { args: [...send, '--chat', 'chat_a', '--subject', 'Otro asunto', '--body-file', '-', '--json'], body: brief })
     assert.deepEqual(note.args, [...send, '--item', '9', '--subject', 'Cerrar ítem', '--body-file', '-', '--json'])
     assert.ok(note.body?.includes("--status done --comment 'respondida'"))
     assert.ok(note.body?.includes('No uses `reply` ni `send`'))
-    await assert.rejects(() => fuentes.sendToBot(...failed.context, 'Supervisor', 'Un asunto', brief, 'new'),
+    await assert.rejects(() => fuentes.sendToBot(...failed.context, 'Supervisor', 'Un asunto', brief, 'chat_a'),
       { operation: 'orca orchestration send', code: 'orca_command_failed' })
     assert.ok([...env.logs, ...failed.logs].every(line => !line.includes('¿Sigo?') && !line.includes('Un asunto')))
   } finally {
@@ -232,17 +324,17 @@ test('bot sends 20,000 characters through stdin and cleans private requests on s
   const previousTmp = process.env.TMPDIR
   process.env.TMPDIR = tmp
   try {
-    await fuentes.sendToBot(...sent.context, 'Supervisor', 'Un asunto', brief, 'new')
+    await fuentes.sendToBot(...sent.context, 'Supervisor', 'Un asunto', brief, 'chat_a')
     const [call] = sent.calls()
     assert.deepEqual(call.args.slice(-3), ['--body-file', '-', '--json'])
     assert.equal(call.body, brief)
     assert.deepEqual(readdirSync(tmp), [])
 
-    await assert.rejects(fuentes.sendToBot(...rejected.context, 'Supervisor', 'Un asunto', brief, 'new'),
+    await assert.rejects(fuentes.sendToBot(...rejected.context, 'Supervisor', 'Un asunto', brief, 'chat_a'),
       { code: 'orca_command_failed' })
     assert.deepEqual(readdirSync(tmp), [])
 
-    await assert.rejects(fuentes.sendToBot(...unavailable.context, 'Supervisor', 'Un asunto', brief, 'new'),
+    await assert.rejects(fuentes.sendToBot(...unavailable.context, 'Supervisor', 'Un asunto', brief, 'chat_a'),
       (error: unknown) => error instanceof fuentes.SourceError && error.code === 'terminal_host_error' && error.cause === terminalFailure)
     assert.deepEqual(readdirSync(tmp), [])
   } finally {
@@ -273,7 +365,9 @@ test('only the bot request transport may import filesystem APIs, and sources avo
 })
 
 test('refresh reads the bundled estado even with a stale skill path', async () => {
-  const missing = join(tmpdir(), 'supervisar-missing-project')
+  const root = mkdtempSync(join(tmpdir(), 'supervisar-missing-'))
+  const bin = fixturePath(root)
+  const missing = join(root, 'missing')
   const script = fileURLToPath(new URL('../scripts/estado', import.meta.url))
   let lines: string[] = []
   const host = mockHost({
@@ -283,10 +377,11 @@ test('refresh reads the bundled estado even with a stale skill path', async () =
       'project.list': { projects: [{ id: 'gone', name: 'gone', kind: 'git', path: missing, hostId: 'local' }], truncated: false },
       'workspace.list': { workspaces: [{ id: 'local-folder', projectId: null, path: tmpdir(),
         name: 'local folder', kind: 'folder', branch: null, hostId: null }], truncated: false },
-      'terminal.create': ({ command }: { command: string }) => {
+      'terminal.create': ({ title, command }: { title: string; command: string }) => {
+        fixtureTerminal(root, title === 'Supervisar · lectura')
         assert.ok(command.includes(script))
         assert.ok(!command.includes('stale-checkout'))
-        lines = execFileSync('sh', ['-c', command], { encoding: 'utf8' }).trimEnd().split('\n')
+        lines = runFixtureCommand(command, root, bin)
         return { terminalId: 'term_fixture' }
       },
       'terminal.read': () => ({ lines, truncated: false }),
@@ -295,16 +390,18 @@ test('refresh reads the bundled estado even with a stale skill path', async () =
   })
   const worker = await mountWorker(main, { host })
   try {
-    assert.deepEqual(await worker.request('pendientes'), { projects: [], incomplete: false })
+    assert.deepEqual(await worker.request('pendientes'), { projects: [], incomplete: false, bot: { away: false, pending: [] } })
     assert.equal(host.callsOf('terminal.create').length, 1)
     assert.ok(worker.logs.some(line => line.includes('project_directory_missing')))
   } finally {
     await worker.deactivate()
+    cleanFixture(root)
   }
 })
 
 test('reads questions, times and conflicts, isolates failures, and reconstructs after restart', async () => {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-orca-'))
+  const bin = fixturePath(root)
   const projects = ['alpha', 'broken', 'beta', 'unregistered', 'folder'].map(name => {
     const path = join(root, name)
     mkdirSync(path)
@@ -336,9 +433,10 @@ print(pathlib.Path("estado.json").read_text())
         { id: 'remote', projectId: null, path: root, name: 'remote', kind: 'folder', branch: null, hostId: 'ssh:fixture' },
         { id: 'local-folder', projectId: null, path: root, name: 'local folder', kind: 'folder', branch: null, hostId: null }
       ], truncated: false },
-      'terminal.create': ({ command, workspaceId }: { command: string; workspaceId: string }) => {
+      'terminal.create': ({ title, command, workspaceId }: { title: string; command: string; workspaceId: string }) => {
+        fixtureTerminal(root, title === 'Supervisar · lectura')
         assert.equal(workspaceId, 'local-folder')
-        lines = execFileSync('sh', ['-c', command], { cwd: root, encoding: 'utf8' }).trimEnd().split('\n')
+        lines = runFixtureCommand(command, root, bin)
         return { terminalId: 'fixture-terminal' }
       },
       'terminal.read': () => ({ lines: ['shell startup', ...lines], truncated: false }),
@@ -393,7 +491,7 @@ print(pathlib.Path("estado.json").read_text())
     assert.deepEqual(host.data().storage, {})
     await updated.deactivate()
   } finally {
-    rmSync(root, { recursive: true, force: true })
+    cleanFixture(root)
   }
 })
 
@@ -437,14 +535,19 @@ test('debounces agent events and coalesces refresh requests within one minute', 
   }
 })
 
-function setupPanelEnv(supervisorRun = 'run_sup_alpha', includeMissing = false) {
+function setupPanelEnv(supervisorRun = 'run_sup_alpha', includeMissing = false, botFixture = false,
+  options: { storage?: Record<string, JsonValue>; settings?: Record<string, JsonValue>; beta?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-panel-'))
   const alpha = join(root, 'alpha')
-  mkdirSync(alpha)
-  execFileSync('git', ['init', '-q', alpha])
-  mkdirSync(join(alpha, '.git/supervisar'))
-  writeFileSync(join(alpha, '.git/supervisar/run'), supervisorRun)
-  writeFileSync(join(alpha, 'estado.json'), JSON.stringify(fixture.alpha))
+  const localProjects = (options.beta ? ['alpha', 'beta'] : ['alpha']).map(id => {
+    const path = join(root, id)
+    mkdirSync(path)
+    execFileSync('git', ['init', '-q', path])
+    mkdirSync(join(path, '.git/supervisar'))
+    writeFileSync(join(path, '.git/supervisar/run'), id === 'alpha' ? supervisorRun : 'run_sup_beta')
+    writeFileSync(join(path, 'estado.json'), JSON.stringify(fixture[id]))
+    return { id, name: id, kind: 'git', path, hostId: 'local' }
+  })
   mkdirSync(join(root, 'scripts'))
   writeFileSync(join(root, 'scripts/estado'), `import pathlib, sys
 assert sys.argv[1:] == ["--json"]
@@ -455,39 +558,59 @@ print(pathlib.Path("estado.json").read_text())
   const orcaLog = join(root, 'orca-commands.jsonl')
   writeFileSync(join(binDir, 'orca'), `#!/usr/bin/env python3
 import json, os, pathlib, sys
+if sys.argv[1:3] == ["bot", "chats"]:
+    print(json.dumps({"ok": True, "result": {"chats": []}}))
+    sys.exit(0)
+if sys.argv[1:3] not in (["orchestration", "reply"], ["orchestration", "send"]):
+    pathlib.Path(os.environ["ORCA_UNMOCKED"]).touch()
+    sys.exit(99)
 body_index = sys.argv.index("--body") if "--body" in sys.argv else None
 if sys.argv[1:3] == ["orchestration", "reply"] and body_index is not None and sys.argv[body_index + 1].startswith("--"):
     sys.exit(1)
 pathlib.Path(os.environ["ORCA_LOG"]).open("a").write(json.dumps(sys.argv[1:]) + "\\n")
 sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
 `)
+  if (botFixture) {
+    const cli = readFileSync(join(binDir, 'orca'), 'utf8')
+    const panelCommands = cli.slice(cli.indexOf('import json, os'))
+    writeFileSync(join(binDir, 'orca'), botCliFixture.replace('args = sys.argv[1:]', `args = sys.argv[1:]
+if args[:2] == ["orchestration", "reply"]:
+${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
+`))
+  }
   chmodSync(join(binDir, 'orca'), 0o755)
+  fixturePath(binDir)
+  if (botFixture) writeFileSync(join(root, 'responses.json'), '{}')
   let sendExit = 0
   let failSendClose = false
-  let beforeSend: (() => void) | undefined
+  let beforeSend: (() => void | Promise<void>) | undefined
   let closeFails = false
+  let projectListError = false
+  let beforeBot: ((command: string) => void) | undefined
   let lines: string[] = []
   const host = mockHost({
     capabilities,
+    storage: options.storage,
     results: {
-      'settings.get': { settings: {} },
-      'project.list': { projects: [
-        { id: 'alpha', name: 'alpha', kind: 'git', path: alpha, hostId: 'local' },
-        ...(includeMissing ? [{ id: 'gone', name: 'gone', kind: 'git', path: join(root, 'gone'), hostId: 'local' }] : [])
-      ], truncated: false },
+      'settings.get': { settings: options.settings ?? {} },
+      'project.list': () => {
+        if (projectListError) throw new Error('fixture: project list unavailable')
+        return { projects: [
+          ...localProjects,
+          ...(includeMissing ? [{ id: 'gone', name: 'gone', kind: 'git', path: join(root, 'gone'), hostId: 'local' }] : [])
+        ], truncated: false }
+      },
       'workspace.list': {
         workspaces: [{ id: 'local-folder', projectId: null, path: root, name: 'local folder', kind: 'folder', branch: null, hostId: null }],
         truncated: false
       },
-      'terminal.create': ({ command, title }: { command: string; title: string }) => {
+      'terminal.create': async ({ command, title }: { command: string; title: string }) => {
         const sending = title === 'Supervisar · respuesta' || title === 'Supervisar · resuelta'
-        if (sending) beforeSend?.()
+        fixtureTerminal(root, sending || title === 'Supervisar · lectura' || title === 'Supervisar · bot')
+        if (sending && beforeSend) await beforeSend()
+        if (title === 'Supervisar · bot') beforeBot?.(command)
         closeFails = sending && failSendClose
-        lines = execFileSync('sh', ['-c', command], {
-          cwd: root,
-          encoding: 'utf8',
-          env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, ORCA_LOG: orcaLog, ORCA_EXIT: String(sendExit) }
-        }).trimEnd().split('\n')
+        lines = runFixtureCommand(command, root, binDir, { ORCA_LOG: orcaLog, ORCA_EXIT: String(sendExit) })
         return { terminalId: 'term_tmp_' + Math.random().toString(16).slice(2, 8) }
       },
       'terminal.read': () => ({ lines, truncated: false }),
@@ -496,7 +619,7 @@ sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
         return { closed: true }
       },
       'statusBar.update': {},
-      'storage.keys': { keys: [] }
+      ...(!botFixture && { 'storage.keys': { keys: [] } })
     }
   })
   const readCommands = () => {
@@ -512,9 +635,23 @@ sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
     host,
     setSendExit: (code: number) => { sendExit = code },
     failSendClose: () => { failSendClose = true },
-    beforeSend: (callback: () => void) => { beforeSend = callback },
+    failProjectList: (fail: boolean) => { projectListError = fail },
+    beforeBot: (callback: (command: string) => void) => { beforeBot = callback },
+    beforeSend: (callback: () => void | Promise<void>) => { beforeSend = callback },
     readCommands,
-    cleanup: () => rmSync(root, { recursive: true, force: true })
+    botResponses: (responses: Record<string, unknown>) =>
+      writeFileSync(join(root, 'responses.json'), JSON.stringify(responses)),
+    botCalls: () => {
+      const path = join(root, 'calls.jsonl')
+      try {
+        return readFileSync(path, 'utf8').trimEnd().split('\n').map(line =>
+          JSON.parse(line) as { args: string[]; body: string | null })
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return []
+        throw cause
+      }
+    },
+    cleanup: () => cleanFixture(root)
   }
 }
 
@@ -888,8 +1025,7 @@ test('responder passes --help body safely so orca CLI does not print help and ex
     assert.deepEqual(res, { ok: true })
     const [argv] = env.readCommands()
     assert.ok(argv, 'expected an orca command to be executed')
-    const cli = spawnSync('orca', argv, { input: '--help', encoding: 'utf8' })
-    assert.notEqual(cli.status, 0, `orca CLI treated "--help" body as --help flag and exited 0:\n${cli.stdout}`)
+    assert.deepEqual(argv, ['orchestration', 'reply', '--id', 'msg_alpha', '--body=--help'])
   } finally {
     await worker.deactivate()
     env.cleanup()
@@ -913,6 +1049,607 @@ test('responder updates the status bar count immediately and hides it at zero', 
     })
   } finally {
     await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+
+const alphaQuestion = fixture.alpha.questions[0]
+const home = { id: 'home', home: true, homeOf: 'owner', closed: false, lastActivityAt: 0 }
+const chatList = (id: string) => ({ result: { chats: [{ ...home, id }] } })
+type ItemEventFixture = {
+  id: string
+  kind: string
+  actor: { kind: string }
+  data: {
+    title?: string
+    description?: string
+    ask?: { questions: { prompt: string; options: { label: string }[] }[] }
+    text?: string
+    answers?: string
+  }
+}
+const mockItem = (question = alphaQuestion, chat = 'home', number = 9, choice?: string, status = 'needs_you', project = 'alpha') => {
+  const brief = botBrief(question, project)
+  const events: ItemEventFixture[] = [
+    { id: 'e1', kind: 'made', actor: { kind: 'bot' }, data: { title: brief.ask, description: brief.description } },
+    { id: 'e2', kind: 'commented', actor: { kind: 'bot' },
+      data: { ask: { questions: [{ prompt: brief.ask, options: brief.buttons.map(label => ({ label })) }] } } }
+  ]
+  if (choice !== undefined) {
+    events.push({ id: 'e3', kind: 'commented', actor: { kind: 'owner' }, data: { text: choice, answers: 'e2' } })
+  }
+  return { item: { number, chat: { id: chat }, status, description: brief.description }, events }
+}
+const page = (...items: ReturnType<typeof mockItem>[]) => ({ result: { items: items.map(row => row.item) } })
+const sendOk = { result: {} }
+const commands = (env: ReturnType<typeof setupPanelEnv>, part: string) =>
+  env.botCalls().filter(call => call.args.includes(part))
+
+test('away persists and sends only open questions as handoffs, then reconciles done items after restart', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  const item = mockItem(alphaQuestion, 'home', 9, 'b) JSON', 'done')
+  env.botResponses({ 'page:': page(), chats: chatList('home'), 'new-chat': sendOk, send: sendOk })
+  let worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.equal((await worker.request('bot')).away, false)
+    assert.equal((await worker.request('bot', { away: true })).away, true)
+    const view = await worker.request('pendientes')
+    assert.equal(view.bot?.away, true)
+    assert.equal(commands(env, 'new-chat').length, 1)
+    const [handoff] = commands(env, 'handoff')
+    assert.deepEqual(handoff.args, ['orchestration', 'send', '--to', 'bot:Supervisor', '--type', 'handoff',
+      '--chat', 'home', '--subject', 'msg_alpha', '--body-file', '-', '--json'])
+    assert.ok(handoff.body?.includes('a) CSV'))
+    assert.ok(handoff.body?.includes('b) JSON'))
+    assert.equal(handoff.body?.includes('intent/importar/plan.md'), false)
+    assert.equal(commands(env, 'handoff').length, 1)
+    assert.ok(worker.logs.some(log => log.includes('"event":"bot.forward"') && log.includes('"trigger":"fuera"')))
+    await worker.deactivate()
+
+    env.botResponses({ 'page:': page(item), 'item:9': { result: item }, send: sendOk })
+    worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    const updated = await worker.request('pendientes')
+    assert.equal(updated.bot?.away, true)
+    assert.equal(updated.projects[0].questions.length, 0)
+    assert.equal(env.readCommands().filter(args => args.includes('reply')).length, 1)
+    assert.ok(env.readCommands()[0].includes('b) JSON'))
+    assert.equal(commands(env, 'handoff').length, 1)
+    assert.ok(worker.logs.some(log => log.includes('"event":"bot.answer"') && log.includes('"outcome":"success"')))
+    assert.ok(worker.logs.every(log => !log.includes('b) JSON')))
+    assert.equal(worker.logs.some(log => log.includes('panel.responder')), false)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('Home failure is visible, creates no sent mark and recovers at the following read', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  env.botResponses({ 'page:': page(), chats: { error: 'not_found' } })
+  let worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await worker.request('pendientes')).bot?.pending,
+      [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    assert.equal(env.host.data().storage['bot:sent:msg_alpha'], undefined)
+    assert.equal(commands(env, 'new-chat').length, 0)
+    assert.equal(commands(env, 'handoff').length, 0)
+    assert.ok(worker.logs.some(log => log.includes('"event":"bot.refresh"') && log.includes('"operation":"orca bot chats"')))
+    await worker.deactivate()
+
+    env.botResponses({ 'page:': page(), chats: chatList('home'), 'new-chat': sendOk, send: sendOk })
+    worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    assert.deepEqual((await worker.request('pendientes')).bot?.pending, [])
+    assert.equal(commands(env, 'handoff').length, 1)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+
+const hour = 3_600_000
+const betaQuestion = fixture.beta.questions[0]
+const markFor = (question = alphaQuestion, options: {
+  project?: string; chatId?: string; at?: number; item?: number; state?: string; answer?: string;
+  closedAt?: number; choiceEventId?: string; reason?: string; noted?: boolean
+} = {}) => {
+  const { body: _body, ...publication } = botBrief(question, options.project ?? 'alpha')
+  return { msgId: question.msg_id, project: 'alpha', chatId: 'home', trigger: 'umbral', at: Date.now(),
+    state: 'enviado', publication, ...options }
+}
+const key = 'bot:sent:msg_alpha'
+const openHome = { 'page:': page(), chats: chatList('home'), 'new-chat': sendOk, send: sendOk }
+const sourceState = (env: ReturnType<typeof setupPanelEnv>, report: unknown, project = 'alpha') =>
+  writeFileSync(join(env.root, project, 'estado.json'), JSON.stringify(report))
+const closedAlpha = {
+  ...fixture.alpha, questions: [], closed_questions: { msg_alpha: { reason: 'answered', answers: ['a) CSV'] } }
+}
+
+test('the threshold forwards at five minutes without a panel or agent event', async () => {
+  const env = setupPanelEnv(undefined, false, true, { settings: { botThresholdMinutes: 5 } })
+  const origin = Date.now()
+  sourceState(env, { ...fixture.alpha, questions: [{ ...alphaQuestion, created_at: new Date(origin).toISOString() }] })
+  env.botResponses(openHome)
+  const clock = mock.method(performance, 'now', () => Date.now() - origin)
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: origin })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    mock.timers.tick(5_000)
+    await worker.request('pendientes')
+    assert.equal(commands(env, 'handoff').length, 0)
+    mock.timers.tick(294_999)
+    assert.equal(env.host.callsOf('project.list').length, 1)
+    mock.timers.tick(1)
+    assert.equal(env.host.callsOf('project.list').length, 2)
+    await worker.request('pendientes')
+    assert.equal(commands(env, 'handoff').length, 1)
+    assert.equal((env.host.data().storage[key] as { trigger: string }).trigger, 'umbral')
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    clock.mock.restore()
+    env.cleanup()
+  }
+})
+
+test('two questions share the re-read Home and choices from distinct projects return to their own threads', async () => {
+  const env = setupPanelEnv(undefined, false, true, { beta: true })
+  env.botResponses({ ...openHome, 'after-restart': chatList('fresh') })
+  let worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('pendientes')
+    assert.equal(commands(env, 'new-chat').length, 1)
+    assert.deepEqual(commands(env, 'handoff').map(call => call.args.slice(6, 10)),
+      [['--chat', 'fresh', '--subject', 'msg_alpha'], ['--chat', 'fresh', '--subject', 'msg_beta']])
+    assert.equal((env.host.data().storage[key] as { chatId: string }).chatId, 'fresh')
+    await worker.deactivate()
+    const first = mockItem(alphaQuestion, 'fresh', 9)
+    const second = mockItem(betaQuestion, 'fresh', 10, '  El lunes  ', 'done', 'beta')
+    env.botResponses({ 'page:': page(first, second), 'item:9': { result: first }, 'item:10': { result: second } })
+    worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    await worker.request('pendientes')
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', '  El lunes  ']])
+    const chosen = mockItem(alphaQuestion, 'fresh', 9, 'a) CSV')
+    // A comment and a later correction cannot supersede the first linked owner answer.
+    chosen.events.push({ id: 'e4', kind: 'commented', actor: { kind: 'owner' }, data: { text: 'b) JSON', answers: 'e2' } })
+    env.botResponses({ 'item:9': { result: chosen }, 'item:10': { result: second } })
+    await worker.request('bot', { away: false })
+    assert.deepEqual(env.readCommands().map(args => args.slice(3)), [
+      ['msg_beta', '--body', '  El lunes  '], ['msg_alpha', '--body', 'a) CSV']
+    ])
+    assert.equal(commands(env, '--item').length, 0)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('rotation at 12 preserves answers for the previous Home and waits for an in-flight item', async () => {
+  const env = setupPanelEnv(undefined, false, true, { beta: true, storage: {
+    'bot:chat': { id: 'home', count: 12 }, [key]: markFor()
+  } })
+  env.botResponses(openHome)
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('pendientes')
+    assert.equal(commands(env, 'new-chat').length, 0)
+    assert.equal(commands(env, 'handoff').length, 0)
+    const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV', 'done')
+    env.botResponses({ ...openHome, 'after-restart': chatList('fresh'), 'page:': page(item), 'item:9': { result: item } })
+    await worker.request('bot', { away: false })
+    assert.equal(commands(env, 'new-chat').length, 1)
+    assert.equal(commands(env, 'handoff').length, 1)
+    assert.equal(commands(env, 'handoff')[0].args[7], 'fresh')
+    assert.equal(env.readCommands()[0][3], 'msg_alpha')
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('adopts a foreign Home and exposes an expired handoff without resending it', async () => {
+  const env = setupPanelEnv(undefined, false, true, { beta: true, storage: {
+    'bot:chat': { id: 'home', count: 12 }, [key]: markFor(alphaQuestion, { at: Date.now() - hour })
+  } })
+  env.botResponses({ ...openHome, chats: chatList('foreign') })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await worker.request('pendientes')).bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    assert.equal(commands(env, 'new-chat').length, 0)
+    const [forward] = commands(env, 'handoff')
+    assert.deepEqual(forward.args.slice(6, 10), ['--chat', 'foreign', '--subject', 'msg_beta'])
+    assert.deepEqual(env.host.data().storage['bot:chat'], { id: 'foreign', count: 1 })
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('a manual restart bypasses active Home and a failed restart sends to the re-read Home', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { 'bot:chat': { id: 'home', count: 1 } } })
+  env.botResponses({ ...openHome, chats: { result: { chats: [{ ...home, lastActivityAt: Date.now() }] } },
+    'new-chat': { error: 'failed' }, 'after-restart': chatList('re-read') })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('bot', { newChat: true })
+    assert.equal(commands(env, 'new-chat').length, 1)
+    assert.equal(commands(env, 'chats').length, 2)
+    assert.equal(commands(env, 'handoff')[0].args[7], 're-read')
+    assert.equal((env.host.data().storage[key] as { chatId: string }).chatId, 're-read')
+    assert.equal(env.host.data().storage['bot:restart'], 'manual')
+    assert.ok(worker.logs.some(log => log.includes('"event":"bot.chat"') && log.includes('"outcome":"restart_failed"')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('manual retry validates msg_id and reconciles the full list before sending to the current Home', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { state: 'enviando' }) } })
+  env.botResponses({ ...openHome, chats: chatList('current'), 'after-restart': chatList('current') })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await worker.request('pendientes')).bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    assert.equal(commands(env, 'handoff').length, 0)
+    await assert.rejects(() => worker.request('bot', { retry: 'invalid' }),
+      error => error instanceof Error && 'code' in error && error.code === 'invalid_params')
+    assert.deepEqual((await worker.request('bot', { retry: 'msg_alpha' })).pending, [])
+    assert.ok(env.botCalls().some(call => call.args.includes('--all') && !call.args.includes('--chat')))
+    assert.equal((env.host.data().storage[key] as { chatId: string }).chatId, 'current')
+    assert.deepEqual(commands(env, 'handoff')[0].args.slice(6, 10), ['--chat', 'current', '--subject', 'msg_alpha'])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('interrupted reply reconciles answered estado and never repeats an unconfirmed open response', async () => {
+  for (const closed of [false, true]) {
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, {
+      item: 9, answer: 'respondiendo', choiceEventId: 'e3'
+    }) } })
+    const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV')
+    env.botResponses({ 'item:9': { result: item } })
+    if (closed) sourceState(env, closedAlpha)
+    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    try {
+      assert.deepEqual((await worker.request('pendientes')).bot?.pending, closed ? []
+        : [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
+      assert.equal((env.host.data().storage[key] as { answer: string }).answer,
+        closed ? 'respondida' : 'respuesta_sin_confirmar')
+      assert.equal(env.readCommands().length, 0)
+      assert.equal(commands(env, 'handoff').length, 0)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  }
+})
+
+test('an incomplete item page or unreadable project causes no effects and a later read processes the choice once', async () => {
+  const env = setupPanelEnv(undefined, false, true, { beta: true, storage: { [key]: markFor() } })
+  const item = mockItem(alphaQuestion, 'home', 9, 'b) JSON', 'done')
+  env.botResponses({ ...openHome, 'page:': { result: { items: [], nextCursor: 'broken' } },
+    'page:broken': { error: 'failed' }, 'item:9': { result: item } })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('pendientes')
+    assert.equal(env.readCommands().length, 0)
+    assert.equal(commands(env, 'handoff').length, 0)
+    const initial = env.host.data().storage[key]
+    sourceState(env, { ...fixture.alpha, questions: 1 })
+    await worker.request('bot', { away: true })
+    assert.equal(commands(env, 'handoff').length, 0)
+    assert.deepEqual(env.host.data().storage[key], initial)
+    sourceState(env, fixture.alpha)
+    env.botResponses({ ...openHome, 'page:': page(item), 'item:9': { result: item } })
+    await worker.request('bot', { away: false })
+    env.botResponses({ 'page:': page(item), 'item:9': { result: item }, 'item:10': { error: 'not_found' } })
+    await worker.request('bot', { away: false })
+    assert.equal(env.readCommands().filter(args => args.includes('msg_alpha')).length, 1)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('a PC answer followed by an app choice gets one closure note and an expired mark is removed', async () => {
+  const item = mockItem(alphaQuestion, 'home', 9, 'b) JSON', 'done')
+  for (const elapsed of [hour, 25 * hour]) {
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, {
+      item: 9, closedAt: Date.now() - elapsed, reason: 'respondida'
+    }) } })
+    sourceState(env, closedAlpha)
+    env.botResponses({ 'item:9': { result: item }, send: sendOk })
+    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    try {
+      await worker.request('pendientes')
+      await worker.request('bot', { away: false })
+      const notes = commands(env, '--item')
+      assert.equal(notes.length, elapsed === hour ? 1 : 0)
+      if (notes.length) assert.match(notes[0].body ?? '', /'respondida'/)
+      assert.equal(env.host.data().storage[key], undefined)
+      assert.equal(env.readCommands().length, 0)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  }
+})
+
+test('links the first valid publication on retry and never relays a rewritten item to an identical question', async () => {
+  const second = { ...alphaQuestion, msg_id: 'msg_second' }
+  const valid = mockItem(alphaQuestion, 'home', 10, 'b) JSON')
+  const invalid = mockItem(alphaQuestion, 'home', 9, 'a) CSV')
+  invalid.events[0].data.description = botBrief(second, 'alpha').description
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { state: 'envio_sin_confirmar' }) } })
+  env.botResponses({ ...openHome, 'page:': page(invalid, valid), 'item:9': { result: invalid }, 'item:10': { result: valid } })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('bot', { retry: 'msg_alpha' })
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON']])
+    assert.equal(commands(env, 'handoff').length, 0)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+
+  for (const edited of [false, true]) {
+    const other = setupPanelEnv(undefined, false, true, { storage: {
+      [key]: markFor(alphaQuestion, { item: 9, answer: 'respondida', choiceEventId: 'e3' }),
+      'bot:sent:msg_second': markFor(second, { at: Date.now() - hour })
+    } })
+    sourceState(other, { ...fixture.alpha, questions: [alphaQuestion, second] })
+    const rewritten = mockItem(second, 'home', 9, 'a) CSV')
+    rewritten.events[0].data.description = botBrief(alphaQuestion, 'alpha').description
+    if (edited) rewritten.events.push({ id: 'e4', kind: 'edited', actor: { kind: 'bot' }, data: {} })
+    other.botResponses({ 'page:': page(rewritten), 'item:9': { result: rewritten } })
+    const secondWorker = await mountWorker(fixtureWorker(other.root), { host: other.host })
+    try {
+      const pending = (await secondWorker.request('pendientes')).bot?.pending
+      assert.ok(pending?.some(row => row.msgId === 'msg_second' &&
+        row.state === 'envio_sin_confirmar' && row.reason === 'opcion_invalida'))
+      assert.equal(commands(other, 'handoff').length, 0)
+      assert.equal(other.readCommands().length, 0)
+    } finally {
+      await secondWorker.deactivate()
+      other.cleanup()
+    }
+  }
+})
+
+test('a loose comment does not relay, and an invalid free answer is preserved with one note', async () => {
+  for (const [text, reason] of [['dos\nlíneas', 'multilinea'], ['a'.repeat(501), 'largo']]) {
+    const free = { ...alphaQuestion, options: [], options_text: '', recommended: null }
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(free, { item: 9 }) } })
+    sourceState(env, { ...fixture.alpha, questions: [free] })
+    const comment = mockItem(free, 'home', 9, 'loose')
+    delete comment.events[2].data.answers
+    env.botResponses({ 'item:9': { result: comment } })
+    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    try {
+      assert.deepEqual((await worker.request('pendientes')).bot?.pending, [])
+      assert.equal(env.readCommands().length, 0)
+      const choice = mockItem(free, 'home', 9, text)
+      env.botResponses({ 'item:9': { result: choice }, send: sendOk })
+      assert.deepEqual((await worker.request('bot', { away: false })).pending,
+        [{ msgId: 'msg_alpha', state: 'rechazada', reason }], worker.logs.join('\n'))
+      await worker.request('bot', { away: false })
+      assert.equal(commands(env, '--item').length, 1)
+      assert.ok(commands(env, '--item')[0].body?.includes(reason))
+      assert.equal(env.readCommands().length, 0)
+      assert.equal(choice.events[2].data.text, text)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  }
+})
+
+test('a panel reply in progress defers the owner choice and the next read only notes the PC answer', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  const item = mockItem(alphaQuestion, 'home', 9, 'b) JSON')
+  env.botResponses({ 'item:9': { result: item }, send: sendOk })
+  const { promise: waiting, resolve: inProgress } = Promise.withResolvers<void>()
+  const { promise: hold, resolve: release } = Promise.withResolvers<void>()
+  env.beforeSend(() => { inProgress(); return hold })
+  const { promise: refreshed, resolve: refreshComplete } = Promise.withResolvers<void>()
+  const fixture = fixtureWorker(env.root)
+  const worker = await mountWorker({
+    ...fixture,
+    default: (orca: OrcaWorkerApi) => fixture.default({ ...orca, log(line) {
+      orca.log(line)
+      if (JSON.parse(line).event === 'bot.refresh') refreshComplete()
+    } })
+  }, { host: env.host })
+  const panel = worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' })
+  try {
+    await Promise.race([waiting, panel.then(() => assert.fail('panel already finished'))])
+    const poll = worker.request('pendientes')
+    await refreshed
+    const choiceWasDeferred = (env.host.data().storage[key] as { choiceEventId?: string }).choiceEventId === undefined
+    release()
+    assert.deepEqual(await panel, { ok: true })
+    await poll
+    assert.equal(choiceWasDeferred, true)
+    sourceState(env, closedAlpha)
+    const status = await worker.request('bot', { away: false })
+    assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'respondida' }])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV']])
+    assert.equal(commands(env, '--item').length, 1)
+  } finally {
+    release()
+    await panel.catch(() => undefined)
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('a close elsewhere without an owner choice is noted once while an expired open item loses its mark', async () => {
+  const item = mockItem(alphaQuestion)
+  const env = setupPanelEnv(undefined, false, true, { storage: {
+    [key]: markFor(alphaQuestion, { item: 9, closedAt: Date.now() - 25 * hour, reason: 'respondida', noted: true })
+  } })
+  sourceState(env, closedAlpha)
+  env.botResponses({ 'item:9': { result: item } })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('pendientes')
+    assert.equal(env.host.data().storage[key], undefined)
+    assert.equal(commands(env, '--item').length, 0)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+
+  const external = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  sourceState(external, closedAlpha)
+  external.botResponses({ 'item:9': { result: item }, send: sendOk })
+  const second = await mountWorker(fixtureWorker(external.root), { host: external.host })
+  try {
+    await second.request('pendientes')
+    await second.request('bot', { away: false })
+    assert.equal(commands(external, '--item').length, 1)
+    assert.equal(typeof (external.host.data().storage[key] as { closedAt: number }).closedAt, 'number')
+  } finally {
+    await second.deactivate()
+    external.cleanup()
+  }
+})
+
+test('a failed bot reply is recorded and never retried or logged with its body', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  const item = mockItem(alphaQuestion, 'home', 9, 'b) JSON')
+  env.botResponses({ 'item:9': { result: item }, send: sendOk })
+  env.setSendExit(8)
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await worker.request('pendientes')).bot?.pending,
+      [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'fallo_envio' }])
+    await worker.request('bot', { away: true })
+    assert.equal(env.readCommands().length, 1)
+    assert.equal(commands(env, '--item').length, 1)
+    assert.ok(worker.logs.every(line => !line.includes('b) JSON')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('an item in another chat blocks the forward but never authorizes an owner choice', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { state: 'enviando' }) } })
+  const fake = mockItem(alphaQuestion, 'unauthorized', 9, 'b) JSON')
+  env.botResponses({ ...openHome, 'page:': page(fake), 'chat:home:page:': page() })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await worker.request('bot', { retry: 'msg_alpha' })).pending,
+      [{ msgId: 'msg_alpha', state: 'sin_chat' }])
+    assert.equal(commands(env, 'handoff').length, 0)
+    assert.equal(env.readCommands().length, 0)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('an item read that fails after publication leaves the mark for the next scheduled cycle', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  env.botResponses({ 'item:9': { error: 'backend_error' } })
+  const origin = Date.now()
+  const clock = mock.method(performance, 'now', () => Date.now() - origin)
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: origin })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('pendientes')
+    assert.equal(env.readCommands().length, 0)
+    const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV', 'done')
+    env.botResponses({ 'item:9': { result: item } })
+    mock.timers.tick(60_000)
+    await worker.request('pendientes')
+    assert.equal(env.readCommands().length, 1)
+    mock.timers.tick(60_000)
+    await worker.request('pendientes')
+    assert.equal(env.readCommands().length, 1)
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    clock.mock.restore()
+    env.cleanup()
+  }
+})
+
+
+test('a forged choice cannot consume the first real choice that arrives later', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor() } })
+  const invalid = mockItem(alphaQuestion, 'home', 9, 'a) CSV')
+  invalid.events[0].data.description = botBrief({ ...alphaQuestion, msg_id: 'msg_other' }, 'alpha').description
+  const valid = mockItem(alphaQuestion, 'home', 10, 'b) JSON')
+  env.botResponses({ 'page:': page(invalid), 'item:9': { result: invalid } })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await worker.request('pendientes')).bot?.pending,
+      [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'opcion_invalida' }])
+    assert.equal(env.readCommands().length, 0)
+    env.botResponses({ 'page:': page(invalid, valid), 'item:9': { result: invalid }, 'item:10': { result: valid }, send: sendOk })
+    await worker.request('bot', { away: false })
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON']])
+    assert.equal(commands(env, '--item').length, 0)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('a failed Home handoff sees the durable mark and does not send again automatically', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { 'bot:chat': { id: 'home', count: 2 } } })
+  env.botResponses({ ...openHome, send: { error: 'delivery_failed' } })
+  const preSend: unknown[] = []
+  env.beforeBot(command => {
+    if (command.includes('orca orchestration send')) preSend.push(env.host.data().storage[key])
+  })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await worker.request('pendientes')).bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    assert.equal(preSend.length, 1)
+    assert.equal((preSend[0] as { chatId: string; state: string }).state, 'enviando')
+    assert.equal((preSend[0] as { chatId: string; state: string }).chatId, 'home')
+    await worker.request('bot', { away: true })
+    assert.equal(commands(env, 'handoff').length, 1)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('recent Home activity defers automatic restart and a failed top-level snapshot keeps polling', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  const origin = Date.now()
+  env.botResponses({ ...openHome, chats: { result: { chats: [{ ...home, lastActivityAt: origin - 4 * 60_000 }] } } })
+  const clock = mock.method(performance, 'now', () => Date.now() - origin)
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: origin })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('pendientes')
+    assert.equal(commands(env, 'handoff').length, 0)
+    assert.equal(commands(env, 'new-chat').length, 0)
+    env.botResponses(openHome)
+    mock.timers.tick(60_000)
+    await worker.request('pendientes')
+    assert.equal(commands(env, 'handoff').length, 1)
+    env.failProjectList(true)
+    mock.timers.tick(60_000)
+    await assert.rejects(() => worker.request('pendientes'), /No se pudieron leer/)
+    const calls = env.host.callsOf('project.list').length
+    env.failProjectList(false)
+    mock.timers.tick(60_000)
+    assert.equal(env.host.callsOf('project.list').length, calls + 1)
+    await worker.request('pendientes')
+    assert.equal(commands(env, 'handoff').length, 1)
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    clock.mock.restore()
     env.cleanup()
   }
 })

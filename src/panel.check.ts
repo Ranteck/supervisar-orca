@@ -10,7 +10,7 @@ const question = (msg_id: string, fields: Partial<Question>): Question => ({
 })
 const project = (id: string, fields: Partial<ProjectView>): ProjectView =>
   ({ id, name: id, questions: [], conflicts: [], caidos: [], ...fields })
-const snapshot = (...projects: ProjectView[]): Snapshot => ({ projects, incomplete: false })
+const snapshot = (...projects: ProjectView[]): Snapshot => ({ projects, incomplete: false, bot: { away: false, pending: [] } })
 // Same id the panel builds for each entry.
 const entryId = (projectId: string, msgId: string) => JSON.stringify([projectId, msgId])
 const selecting = (projectId: string, msgId: string) =>

@@ -16,6 +16,7 @@ const description = 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ¿Sig
 const item: BotItem = { number: 3, status: 'done', chatId: 'chat_one',
   description, events: [] }
 const brief = { ask: '¿Sigo?', buttons: ['a) Seguir', 'b) Esperar'], description }
+const made: BotEvent = { id: 'made_one', kind: 'made', actor: 'bot', title: brief.ask, description }
 const published: BotEvent = { id: 'ask_one', kind: 'updated', actor: 'bot',
   ask: { prompt: brief.ask, labels: brief.buttons } }
 const choice: BotEvent = { id: 'choice_one', kind: 'commented', actor: 'owner', answers: published.id, text: 'a) Seguir' }
@@ -60,26 +61,28 @@ test('links the lowest item number by exact first line and optional chat', () =>
   assert.equal(linkedItem(question.msg_id, items, 'missing'), undefined)
 })
 
-test('creates absent or manually reset chats and rotates full, missing or closed chats', () => {
-  const chat: RelayChat = { subject: 'Preguntas', at: now, first: question.msg_id, id: item.chatId, count: 7 }
-  const open = { id: item.chatId, open: true }
-  assert.deepEqual(relayChat(undefined, undefined, now), { create: true })
-  assert.deepEqual(relayChat(undefined, open, now), { create: true })
-  assert.deepEqual(relayChat(chat, open, now), { use: item.chatId })
-  assert.deepEqual(relayChat({ ...chat, count: 8 }, open, now), { create: true })
-  assert.deepEqual(relayChat(chat, undefined, now), { create: true })
-  assert.deepEqual(relayChat(chat, { ...open, open: false }, now), { create: true })
-})
-
-test('waits for a missing registered chat ID until ten minutes from creation', () => {
-  const chat: RelayChat = { subject: 'Preguntas', at: now, first: question.msg_id, count: 1 }
-  assert.deepEqual(relayChat(chat, undefined, now + 9 * minute), { wait: true })
-  assert.deepEqual(relayChat(chat, undefined, now + 10 * minute), { create: true })
+// REQ-12, Foco 8: reemplaza el contrato anterior basado en chats por pregunta.
+test('uses the current Home, adopting a foreign restart and respecting rotation guards', () => {
+  const chat: RelayChat = { id: item.chatId, count: 11 }
+  const home = { id: item.chatId, lastActivityAt: now - 5 * minute }
+  assert.deepEqual(relayChat(undefined, undefined, false, true, now), { wait: true })
+  assert.deepEqual(relayChat(undefined, home, false, false, now), { restart: true })
+  assert.deepEqual(relayChat(chat, home, false, false, now), { use: item.chatId })
+  const full = { ...chat, count: 12 }
+  assert.deepEqual(relayChat(full, home, false, false, now), { restart: true })
+  assert.deepEqual(relayChat(full, home, true, false, now), { wait: true })
+  const active = { ...home, lastActivityAt: now - 4 * minute }
+  assert.deepEqual(relayChat(full, active, false, false, now), { wait: true })
+  assert.deepEqual(relayChat(undefined, active, false, false, now), { wait: true })
+  assert.deepEqual(relayChat(chat, active, false, true, now), { restart: true })
+  assert.deepEqual(relayChat(chat, active, true, true, now), { wait: true })
+  assert.deepEqual(relayChat(full, { ...home, id: 'new_home' }, true, true, now),
+    { use: 'new_home', adopt: true })
 })
 
 test('uses the first owner answer linked to the last ask, even on a closed item', () => {
   const events = [
-    published, choice, { ...published, id: 'ask_two' },
+    made, published, choice, { ...published, id: 'ask_two' },
     { ...choice, id: 'comment', answers: undefined },
     { ...choice, id: 'bot_comment', actor: 'bot', answers: 'ask_two' },
     { ...choice, id: 'first', answers: 'ask_two', text: 'b) Esperar' },
@@ -101,16 +104,16 @@ test('rejects an answered ask when its prompt or ordered buttons differ', () => 
   ]) {
     const wrong = { ...published, ask }
     assert.deepEqual(ownerChoice({ ...item, events: [wrong] }, question, brief, undefined), { rejected: 'sin_eleccion' })
-    assert.deepEqual(ownerChoice({ ...item, events: [wrong, choice] }, question, brief, undefined),
+    assert.deepEqual(ownerChoice({ ...item, events: [made, wrong, choice] }, question, brief, undefined),
       { eventId: choice.id, rejected: 'opcion_invalida' })
-    assert.equal(ownerChoice({ ...item, events: [wrong, choice] }, question, brief, choice.id), undefined)
+    assert.equal(ownerChoice({ ...item, events: [made, wrong, choice] }, question, brief, choice.id), undefined)
   }
 })
 
 test('a handwritten label or changed option blocks any later choice for that ask', () => {
   for (const text of ['a', 'a) pero sin el paso 2']) {
     const first = { ...choice, id: 'invalid', text }
-    const answered = { ...item, events: [published, first, choice] }
+    const answered = { ...item, events: [made, published, first, choice] }
     assert.deepEqual(ownerChoice(answered, question, brief, undefined), { eventId: first.id, rejected: 'opcion_invalida' })
     assert.equal(ownerChoice(answered, question, brief, first.id), undefined)
   }
@@ -146,7 +149,7 @@ test('a shortened or pipe-normalized button returns the full exact option', () =
     const source = { ...question, options: [option] }
     const button = optionButton(option)
     const expected = { ...brief, buttons: [button] }
-    const events = [{ ...published, ask: { prompt: expected.ask, labels: expected.buttons } }, { ...choice, text: button }]
+    const events = [{ ...made, title: expected.ask }, { ...published, ask: { prompt: expected.ask, labels: expected.buttons } }, { ...choice, text: button }]
     assert.deepEqual(ownerChoice({ ...item, events }, source, expected, undefined), { eventId: choice.id, body: option })
   }
 })
@@ -156,7 +159,7 @@ test('rejects one button with distinct source options but accepts identical opti
   const original = 'a) seguir | esperar'
   const expected = { ...brief, buttons: [label, label] }
   const events = [
-    { ...published, ask: { prompt: expected.ask, labels: expected.buttons } },
+    made, { ...published, ask: { prompt: expected.ask, labels: expected.buttons } },
     { ...choice, text: label }
   ]
   assert.deepEqual(ownerChoice({ ...item, events }, { ...question, options: [original, label] }, expected, undefined),
@@ -170,7 +173,7 @@ test('retains free answers exactly and rejects empty, multiline, control or over
   const expected = { ...brief, buttons: [] }
   const ask = { ...published, ask: { prompt: brief.ask, labels: [] } }
   const select = (fields: Partial<BotEvent>) =>
-    ownerChoice({ ...item, events: [ask, { ...choice, ...fields }] }, source, expected, undefined)
+    ownerChoice({ ...item, events: [made, ask, { ...choice, ...fields }] }, source, expected, undefined)
   assert.deepEqual(select({ text: '  Texto  ' }), { eventId: choice.id, body: '  Texto  ' })
   assert.deepEqual(select({ text: 'x'.repeat(500) }), { eventId: choice.id, body: 'x'.repeat(500) })
   for (const text of ['', '  ', 'dos\nlíneas', 'control\u0085', 'otra\u2028línea']) {
@@ -187,7 +190,7 @@ test('checks the full option body even when its normalized button is valid', () 
     const source = { ...question, options: [option] }
     const button = optionButton(option)
     const expected = { ...brief, buttons: [button] }
-    const events = [{ ...published, ask: { prompt: expected.ask, labels: expected.buttons } }, { ...choice, text: button }]
+    const events = [{ ...made, title: expected.ask }, { ...published, ask: { prompt: expected.ask, labels: expected.buttons } }, { ...choice, text: button }]
     assert.deepEqual(ownerChoice({ ...item, events }, source, expected, undefined), { eventId: choice.id, rejected })
   }
 })
@@ -204,6 +207,7 @@ test('the brief quotes only allowed fields, keeps the full options, and gives th
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
   assert.deepEqual(data, {
     Descripción: 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ' + original + '\nOpciones:\n' + option,
+    Título: result.ask,
     Pregunta: result.ask,
     'Opciones de botón': result.buttons
   })
@@ -220,4 +224,22 @@ test('unstructured options appear only in the quoted description and leave a fre
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
   assert.equal(data.Descripción, 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ¿Sigo?\nOpciones disponibles: primera — rápida / segunda — completa')
   assert.deepEqual(data['Opciones de botón'], [])
+})
+
+
+test('rejects a made from another question, missing creation fields and edited history', () => {
+  for (const events of [
+    [{ ...made, title: 'Otra pregunta?' }, published, choice],
+    [{ ...made, description: description.replace('msg_one', 'msg_two') }, published, choice],
+    [{ ...made, description: undefined }, published, choice],
+    [made, published, choice, { id: 'edit', kind: 'edited', actor: 'bot' }]
+  ]) {
+    assert.deepEqual(ownerChoice({ ...item, events }, question, brief, undefined),
+      { eventId: choice.id, rejected: 'opcion_invalida' })
+  }
+  const valid = { ...item, events: [{ ...made, description: description + '\n' }, published, choice] }
+  assert.deepEqual(ownerChoice(valid, question, brief, undefined), { eventId: choice.id, body: choice.text })
+  assert.equal(linkedItem(question.msg_id, [{ ...item, number: 1 }, valid], item.chatId, brief), valid)
+  assert.deepEqual(ownerChoice({ ...valid, events: [made, published, { ...choice, text: ' a) Seguir ' }] },
+    question, brief, undefined), { eventId: choice.id, rejected: 'opcion_invalida' })
 })
