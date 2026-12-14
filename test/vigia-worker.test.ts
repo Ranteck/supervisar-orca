@@ -609,6 +609,40 @@ test('a message that condition a already woke the run for does not wake it again
   }
 })
 
+test('a held condition a wake opens a quiet episode without sending another wake', async () => {
+  const h = mountQuietHarness({ state: 'waiting', warnings: [
+    { code: 'recipient_delivery_held', recipient: 'run:run_orq', reason: 'draft' }
+  ] })
+  h.setMail([h.getMail()[0], {
+    id: 'msg_reply', kind: 'reply', from: 'term_sup', to: 'run:run_orq', thread: 'msg_question',
+    date: new Date(Date.now() - minute).toISOString(), read: false
+  }])
+  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  try {
+    await advanceAndFlush(5_000)
+    assert.deepEqual(h.sent.map(msg => [msg.to, msg.subject]), [['run_orq', 'vigía: espera vencida']])
+    h.setMail([...h.getMail(), {
+      id: 'msg_wake_1', from: 'term_wake_1', to: 'run:run_orq', type: 'handoff',
+      subject: 'vigía: espera vencida', date: new Date(Date.now()).toISOString(), delivered_at: null, read: false
+    }])
+
+    await advanceAndFlush(15 * minute)
+    assert.equal(h.sent.length, 1)
+    await advanceAndFlush(2 * minute)
+    assert.deepEqual(h.sent.map(msg => [msg.to, msg.subject]), [
+      ['run_orq', 'vigía: espera vencida'], ['run_alpha', 'vigía: orquestador quieto']
+    ])
+    assert.match(h.sent[1].body, /retenido: borrador/)
+    assert.ok(worker.logs.some(line => line.includes('"phase":"aviso"') &&
+      line.includes('"result":"retenido: borrador"') && line.includes('"outcome":"sent"')))
+    assert.equal(h.host.callsOf('terminal.sendText').length, 0)
+    await advanceAndFlush(30 * minute)
+    assert.equal(h.sent.length, 2)
+  } finally {
+    await h.cleanup(worker)
+  }
+})
+
 test('a supervisor fallback for condition a does not suppress the orchestrator wake', async () => {
   const h = mountQuietHarness({ state: 'waiting' })
   h.setMissingOrchestrator(true)

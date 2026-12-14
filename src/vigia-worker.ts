@@ -70,13 +70,20 @@ function parseEpisode(value: unknown): EpisodeState | undefined {
   }
 }
 
+function parseHeldReplyWake(value: unknown, run: string): { held: string; messageId?: string } | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const row = value as Record<string, unknown>
+  if (row.run !== run || typeof row.held !== 'string' || !row.held) return undefined
+  return { held: row.held, ...(typeof row.messageId === 'string' && row.messageId ? { messageId: row.messageId } : {}) }
+}
+
 function episodeResult(ep: EpisodeState, mail: Source['mail']): string {
   const wakeMsg = ep.messageId ? mail.find(msg => msg.id === ep.messageId) : undefined
   let result: string
   if (ep.wakeFailed) result = 'no se pudo despertar'
-  else if (ep.receiptUnknown || !ep.messageId) result = 'desconocido'
   else if (wakeMsg?.read === true) result = 'leído'
   else if (ep.held) result = 'retenido: ' + ep.held
+  else if (ep.receiptUnknown || !ep.messageId) result = 'desconocido'
   else result = wakeMsg ? 'sin efecto' : 'desconocido'
   return ep.wakeIssue ? result + ' (' + ep.wakeIssue.operation + ', ' + ep.wakeIssue.code + ')' : result
 }
@@ -254,23 +261,14 @@ export async function vigilar(
     for (const finding of orderedFindings) {
       if (finding.condition === 'g') {
         const notice: Notice = { condition: 'g', phase: 'despertar', evidence: finding.evidence, outcome: 'no_safe_target' }
-        const replyKeys = finding.evidence.map(id => JSON.stringify(['a', id]))
-        if (replyKeys.every(key => marked.has(key))) {
-          operation = 'storage.get'
-          const routes = await Promise.all(replyKeys.map(key => orca.host.call('storage.get', { key: prefix + key })))
-          if (routes.every(route => route.value === finding.targetRun)) continue
-        }
+        const run = finding.targetRun
+        if (!run) continue
+        const replyKeys = finding.evidence.map(id => JSON.stringify(['a', id])).filter(key => marked.has(key))
+        operation = 'storage.get'
+        const routes = await Promise.all(replyKeys.map(key => orca.host.call('storage.get', { key: prefix + key })))
+        if (routes.length === finding.evidence.length && routes.every(route => route.value === run)) continue
+        const heldWake = routes.map(route => parseHeldReplyWake(route.value, run)).find(wake => wake !== undefined)
         notices.push(notice)
-        operation = 'comprobar estado antes de enviar'
-        const workspaceId = await preflightTarget(orca, scanned, own, current, finding.target)
-        if (!workspaceId || !finding.targetRun) continue
-        notice.target = finding.target
-        notice.run = finding.targetRun
-        if (dryRun) {
-          notice.outcome = 'dry_run'
-          continue
-        }
-        operation = 'orca orchestration send'
         const saveEpisode = async (ep: EpisodeState) => {
           activeHeartbeats.add(orca)
           await orca.host.call('storage.set', { key: prefix + finding.key, value: ep })
@@ -279,8 +277,29 @@ export async function vigilar(
         }
         const episode: EpisodeState = {
           wakeAt: now, dueAt: now + wakeMeasureDelayMs, notified: false,
-          run: finding.targetRun, project: finding.project, evidence: finding.evidence
+          run, project: finding.project, evidence: finding.evidence
         }
+        if (heldWake && !dryRun) {
+          if (!current('')) continue
+          operation = 'storage.set'
+          await saveEpisode({ ...episode, ...heldWake })
+          notice.run = run
+          notice.held = heldWake.held
+          notice.outcome = 'reused_held_wake'
+          wokenRuns.add(run)
+          continue
+        }
+
+        operation = 'comprobar estado antes de enviar'
+        const workspaceId = await preflightTarget(orca, scanned, own, current, finding.target)
+        if (!workspaceId) continue
+        notice.target = finding.target
+        notice.run = run
+        if (dryRun) {
+          notice.outcome = 'dry_run'
+          continue
+        }
+        operation = 'orca orchestration send'
         let wakeFailure: SourceError | undefined
         try {
           const receipt = await sendWake(
@@ -345,9 +364,13 @@ export async function vigilar(
         }
         operation = 'orca orchestration send'
         const receipt = await sendWake(orca, workspaceId, own, run, 'vigía: ' + labels[finding.condition],
-          finding.evidence, () => orca.host.call('storage.set', {
-            key: prefix + finding.key, value: finding.condition === 'a' ? run : true
+          finding.evidence, ({ held, messageId }) => orca.host.call('storage.set', {
+            key: prefix + finding.key,
+            value: finding.condition === 'a'
+              ? held ? { run, held, ...(messageId ? { messageId } : {}) } : run
+              : true
           }))
+        if (finding.condition === 'a' && receipt.held) notice.held = receipt.held
         notice.outcome = receipt.exitCode === 0 ? 'sent' : 'send_failed'
         if (receipt.exitCode !== 0) notice.exitCode = receipt.exitCode
         break
