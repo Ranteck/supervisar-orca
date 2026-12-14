@@ -104,16 +104,33 @@ batch, handles = sys.argv[1:]
 registered = set(json.loads(handles))
 
 def mail_rows(command, key):
-    limit = 10000
-    result = subprocess.run(["orca", *command, "--limit", str(limit), "--json"], capture_output=True, timeout=9)
-    payload = json.loads(result.stdout)
-    if (payload.get("error") or {}).get("code") == "run_not_found":
-        return []
-    data = payload["result"]
-    rows = data[key]
-    if payload.get("ok") is not True or data.get("truncated") or len(rows) >= limit:
-        raise ValueError("incomplete Orca listing")
-    return rows
+    limit = 100 if key == "workers" else 10000
+    args = ["orca", *command, "--limit", str(limit), "--json"]
+    rows, cursors, cursor_args = [], set(), []
+    while True:
+        result = subprocess.run(args + cursor_args, capture_output=True, timeout=9)
+        payload = json.loads(result.stdout)
+        if not cursor_args and payload.get("ok") is False and (payload.get("error") or {}).get("code") == "run_not_found":
+            return []
+        data = payload["result"]
+        batch = data[key]
+        if result.returncode or payload.get("ok") is not True or data.get("truncated") or not isinstance(batch, list):
+            raise ValueError("incomplete Orca listing")
+        rows.extend(batch)
+        if key != "workers":
+            if len(rows) >= limit:
+                raise ValueError("incomplete Orca listing")
+            return rows
+        page = data["page"]
+        if not isinstance(page, dict):
+            raise ValueError("incomplete Orca listing")
+        cursor = page.get("nextCursor")
+        if page["hasMore"] is False and cursor is None and len(rows) == page["total"]:
+            return rows
+        if page["hasMore"] is not True or not isinstance(cursor, str) or not cursor or cursor in cursors:
+            raise ValueError("incomplete Orca listing")
+        cursors.add(cursor)
+        cursor_args = ["--cursor", cursor]
 
 def read_mail(marker):
     try:
@@ -138,7 +155,7 @@ def read_mail(marker):
         def is_worker(run_id, sender):
             if run_id not in workers:
                 s = {h for r in rows if r.get("run_id") == run_id for h in (r["from_handle"], r["to_handle"]) if h.startswith("dispatch:")}
-                s |= {p + h for w in mail_rows(["orchestration", "worker-list", "--run", run_id], "workers")
+                s |= {p + h for w in mail_rows(["orchestration", "worker-list", "--run", run_id, "--full"], "workers")
                       for p, h in (("dispatch:", w.get("dispatchId")), ("", w.get("agentTerminalHandle")),
                                    ("", (w.get("resource") or {}).get("terminalHandle"))) if isinstance(h, str)}
                 workers[run_id] = s

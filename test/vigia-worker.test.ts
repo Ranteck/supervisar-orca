@@ -468,11 +468,23 @@ if args[:2] == ["terminal", "list"]:
 elif args[:3] == ["orchestration", "inbox", "--full"]:
     print(json.dumps({"ok": True, "result": {"messages": state["inbox"], "truncated": False}}))
 elif args[:2] == ["orchestration", "worker-list"]:
+    limit = int(args[args.index("--limit") + 1])
+    if limit > 100:
+        print(json.dumps({"ok": False, "error": {"code": "invalid_argument",
+            "message": "Too big: expected number to be <=100"}}))
+        sys.exit(1)
     if state.get("missingRun"):
         print(json.dumps({"ok": False, "error": {"code": "run_not_found"}}))
         sys.exit(1)
-    print(json.dumps({"ok": True, "result": {"workers": [{"dispatchId": "ctx_w1", "agentTerminalHandle": "term_worker",
-        "resource": {"terminalHandle": "term_worker"}}], "truncated": False}}))
+    assert limit == 100 and "--full" in args
+    if "--cursor" not in args:
+        rows = [{"dispatchId": f"ctx_{n}"} for n in range(100)]
+        page = {"total": 101, "hasMore": True, "nextCursor": "second"}
+    else:
+        assert args[args.index("--cursor") + 1] == "second"
+        rows = [{"dispatchId": "ctx_w1", "agentTerminalHandle": "term_worker"}]
+        page = {"total": 101, "hasMore": False}
+    print(json.dumps({"ok": True, "result": {"workers": rows, "page": page}}))
 elif args[:2] == ["orchestration", "send"]:
     to = args[args.index("--to") + 1]
     subject = args[args.index("--subject") + 1]
