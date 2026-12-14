@@ -12,9 +12,15 @@ export type Question = {
 
 export type ReplyInput = { project: string; msg_id: string; action: 'reply' | 'resuelta'; body?: string }
 
+export type AnswerOrigin = 'supervisor' | 'tab' | 'other'
+
+export type ConflictAnswer = {
+  text: string
+  origin: AnswerOrigin
+}
+
 export type Conflict = Question & {
-  supervisor_answers: string[]
-  tab_answers: string[]
+  answers: ConflictAnswer[]
 }
 
 export type Fallen = {

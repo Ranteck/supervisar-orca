@@ -5,7 +5,7 @@ import { isAbsolute, join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { BotItem, Conflict, Fallen, ProjectView, Question, Reason, Snapshot } from './protocol'
+import type { AnswerOrigin, BotItem, Conflict, ConflictAnswer, Fallen, ProjectView, Question, Reason, Snapshot } from './protocol'
 import type { Mail, Project } from './vigia'
 
 // Short ASCII lines survive PTY wrapping.
@@ -66,7 +66,7 @@ def read_project(root, marker):
             fallen_fields = ("run", "msg_id", "created_at", "session", "profile", "worktree", "status", "intent")
             data = dict(
                 questions=project_questions(report["questions"]),
-                conflicts=project_questions(report["conflicts"], ("supervisor_answers", "tab_answers")),
+                conflicts=project_questions(report["conflicts"], ("answers",)),
                 caidos=[
                     {**{field: item[field] for field in fallen_fields},
                      "questions": project_questions(item["questions"])}
@@ -422,6 +422,16 @@ function fallen(value: unknown): Fallen {
   }
 }
 
+function answerOrigin(value: unknown): AnswerOrigin {
+  if (value !== 'supervisor' && value !== 'tab' && value !== 'other') throw new TypeError('origin')
+  return value
+}
+
+function conflictAnswer(value: unknown): ConflictAnswer {
+  const row = record(value)
+  return { text: string(row.text), origin: answerOrigin(row.origin) }
+}
+
 function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) => void): Report {
   function parseRows<T>(value: unknown, code: string, parse: (row: Record<string, unknown>) => T): T[] {
     return list(value).flatMap(row => {
@@ -448,8 +458,7 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
     }),
     conflicts: parseRows(data.conflicts, 'invalid_conflict', (row): Conflict => ({
       ...question(row),
-      supervisor_answers: list(row.supervisor_answers).map(string),
-      tab_answers: list(row.tab_answers).map(string)
+      answers: list(row.answers).map(conflictAnswer)
     }))
   }
   if (data.run !== undefined) {

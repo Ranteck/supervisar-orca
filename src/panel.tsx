@@ -8,6 +8,12 @@ type PanelQuestion = Question & { recommended?: number | null; options_text?: st
 type PanelFallen = ProjectView['caidos'][number] & { questions?: Question[] }
 type Entry = { id: string; project: ProjectView; item: PanelQuestion; conflict?: Conflict }
 
+const originLabel: Record<Conflict['answers'][number]['origin'], string> = {
+  supervisor: 'Supervisor',
+  tab: 'Pestaña',
+  other: 'Otro canal'
+}
+
 const DAY = 86_400_000
 const view = atom<Snapshot | null>(null)
 const loading = atom(false)
@@ -286,10 +292,10 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
             cierra su trabajo.
           </Text>
         </Callout>
-        <KeyValue items={[
-          { label: 'Supervisor', value: conflict.supervisor_answers.join(' / ') },
-          { label: 'Pestaña', value: conflict.tab_answers.join(' / ') }
-        ]} />
+        <KeyValue items={conflict.answers.map(answer => ({
+          label: originLabel[answer.origin],
+          value: answer.text
+        }))} />
         <Row>{tabButton(true)}</Row>
       </Stack> : item.options.length ? <Stack gap="xs">
         <Text muted size="sm">Opciones · tocá una para enviarla</Text>
@@ -350,7 +356,7 @@ function groupEntries(projects: ProjectView[], resolved: string[], submitted?: E
     const entries = questions.sort(byCreation).flatMap((item): Entry[] => {
       const id = JSON.stringify([project.id, item.msg_id])
       return resolved.includes(id) ? [] : [{
-        id, project, item, conflict: 'supervisor_answers' in item ? item : undefined
+        id, project, item, conflict: 'answers' in item ? item : undefined
       }]
     })
     return { project, entries }

@@ -15,7 +15,7 @@ const alpha = {
   ...empty, id: 'alpha', name: 'alpha', questions: [first],
   conflicts: [{
     ...first, msg_id: 'msg_conflict', question: '¿Mostramos el aviso?',
-    supervisor_answers: ['sí'], tab_answers: ['no']
+    answers: [{ text: 'sí', origin: 'supervisor' as const }, { text: 'quizás', origin: 'other' as const }, { text: 'no', origin: 'tab' as const }]
   }],
   caidos: [{
     run: 'run_lost', msg_id: 'msg_lost', created_at: first.created_at,
@@ -237,7 +237,7 @@ test('keeps the pending and rejected reply visible when a refresh removes the qu
 
 for (const timing of ['during the send', 'after rejection']) {
   test('keeps the reply draft and both answers when a conflict arrives ' + timing, async () => {
-    const conflict = { ...first, supervisor_answers: ['a) CSV'], tab_answers: ['b) JSON'] }
+    const conflict = { ...first, answers: [{ text: 'a) CSV', origin: 'supervisor' as const }, { text: 'b) JSON', origin: 'tab' as const }] }
     let projects = [alpha]
     let rejectReply!: (error: Error) => void
     let markRequested!: () => void
@@ -315,7 +315,11 @@ test('renders a compact list and opens details for questions and conflicts', asy
     assert.equal(json.props.icon, 'star')
     assert.ok(ui.find({ text: '1 / 3' }))
     await ui.press(nextButton)
-    assert.ok(hasItems(ui.findAll({ type: 'KeyValue' }), [{ label: 'Supervisor', value: 'sí' }, { label: 'Pestaña', value: 'no' }]))
+    assert.ok(hasItems(ui.findAll({ type: 'KeyValue' }), [
+      { label: 'Supervisor', value: 'sí' },
+      { label: 'Otro canal', value: 'quizás' },
+      { label: 'Pestaña', value: 'no' }
+    ]))
     assert.ok(ui.find({ text: '2 / 3' }))
     await ui.press(nextButton)
     assert.ok(ui.find({ text: second.options_text }))
@@ -416,7 +420,7 @@ test('F14 orders each project by creation time with conflicts included', async (
   const early = { ...first, msg_id: 'msg_early', question: 'Temprano', created_at: '2026-12-08T11:00:00Z' }
   const middle = {
     ...first, msg_id: 'msg_middle', question: 'Medio', created_at: '2026-12-08T13:00:00Z',
-    supervisor_answers: ['sí'], tab_answers: ['no']
+    answers: [{ text: 'sí', origin: 'supervisor' as const }, { text: 'no', origin: 'tab' as const }]
   }
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ incomplete: false, projects: [{ ...empty, id: 'o', name: 'o', questions: [late, early], conflicts: [middle] }] })

@@ -465,6 +465,7 @@ print(pathlib.Path("estado.json").read_text())
     assert.deepEqual(view.projects[0].conflicts[0].options, fixture.alpha.conflicts[0].options)
     assert.equal(view.projects[0].conflicts[0].context, fixture.alpha.conflicts[0].context)
     assert.equal(view.projects[0].conflicts[0].terminal, fixture.alpha.conflicts[0].terminal)
+    assert.deepEqual(view.projects[0].conflicts[0].answers, fixture.alpha.conflicts[0].answers)
     assert.deepEqual(view.projects[0].caidos, [{
       run: 'run_lost', msg_id: 'msg_alta', created_at: '2026-12-08T11:00:00Z', session: 'session-1',
       profile: 'claude', worktree: '/alpha/lost', status: 'inactive', intent: 'intent/lost/intent.md',
@@ -679,7 +680,7 @@ test('discards malformed question and conflict rows and reports their codes', as
   writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
     ...fixture.alpha,
     questions: [null, { ...fixture.alpha.questions[0], msg_id: 'msg_bad_index', recommended: 2 }, ...fixture.alpha.questions],
-    conflicts: [{ question: hiddenText }, ...fixture.alpha.conflicts]
+    conflicts: [{ question: hiddenText }, { ...fixture.alpha.conflicts[0], msg_id: 'msg_bad_origin', answers: [{ text: 'sí', origin: 'unknown' }] }, ...fixture.alpha.conflicts]
   }))
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
@@ -689,7 +690,7 @@ test('discards malformed question and conflict rows and reports their codes', as
     assert.equal(project.conflicts.length, 1)
     const refresh = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.refresh')
     assert.equal(refresh.outcome, 'degraded')
-    assert.deepEqual(refresh.failures.map(({ code }: { code: string }) => code), ['invalid_question', 'invalid_question', 'invalid_conflict'])
+    assert.deepEqual(refresh.failures.map(({ code }: { code: string }) => code), ['invalid_question', 'invalid_question', 'invalid_conflict', 'invalid_conflict'])
     assert.ok(refresh.failures.every(({ operation }: { operation: string }) => operation === 'interpretar estado'))
     assert.equal(worker.logs.some(line => line.includes(hiddenText)), false)
   } finally {
@@ -782,7 +783,7 @@ test('responder rereads estado and rejects closed or conflicted questions withou
     writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
       ...fixture.alpha,
       questions: [],
-      conflicts: [...fixture.alpha.conflicts, { ...fixture.alpha.questions[0], supervisor_answers: ['a'], tab_answers: ['b'] }]
+      conflicts: [...fixture.alpha.conflicts, { ...fixture.alpha.questions[0], answers: [{ text: 'a', origin: 'supervisor' }, { text: 'b', origin: 'tab' }] }]
     }))
     await assert.rejects(
       () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
@@ -806,7 +807,13 @@ for (const { label, detail, conflict, message, code } of [
   },
   {
     label: 'conflicting answers', conflict: {
-      ...fixture.alpha.questions[0], supervisor_answers: ['a) sí', 'b) no'], tab_answers: ['c) después', 'b) no']
+      ...fixture.alpha.questions[0],
+      answers: [
+        { text: 'a) sí', origin: 'supervisor' },
+        { text: 'b) no', origin: 'other' },
+        { text: 'c) después', origin: 'tab' },
+        { text: 'b) no', origin: 'tab' }
+      ]
     },
     message: 'Ya tiene respuestas en conflicto: «a) sí», «b) no», «c) después». La tuya no se envió.',
     code: 'question_conflict'
@@ -854,7 +861,7 @@ for (const { label, detail, conflict, message, code } of [
       assert.deepEqual(Object.keys(events[0]).sort(), ['action', 'code', 'event', 'id', 'msg_id', 'operation', 'outcome'])
       assert.equal(events[0].code, code)
       const logs = worker.logs.join('\n')
-      for (const answer of [body, ...(detail?.answers ?? []), ...(conflict?.supervisor_answers ?? []), ...(conflict?.tab_answers ?? [])]) {
+      for (const answer of [body, ...(detail?.answers ?? []), ...(conflict?.answers.map(item => item.text) ?? [])]) {
         assert.equal(logs.includes(answer), false)
       }
     } finally {
@@ -2418,4 +2425,103 @@ test('review 4.2: treats definite host error during terminal.read after terminal
     (err: unknown) => err instanceof fuentes.SourceError && err.code === 'terminal_host_error' &&
       err.beforeTerminal === false && err.uncertainDelivery === true
   )
+})
+
+test('parses real estado output with conflict answers and origins through the plugin parser', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'supervisar-real-estado-'))
+  const repo = join(root, 'alpha')
+  mkdirSync(repo)
+  execFileSync('git', ['init', '-q', repo])
+  execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', 'init'], { cwd: repo })
+  mkdirSync(join(repo, '.git/supervisar'))
+  writeFileSync(join(repo, '.git/supervisar/run'), 'run_sup\n')
+  writeFileSync(join(repo, '.git/supervisar/terminal'), 'term_sup\n')
+
+  const binDir = join(root, 'bin')
+  mkdirSync(binDir)
+  const bin = fixturePath(binDir)
+  rmSync(join(bin, 'orca'))
+  const inbox = {
+    id: 'fixture',
+    ok: true,
+    result: {
+      messages: [
+        {
+          id: 'msg_alta', created_at: '2026-12-08T10:00:00Z',
+          subject: 'alta: intent/demo/intent.md',
+          body: `proyecto: ${repo} · rama: main · run: run_orq`,
+          from_handle: 'term_orq', to_handle: 'run:run_sup'
+        },
+        {
+          id: 'msg_q1', created_at: '2026-12-08T10:01:00Z',
+          subject: 'pregunta: ¿Qué elegimos?',
+          body: 'opciones: a) uno · b) dos · c) tres',
+          from_handle: 'term_orq', to_handle: 'run:run_sup'
+        },
+        {
+          id: 'msg_ans_other', created_at: '2026-12-08T10:02:00Z',
+          subject: 'Re: pregunta: ¿Qué elegimos?', body: 'b) dos',
+          from_handle: 'term_panel', to_handle: 'run:run_orq', thread_id: 'msg_q1'
+        },
+        {
+          id: 'msg_ans_sup', created_at: '2026-12-08T10:03:00Z',
+          subject: 'Re: pregunta: ¿Qué elegimos?', body: 'a) uno',
+          from_handle: 'term_sup', to_handle: 'run:run_orq', thread_id: 'msg_q1'
+        },
+        {
+          id: 'msg_ans_tab', created_at: '2026-12-08T10:04:00Z',
+          subject: 'decisión: msg_q1', body: 'c) tres',
+          from_handle: 'term_orq', to_handle: 'run:run_sup'
+        }
+      ]
+    }
+  }
+  writeFileSync(join(root, 'inbox.json'), JSON.stringify(inbox))
+  writeFileSync(join(bin, 'orca'), `#!/usr/bin/env python3
+import json, pathlib, sys
+args = sys.argv[1:]
+cmd = args[:2]
+if cmd == ["orchestration", "inbox"]:
+    print(pathlib.Path(${JSON.stringify(join(root, 'inbox.json'))}).read_text())
+elif cmd == ["orchestration", "task-list"]:
+    print(json.dumps({"id": "fixture", "ok": True, "result": {"tasks": []}}))
+elif cmd == ["worktree", "ps"]:
+    print(json.dumps({"id": "fixture", "ok": True, "result": {"worktrees": [{"path": ${JSON.stringify(repo)}, "liveTerminalCount": 1, "status": "active", "isMainWorktree": True, "displayName": "alpha"}]}}))
+elif cmd == ["terminal", "list"]:
+    print(json.dumps({"id": "fixture", "ok": True, "result": {"terminals": [{"handle": "term_orq", "worktreePath": ${JSON.stringify(repo)}, "title": "orq-demo"}]}}))
+elif cmd == ["terminal", "read"]:
+    print(json.dumps({"id": "fixture", "ok": True, "result": {"terminal": {"source": "screen", "tail": []}}}))
+else:
+    raise SystemExit(1)
+`, { mode: 0o755 })
+
+  let lines: string[] = []
+  const host = mockHost({
+    capabilities,
+    results: {
+      'settings.get': { settings: {} },
+      'project.list': { projects: [{ id: 'alpha', name: 'alpha', kind: 'git', path: repo, hostId: 'local' }], truncated: false },
+      'workspace.list': { workspaces: [{ id: 'local-folder', projectId: null, path: root, name: 'local folder', kind: 'folder', branch: null, hostId: null }], truncated: false },
+      'terminal.create': ({ command }: { command: string }) => {
+        lines = runFixtureCommand(command, root, bin)
+        return { terminalId: 'term_read_real' }
+      },
+      'terminal.read': () => ({ lines, truncated: false }),
+      'terminal.close': { closed: true }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  try {
+    const view = await worker.request('pendientes')
+    assert.equal(view.projects[0].error, undefined)
+    assert.equal(view.projects[0].conflicts.length, 1)
+    assert.deepEqual(view.projects[0].conflicts[0].answers, [
+      { text: 'b) dos', origin: 'other' },
+      { text: 'a) uno', origin: 'supervisor' },
+      { text: 'c) tres', origin: 'tab' }
+    ])
+  } finally {
+    await worker.deactivate()
+    rmSync(root, { recursive: true, force: true })
+  }
 })

@@ -84,7 +84,7 @@ for (const fixture of cases) {
             ...alpha.questions[0], msg_id: 'msg_question', orchestrator: 'orq-feature', created_at: new Date(now - age * minute).toISOString(),
             question: 'private question', run: 'run_orq'
           }] : [], conflicts: conflict ? [{
-            ...alpha.questions[0], msg_id: 'msg_conflict', supervisor_answers: ['sí'], tab_answers: ['no']
+            ...alpha.questions[0], msg_id: 'msg_conflict', answers: [{ text: 'sí', origin: 'supervisor' }, { text: 'no', origin: 'tab' }]
           }] : [], vigia: { run: 'run_alpha', supervisor: 'term_sup' },
           caidos: caido ? [{ run: 'run_lost', msg_id: 'msg_lost',
             created_at: new Date(now - age * minute).toISOString(), session: 'bad/session',

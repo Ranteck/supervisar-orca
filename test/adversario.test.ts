@@ -590,7 +590,7 @@ test('worker restart reconciles enviando with item and respondiendo against conf
   })
   env.sourceState({
     ...fixture.beta, questions: [],
-    conflicts: [{ ...betaQuestion, supervisor_answers: ['Hoy'], tab_answers: ['Mañana'] }]
+    conflicts: [{ ...betaQuestion, answers: [{ text: 'Hoy', origin: 'supervisor' }, { text: 'Mañana', origin: 'tab' }] }]
   }, 'beta')
   env.botResponses({ 'page:': page(itemAlpha), 'chat:home:page:': page(itemAlpha), 'item:9': { result: itemAlpha }, 'item:10': { result: itemBeta } })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })

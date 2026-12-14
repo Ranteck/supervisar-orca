@@ -273,7 +273,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
         const conflict = report.conflicts.find(item => item.msg_id === msgId)
         code = conflict ? 'question_conflict' : 'already_closed'
         return { closed: conflict ? 'conflict' : closedQuestion?.reason, answers: conflict
-          ? [...new Set([...conflict.supervisor_answers, ...conflict.tab_answers])]
+          ? [...new Set(conflict.answers.map(answer => answer.text))]
           : closedQuestion?.answers ?? [] }
       }
       if (action === 'resuelta' && !report.run) {

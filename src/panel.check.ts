@@ -39,7 +39,10 @@ const conflicto: Conflict = {
     orchestrator: 'orq-ui', created_at: hoursAgo(3), question: '¿Mostramos el aviso de mantenimiento?',
     terminal: null
   }),
-  supervisor_answers: ['sí, desde el lunes'], tab_answers: ['no, esperamos al cierre']
+  answers: [
+    { text: 'sí, desde el lunes', origin: 'supervisor' },
+    { text: 'no, esperamos al cierre', origin: 'tab' }
+  ]
 }
 const caido: Fallen = {
   run: 'run_demo_caido', msg_id: 'msg_alta', created_at: hoursAgo(5), session: 'session-demo',
