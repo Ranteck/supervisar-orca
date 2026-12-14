@@ -2735,3 +2735,51 @@ test('responder rejects a conflict closed between read and send for both reply a
     env.cleanup()
   }
 })
+
+test('adversarial: normal question answered from panel remains visible if it later enters conflict', async () => {
+  let now = 0
+  const clock = mock.method(performance, 'now', () => now)
+  mock.timers.enable({ apis: ['setTimeout'] })
+  const env = setupPanelEnv()
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, conflicts: [] }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const initial = await worker.request('pendientes')
+    assert.equal(initial.projects[0].questions.length, 1)
+    assert.equal(initial.projects[0].conflicts.length, 0)
+
+    // Denis answers the normal question from the panel (sent without definitiva:).
+    assert.deepEqual(
+      await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
+      { ok: true }
+    )
+
+    // Before the orchestrator acts (or under old rules), a tab decision creates a conflict on msg_alpha.
+    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+      ...fixture.alpha,
+      questions: [],
+      conflicts: [{
+        ...fixture.alpha.questions[0],
+        answers: [
+          { text: 'a) CSV', origin: 'other' },
+          { text: 'b) JSON', origin: 'tab' }
+        ]
+      }]
+    }))
+
+    now += 61_000
+    const refreshed = await worker.request('pendientes')
+    assert.equal(refreshed.projects[0].conflicts.length, 1)
+    assert.equal(refreshed.projects[0].conflicts[0].msg_id, 'msg_alpha')
+    assert.deepEqual(
+      await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }),
+      { ok: true }
+    )
+    assert.equal(env.readCommands().at(-1)?.at(-1), 'definitiva: b) JSON')
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    clock.mock.restore()
+    env.cleanup()
+  }
+})

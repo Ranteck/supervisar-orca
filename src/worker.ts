@@ -52,14 +52,15 @@ function toPanelError(cause: unknown, fallbackOperation: string, fallbackMessage
   return new PanelError(asHostCode(rawCode), fallbackMessage, rawCode ?? 'host_call_failed', fallbackOperation, cause)
 }
 
-function filterSnapshot(view: Snapshot, answered: ReadonlySet<string>): Snapshot {
-  if (!answered.size) return view
+// A normal reply hides only the question; a later conflict on the same msg_id stays visible until settled.
+function filterSnapshot(view: Snapshot, answered: ReadonlySet<string>, settled: ReadonlySet<string>): Snapshot {
+  if (!answered.size && !settled.size) return view
   return {
     ...view,
     projects: view.projects.map(project => ({
       ...project,
-      questions: project.questions.filter(item => !answered.has(item.msg_id)),
-      conflicts: project.conflicts.filter(item => !answered.has(item.msg_id))
+      questions: project.questions.filter(item => !answered.has(item.msg_id) && !settled.has(item.msg_id)),
+      conflicts: project.conflicts.filter(item => !settled.has(item.msg_id))
     }))
   }
 }
@@ -115,6 +116,8 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
   let botDeadline: number | undefined
   const own = new Set<string>()
   const answered = new Set<string>()
+  // msg_ids whose conflict got a definitiva: or resuelta from the panel.
+  const settled = new Set<string>()
   const sending = new Set<string>()
   const unsafe = new Map<string, boolean>()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -134,7 +137,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
     inflight = (async () => {
       try {
         const source = await snapshot(orca, failures, skipped, own, estadoPath)
-        const view = filterSnapshot(source.view, answered)
+        const view = filterSnapshot(source.view, answered, settled)
         const projects = answered.size
           ? source.projects.map(project => ({
               ...project,
@@ -147,7 +150,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
           failures, skipped }))
         watchDeadline = stopped ? undefined : await vigilar(orca, { ...source, view, projects }, own,
           terminal => !stopped && !unsafe.get(terminal), id)
-        const updated = { ...filterSnapshot(view, answered), bot: bot.status() }
+        const updated = { ...filterSnapshot(view, answered, settled), bot: bot.status() }
         recent = { view: updated, complete: source.complete }
         if (!stopped) {
           orca.panels.post('pendientes.changed', { ok: true })
@@ -187,7 +190,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       botDeadline = Date.now() + minute
     } finally {
       if (!stopped && recent && 'view' in recent) {
-        recent = { ...recent, view: { ...filterSnapshot(recent.view, answered), bot: bot.status() } }
+        recent = { ...recent, view: { ...filterSnapshot(recent.view, answered, settled), bot: bot.status() } }
         orca.panels.post('pendientes.changed', { ok: true })
       }
       background = undefined
@@ -225,7 +228,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
     }
     if (input?.refresh) schedule(0)
     if ('error' in recent) throw recent.error
-    return filterSnapshot(recent.view, answered)
+    return filterSnapshot(recent.view, answered, settled)
   })
 
   function closureError(result: Extract<AnswerResult, { closed: unknown }>) {
@@ -263,7 +266,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
     let definitive = false
     const warnings: { level: 'warn'; operation: string; code: string }[] = []
     try {
-      if (answered.has(msgId)) return { closed: 'answered', answers: [] }
+      if (settled.has(msgId)) return { closed: 'answered', answers: [] }
       code = 'send_in_progress'
       if (sending.has(msgId)) return { busy: true }
       sending.add(msgId)
@@ -273,6 +276,8 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       operation = 'verificar pregunta abierta'
       const isOpen = report.questions.some(item => item.msg_id === msgId)
       const conflict = isOpen ? undefined : report.conflicts.find(item => item.msg_id === msgId)
+      code = 'already_answered'
+      if (answered.has(msgId) && !(conflict && origin === 'panel')) return { closed: 'answered', answers: [] }
       if (!isOpen && (!conflict || origin !== 'panel')) {
         code = conflict ? 'question_conflict' : 'already_closed'
         return {
@@ -290,8 +295,9 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
       attempted = true
       const cleanupWarning = await sendPanelResponse(orca, workspaceId, own, action, msgId, replyBody, report.run, () => {
-        answered.add(msgId)
-        if (recent && 'view' in recent) recent = { ...recent, view: filterSnapshot(recent.view, answered) }
+        if (conflict) settled.add(msgId)
+        else answered.add(msgId)
+        if (recent && 'view' in recent) recent = { ...recent, view: filterSnapshot(recent.view, answered, settled) }
       })
       if (cleanupWarning) warnings.push({ level: 'warn', operation: cleanupWarning.operation, code: cleanupWarning.code })
       if (origin === 'panel') orca.panels.post('pendientes.changed', { ok: true })

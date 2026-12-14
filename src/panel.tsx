@@ -25,6 +25,7 @@ const selected = atom<{ id: string; at: number } | null>('selected', null, { per
 const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
 const notice = atom<string | null>(null)
+// Keys from sentKey: a reply to a question does not hide a later conflict on the same msg_id.
 const sent = atom<string[]>([])
 const drafts = atom<Record<string, string>>('drafts', {}, { persist: 'plugin' })
 type ReplyForm = {
@@ -93,14 +94,14 @@ function changeDraft(id: string, value: string) {
 
 async function respond(entry: Entry, input: ReplyInput) {
   const { id } = entry
-  if (read(forms)[id]?.sending || read(sent).includes(id)) return
+  if (read(forms)[id]?.sending || read(sent).includes(sentKey(id, entry.conflict))) return
   set(confirming, null)
   changeForm(id, { sending: true, action: input.action, error: '', submittedEntry: entry })
   try {
     await plugin.request('responder', input)
     const entries = groupEntries(read(view)?.projects ?? [], read(sent), entry).flatMap(group => group.entries)
     const index = entries.findIndex(item => item.id === id)
-    update(sent, previous => [...previous, id])
+    update(sent, previous => [...previous, sentKey(id, entry.conflict)])
     update(drafts, previous => {
       const next = { ...previous }
       delete next[id]
@@ -343,6 +344,10 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
 
 const byCreation = (a: Question, b: Question) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0)
 
+function sentKey(id: string, conflict: Conflict | undefined) {
+  return conflict ? 'conflict:' + id : id
+}
+
 function groupEntries(projects: ProjectView[], resolved: string[], submitted?: Entry) {
   return projects.map(project => {
     const questions = [...project.questions, ...project.conflicts]
@@ -352,9 +357,8 @@ function groupEntries(projects: ProjectView[], resolved: string[], submitted?: E
     }
     const entries = questions.sort(byCreation).flatMap((item): Entry[] => {
       const id = JSON.stringify([project.id, item.msg_id])
-      return resolved.includes(id) ? [] : [{
-        id, project, item, conflict: 'answers' in item ? item : undefined
-      }]
+      const conflict = 'answers' in item ? item : undefined
+      return resolved.includes(sentKey(id, conflict)) ? [] : [{ id, project, item, conflict }]
     })
     return { project, entries }
   })

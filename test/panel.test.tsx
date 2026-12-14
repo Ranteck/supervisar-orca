@@ -1025,3 +1025,35 @@ test('REQ-1 REQ-3 REQ-4 conflict detail acts as a normal question with origins, 
     ui.unmount()
   }
 })
+
+test('adversarial: normal question answered from panel reappears if a refresh returns it as a conflict', async () => {
+  let conflicted = false
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({
+      incomplete: false,
+      projects: [{
+        ...empty,
+        id: 'alpha',
+        name: 'alpha',
+        questions: conflicted ? [] : [first],
+        conflicts: conflicted ? [{
+          ...first,
+          answers: [{ text: 'a) CSV', origin: 'other' as const }, { text: 'b) JSON', origin: 'tab' as const }]
+        }] : []
+      }]
+    }),
+    responder: () => ({ ok: true })
+  } }) })
+  try {
+    await ui.press(firstRow)
+    await ui.press({ type: 'ListItem', text: /CSV/ })
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+
+    conflicted = true
+    await ui.press({ type: 'IconButton', label: 'Actualizar' })
+    assert.ok(ui.find({ type: 'Badge', text: 'Conflicto' }))
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+  } finally {
+    ui.unmount()
+  }
+})
