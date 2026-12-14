@@ -17,6 +17,11 @@ export type Mail = {
   run?: string
   intent?: string
   thread?: string
+  type?: string
+  subject?: string
+  createdAt?: number
+  deliveredAt?: number | null
+  fromWorker?: boolean
 }
 
 export type Project = {
@@ -35,8 +40,8 @@ export type VigiaSnapshot = {
   thresholdMs: number
 }
 
-type Condition = 'a' | 'b' | 'c' | 'd' | 'e' | 'f'
-type Finding = {
+type Condition = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g'
+export type Finding = {
   condition: Condition
   key: string
   project: string
@@ -49,7 +54,37 @@ type Finding = {
 
 const runHandle = (run: string) => 'run:' + run
 const waiting = (agent: Agent) => agent.state === 'waiting' || agent.state === 'blocked'
+const quietState = (agent: Agent) => agent.state === 'done' || agent.state === 'waiting'
 const immediate = -Infinity
+
+function indexAgents(project: Project) {
+  const agents = new Map<string, Agent>()
+  for (const agent of project.agents) {
+    if (agent.terminalId !== null) agents.set(agent.terminalId, agent)
+  }
+  return agents
+}
+
+function resolveRegistrations(mail: readonly Mail[], agents: ReadonlyMap<string, Agent>) {
+  // Resolve registrations newest first, across the old and current supervisor runs.
+  const altas = mail.filter(row => row.kind === 'alta' && row.run && row.intent)
+    .sort((a, b) => b.at - a.at || b.id.localeCompare(a.id))
+  const perRun = new Map<string, Mail>()
+  const perIntent = new Map<string, Mail>()
+  for (const row of altas) {
+    if (!agents.has(row.from)) continue
+    if (!perRun.has(row.run!)) perRun.set(row.run!, row)
+    if (!perIntent.has(row.intent!)) perIntent.set(row.intent!, row)
+  }
+  return { altas, perRun, perIntent }
+}
+
+function isQuietTrigger(row: Mail, orqHandle: string) {
+  return row.to === orqHandle &&
+    !row.read &&
+    !row.subject?.startsWith('vigía:') &&
+    !(row.type === 'status' && row.fromWorker === true && !row.thread)
+}
 
 export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[] {
   const findings = new Map<string, Finding>()
@@ -59,10 +94,7 @@ export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[
     if (!findings.has(key)) findings.set(key, { condition, key, project: project.id, evidence, target, targetRun, supervisor: project.supervisor, due })
   }
   for (const project of projects) {
-    const agents = new Map<string, Agent>()
-    for (const agent of project.agents) {
-      if (agent.terminalId !== null) agents.set(agent.terminalId, agent)
-    }
+    const agents = indexAgents(project)
     const supervisorRun = runHandle(project.run)
     const registered = agents.get(project.supervisor)
     for (const { run, msg_id, session, profile } of project.caidos) {
@@ -76,16 +108,7 @@ export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[
       }
     }
 
-    // Resolve registrations newest first, across the old and current supervisor runs.
-    const altas = mail.filter(row => row.kind === 'alta' && row.run && row.intent)
-      .sort((a, b) => b.at - a.at || b.id.localeCompare(a.id))
-    const perRun = new Map<string, Mail>()
-    const perIntent = new Map<string, Mail>()
-    for (const row of altas) {
-      if (!agents.has(row.from)) continue
-      if (!perRun.has(row.run!)) perRun.set(row.run!, row)
-      if (!perIntent.has(row.intent!)) perIntent.set(row.intent!, row)
-    }
+    const { altas, perRun, perIntent } = resolveRegistrations(mail, agents)
     for (const row of perIntent.values()) {
       if (row.to !== supervisorRun) add(project, 'c', [row.id])
     }
@@ -101,6 +124,16 @@ export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[
       if (agent) add(project, 'a', [question.id], waiting(agent) ? agent.stateStartedAt + thresholdMs : Infinity)
     }
 
+    for (const [orqRun, registration] of perRun) {
+      const agent = agents.get(registration.from)!
+      const unread = mail.filter(row => isQuietTrigger(row, runHandle(orqRun)))
+      if (unread.length) {
+        const earliest = Math.min(...unread.map(row => row.createdAt ?? row.at))
+        const due = quietState(agent) ? Math.max(earliest, agent.stateStartedAt) + thresholdMs : Infinity
+        add(project, 'g', unread.map(row => row.id), due, registration.from, orqRun, [orqRun])
+      }
+    }
+
     // Only a prior registration of a run now under this supervisor identifies its old inbox.
     const handoffs = new Map<string, Mail>()
     for (const alta of altas) {
@@ -114,6 +147,7 @@ export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[
     }
     const replies = new Map<string, Mail>()
     for (const row of mail) {
+      if (row.subject?.startsWith('vigía:')) continue
       const handoff = handoffs.get(JSON.stringify([row.from, row.to]))
       if (!row.read && handoff && row.at >= handoff.at) {
         add(project, 'd', [row.id], registered && registered.state !== 'working' ? row.at + thresholdMs : Infinity)
@@ -138,6 +172,14 @@ export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[
     }
   }
   return [...findings.values()]
+}
+
+export function hasQuietOrchestrator({ projects, mail }: Pick<VigiaSnapshot, 'projects' | 'mail'>): boolean {
+  return projects.some(project => {
+    const agents = indexAgents(project)
+    const { perRun } = resolveRegistrations(mail, agents)
+    return [...perRun.values()].some(registration => quietState(agents.get(registration.from)!))
+  })
 }
 
 export function evaluar(snapshot: VigiaSnapshot, ahora: number, despertados: ReadonlySet<string>) {

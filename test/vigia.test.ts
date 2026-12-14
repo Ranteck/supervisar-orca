@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { evaluar } from '../src/vigia'
+import { evaluar, hasQuietOrchestrator } from '../src/vigia'
 
 const now = 3_000_000
 const past = now - 17 * 60_000
@@ -80,4 +80,51 @@ test('a question without a registered terminal cannot use an unbound agent', () 
   const snapshot = { projects: [{ ...project, questions: [{ id: 'msg_one', run: 'run_missing' }],
     agents: [sup, unrelated] }], mail: [], thresholdMs: 900_000 }
   assert.deepEqual(evaluar(snapshot, now, new Set()), [])
+})
+
+test('detects a quiet orchestrator in done or waiting using max(message, stateStartedAt) + threshold', () => {
+  const alta = { ...message, id: 'msg_alta', kind: 'alta' as const, run: 'run_orq', intent: 'intent/feature/intent.md' }
+  const handoff = { id: 'msg_hand', from: 'term_sup', to: 'run:run_orq', at: past, createdAt: past,
+    read: false, type: 'handoff', subject: 'seguí con paso 2' }
+  for (const state of ['done', 'waiting'] as const) {
+    const quietOrq = { ...orq, state, stateStartedAt: past }
+    const snapshot = { projects: [{ ...project, agents: [sup, quietOrq] }], mail: [alta, handoff], thresholdMs: 900_000 }
+    const findings = evaluar(snapshot, now, new Set())
+    assert.deepEqual(findings.map(f => [f.condition, f.target, f.targetRun, f.evidence]),
+      [['g', 'term_orq', 'run_orq', ['msg_hand']]])
+    assert.deepEqual(evaluar(snapshot, now, new Set(findings.map(f => f.key))), [])
+  }
+  const recentMsg = { ...handoff, at: now - 5 * 60_000, createdAt: now - 5 * 60_000 }
+  const doneLong = { ...orq, state: 'done' as const, stateStartedAt: past }
+  assert.deepEqual(evaluar({ projects: [{ ...project, agents: [sup, doneLong] }],
+    mail: [alta, recentMsg], thresholdMs: 900_000 }, now, new Set()), [])
+  assert.equal(evaluar({ projects: [{ ...project, agents: [sup, doneLong] }],
+    mail: [alta, recentMsg], thresholdMs: 900_000 }, now + 10 * 60_000, new Set()).length, 1)
+
+  const recentState = { ...orq, state: 'done' as const, stateStartedAt: now - 5 * 60_000 }
+  assert.deepEqual(evaluar({ projects: [{ ...project, agents: [sup, recentState] }],
+    mail: [alta, handoff], thresholdMs: 900_000 }, now, new Set()), [])
+  assert.equal(evaluar({ projects: [{ ...project, agents: [sup, recentState] }],
+    mail: [alta, handoff], thresholdMs: 900_000 }, now + 10 * 60_000, new Set()).length, 1)
+})
+
+test('ignores vigía notices, own worker status, and working or blocked orchestrators for quiet detection', () => {
+  const alta = { ...message, id: 'msg_alta', kind: 'alta' as const, run: 'run_orq', intent: 'intent/feature/intent.md' }
+  const doneOrq = { ...orq, state: 'done' as const, stateStartedAt: past }
+  const vigiaMsg = { id: 'msg_vig', from: 'term_tmp', to: 'run:run_orq', at: past, read: false,
+    type: 'handoff', subject: 'vigía: orquestador quieto' }
+  const workerStatus = { id: 'msg_st', from: 'term_w1', to: 'run:run_orq', at: past, read: false,
+    type: 'status', subject: 'progreso', fromWorker: true }
+  const workerDone = { id: 'msg_wd', from: 'term_w1', to: 'run:run_orq', at: past, read: false,
+    type: 'worker_done', subject: 'listo', fromWorker: true }
+  assert.deepEqual(evaluar({ projects: [{ ...project, agents: [sup, doneOrq] }],
+    mail: [alta, vigiaMsg, workerStatus], thresholdMs: 900_000 }, now, new Set()), [])
+  assert.deepEqual(evaluar({ projects: [{ ...project, agents: [sup, doneOrq] }],
+    mail: [alta, vigiaMsg, workerStatus, workerDone], thresholdMs: 900_000 }, now, new Set()).map(f => f.evidence), [['msg_wd']])
+  for (const state of ['working', 'blocked'] as const) {
+    assert.deepEqual(evaluar({ projects: [{ ...project, agents: [sup, { ...orq, state }] }],
+      mail: [alta, workerDone], thresholdMs: 900_000 }, now, new Set()), [])
+    assert.equal(hasQuietOrchestrator({ projects: [{ ...project, agents: [sup, { ...orq, state }] }], mail: [alta] }), false)
+  }
+  assert.equal(hasQuietOrchestrator({ projects: [{ ...project, agents: [sup, doneOrq] }], mail: [alta] }), true)
 })

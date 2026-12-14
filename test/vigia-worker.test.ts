@@ -1,6 +1,10 @@
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { mock } from 'node:test'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import type { OrcaWorkerApi } from 'orca/worker'
 import * as main from '../src/worker.ts'
 
 const { alpha } = JSON.parse(readFileSync(new URL('./fixtures/estado.json', import.meta.url), 'utf8'))
@@ -175,3 +179,317 @@ for (const fixture of cases) {
     }
   })
 }
+
+function frameMarker(key: string, data: unknown) {
+  return [key + '_BEGIN', Buffer.from(JSON.stringify(data)).toString('base64'), key + '_END 0']
+}
+
+function mountQuietHarness(options: {
+  dryRun?: boolean
+  wakeExit?: number
+  warnings?: unknown[]
+  initialRead?: boolean
+  state?: 'done' | 'waiting'
+}) {
+  const now = 3_000_000
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const elapsed = mock.method(performance, 'now', () => Date.now() - now)
+  let lines: string[] = []
+  let mail: Record<string, unknown>[] = [
+    { id: 'msg_alta', kind: 'alta', from: 'term_orq', to: 'run:run_alpha', run: 'run_orq',
+      intent: 'intent/feature/intent.md', date: new Date(now - 45 * minute).toISOString(), read: true },
+    { id: 'msg_handoff', from: 'term_sup', to: 'run:run_orq', type: 'handoff', subject: 'paso 2',
+      date: new Date(now - 5 * minute).toISOString(), created_at: new Date(now - 5 * minute).toISOString(),
+      delivered_at: null, read: options.initialRead ?? false }
+  ]
+  const sent: { to: string; subject: string; body: string }[] = []
+  let wakeSeq = 0
+  const host = mockHost({
+    capabilities: ['workspace:read', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own'],
+    results: {
+      'settings.get': { settings: options.dryRun ? {} : { dryRun: false } },
+      'project.list': { projects: [{ id: 'alpha', name: 'alpha', kind: 'git', path: '/alpha', hostId: 'local' }], truncated: false },
+      'workspace.list': { workspaces: [{ id: 'ws', projectId: 'alpha', path: '/alpha', name: 'alpha',
+        hostId: 'local', kind: 'worktree', branch: 'main', status: { state: 'active', unread: false, terminalCount: 2, lastActivityAt: now } }],
+        truncated: false },
+      'agents.list': { agents: [
+        { terminalId: 'term_sup', title: 'sup-alpha', agent: 'claude', state: 'waiting', stateStartedAt: now },
+        { terminalId: 'term_orq', title: 'orq-feature', agent: 'claude', state: options.state ?? 'done', stateStartedAt: now - 20 * minute }
+      ] },
+      'terminal.create': ({ command }: { command: string }) => {
+        const wake = command.match(/VIGIA_[0-9a-f]{32}/)?.[0]
+        if (wake) {
+          const to = command.match(/run:(run_[a-z]+)/)?.[1] ?? ''
+          const subject = command.match(/vigía: [^\x27"]+/)?.[0] ?? ''
+          const bodyMatch = command.match(/--body[\x27"\s]+([^\x27"]+)/)
+          const body = bodyMatch?.[1] ?? ''
+          sent.push({ to, subject, body })
+          wakeSeq += 1
+          const isOrqWake = to === 'run_orq'
+          const exit = isOrqWake && options.wakeExit !== undefined ? options.wakeExit : 0
+          if (exit === 0) {
+            const msgId = 'msg_wake_' + wakeSeq
+            lines = [...frameMarker(wake + '_0', {
+              ok: true,
+              result: {
+                message: { id: msgId },
+                ...(isOrqWake && options.warnings ? { warnings: options.warnings } : {})
+              }
+            }), wake + '_END 0']
+          } else {
+            lines = [wake + '_END ' + exit]
+          }
+          return { terminalId: 'term_wake_' + wakeSeq }
+        }
+        const marker = command.match(/SUPERVISAR_[0-9a-f]{32}/)?.[0]
+        assert.ok(marker)
+        lines = [
+          ...frameMarker(marker + '_0', {
+            questions: [], conflicts: [], vigia: { run: 'run_alpha', supervisor: 'term_sup' }, caidos: []
+          }),
+          ...frameMarker(marker + '_1', mail),
+          marker + '_END 0'
+        ]
+        return { terminalId: 'term_read' }
+      },
+      'terminal.read': () => ({ lines, truncated: false }),
+      'terminal.close': { closed: true },
+      'workspace.readContext': { workspaceId: 'other', branch: 'main', displayName: 'other', terminals: [] },
+      'terminal.list': () => ({ terminals: [{ id: 'term_sup' }, { id: 'term_orq' }], truncated: false })
+    }
+  })
+  return {
+    host,
+    sent,
+    setMail: (next: Record<string, unknown>[]) => { mail = next },
+    getMail: () => mail,
+    cleanup: async (worker: Awaited<ReturnType<typeof mountWorker>>) => {
+      await worker.deactivate()
+      mock.timers.reset()
+      elapsed.mock.restore()
+    }
+  }
+}
+
+async function advanceAndFlush(ms: number) {
+  mock.timers.tick(ms)
+  for (let i = 0; i < 6; i += 1) await new Promise<void>(resolve => setImmediate(resolve))
+}
+
+test('wakes a quiet orchestrator on heartbeat without state events and notifies supervisor with leído after 2 min', async () => {
+  const h = mountQuietHarness({ state: 'done' })
+  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  try {
+    await advanceAndFlush(5_000)
+    assert.deepEqual(h.sent, [])
+
+    await advanceAndFlush(10 * minute)
+    assert.equal(h.sent.length, 1)
+    assert.equal(h.sent[0].to, 'run_orq')
+    assert.equal(h.sent[0].subject, 'vigía: orquestador quieto')
+
+    h.setMail([
+      ...h.getMail().map(m => ({ ...m, read: true })),
+      { id: 'msg_wake_1', from: 'term_wake_1', to: 'run:run_orq', type: 'handoff',
+        subject: 'vigía: orquestador quieto', date: new Date(Date.now()).toISOString(), read: true }
+    ])
+    await advanceAndFlush(2 * minute)
+    assert.equal(h.sent.length, 2)
+    assert.equal(h.sent[1].to, 'run_alpha')
+    assert.match(h.sent[1].body, /leído/)
+    assert.equal(h.host.callsOf('terminal.sendText').length, 0)
+
+    await advanceAndFlush(30 * minute)
+    assert.equal(h.sent.length, 2)
+    assert.deepEqual(h.host.data().storage, {})
+  } finally {
+    await h.cleanup(worker)
+  }
+})
+
+test('reports retenido: borrador and structured hold reasons without writing to the tab, and sin efecto once per episode', async () => {
+  for (const scenario of [
+    { label: 'borrador', warnings: [{ code: 'recipient_delivery_held', recipient: 'run:run_orq',
+      message: "Queued. run:run_orq's terminal has typed text that is not sent yet; delivery is held until it is sent or cleared." }],
+      expected: /retenido: borrador/ },
+    { label: 'prompt', warnings: [{ code: 'recipient_delivery_held', recipient: 'run:run_orq',
+      reason: 'prompt', message: 'Queued. prompt open' }],
+      expected: /retenido: prompt/ },
+    { label: 'sin efecto', warnings: undefined, expected: /sin efecto/ }
+  ]) {
+    const h = mountQuietHarness({ state: 'done', warnings: scenario.warnings })
+    const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+    try {
+      await advanceAndFlush(5_000)
+      await advanceAndFlush(10 * minute)
+      assert.equal(h.sent.length, 1, scenario.label)
+      await advanceAndFlush(2 * minute)
+      assert.equal(h.sent.length, 2, scenario.label)
+      assert.equal(h.sent[1].to, 'run_alpha')
+      assert.match(h.sent[1].body, scenario.expected)
+      assert.equal(h.host.callsOf('terminal.sendText').length, 0)
+
+      await advanceAndFlush(30 * minute)
+      assert.equal(h.sent.length, 2, scenario.label + ' must not repeat in same episode')
+    } finally {
+      await h.cleanup(worker)
+    }
+  }
+})
+
+test('sends a single supervisor notice even when the orchestrator wake fails', async () => {
+  const h = mountQuietHarness({ state: 'done', wakeExit: 1 })
+  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  try {
+    await advanceAndFlush(5_000)
+    await advanceAndFlush(10 * minute)
+    assert.equal(h.sent.length, 2)
+    assert.equal(h.sent[0].to, 'run_orq')
+    assert.equal(h.sent[1].to, 'run_alpha')
+    assert.match(h.sent[1].body, /sin efecto/)
+    await advanceAndFlush(20 * minute)
+    assert.equal(h.sent.length, 2)
+  } finally {
+    await h.cleanup(worker)
+  }
+})
+
+test('dryRun true by default sends nothing for quiet orchestrators across heartbeats', async () => {
+  const h = mountQuietHarness({ state: 'done', dryRun: true })
+  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  try {
+    await advanceAndFlush(5_000)
+    await advanceAndFlush(15 * minute)
+    await advanceAndFlush(2 * minute)
+    assert.deepEqual(h.sent, [])
+    assert.deepEqual(h.host.data().storage, {})
+    assert.equal(h.host.callsOf('terminal.sendText').length, 0)
+    assert.ok(worker.logs.some(line => line.includes('dry_run') && line.includes('"condition":"g"')))
+  } finally {
+    await h.cleanup(worker)
+  }
+})
+
+test('real read_mail and sendWake framing ignore worker status and report recipient_delivery_held draft', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'supervisar-vigia-real-'))
+  const alphaDir = join(root, 'alpha')
+  mkdirSync(alphaDir)
+  execFileSync('git', ['init', '-q', alphaDir])
+  mkdirSync(join(alphaDir, '.git/supervisar'))
+  writeFileSync(join(alphaDir, '.git/supervisar/run'), 'run_alpha')
+  writeFileSync(join(alphaDir, '.git/supervisar/terminal'), 'term_sup')
+  mkdirSync(join(root, 'scripts'))
+  writeFileSync(join(root, 'scripts/estado'), 'import json; print(json.dumps({"questions":[],"conflicts":[],"caidos":[]}))\n')
+
+  const now = 3_000_000
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const elapsed = mock.method(performance, 'now', () => Date.now() - now)
+
+  const binDir = join(root, 'bin')
+  mkdirSync(binDir)
+  const statePath = join(root, 'orca-state.json')
+  writeFileSync(statePath, JSON.stringify({
+    sent: [],
+    inbox: [
+      { id: 'msg_alta', run_id: 'run_alpha', from_handle: 'term_orq', to_handle: 'run:run_alpha',
+        subject: 'alta: intent/feature/intent.md', body: 'run: run_orq', type: 'status',
+        thread_id: null, read: 1, created_at: new Date(now - 45 * minute).toISOString(), delivered_at: new Date(now - 45 * minute).toISOString() },
+      { id: 'msg_worker_st', run_id: 'run_orq', from_handle: 'term_worker', to_handle: 'run:run_orq',
+        subject: 'avance', body: 'ok', type: 'status',
+        thread_id: null, read: 0, created_at: new Date(now - 30 * minute).toISOString(), delivered_at: null }
+    ]
+  }))
+  writeFileSync(join(binDir, 'orca'), `#!/usr/bin/env python3
+import json, os, pathlib, sys
+state_file = pathlib.Path(os.environ["ORCA_STATE"])
+state = json.loads(state_file.read_text())
+args = sys.argv[1:]
+if args[:2] == ["terminal", "list"]:
+    print(json.dumps({"ok": True, "result": {"terminals": [{"handle": "term_sup"}, {"handle": "term_orq"}, {"handle": "term_worker"}], "truncated": False}}))
+elif args[:3] == ["orchestration", "inbox", "--full"]:
+    print(json.dumps({"ok": True, "result": {"messages": state["inbox"], "truncated": False}}))
+elif args[:2] == ["orchestration", "worker-list"]:
+    print(json.dumps({"ok": True, "result": {"workers": [{"dispatchId": "ctx_w1", "terminal": "term_worker"}]}}))
+elif args[:2] == ["orchestration", "send"]:
+    to = args[args.index("--to") + 1]
+    subject = args[args.index("--subject") + 1]
+    body = args[args.index("--body") + 1]
+    msg_id = f"msg_sent_{len(state['sent']) + 1}"
+    state["sent"].append({"to": to, "subject": subject, "body": body, "id": msg_id})
+    state["inbox"].append({
+        "id": msg_id, "run_id": to[4:], "from_handle": "term_plugin", "to_handle": to,
+        "subject": subject, "body": body, "type": "handoff", "thread_id": None,
+        "read": 0, "created_at": "2026-12-14T00:00:00Z", "delivered_at": None
+    })
+    state_file.write_text(json.dumps(state))
+    warnings = []
+    if to == "run:run_orq":
+        warnings = [{"code": "recipient_delivery_held", "recipient": to,
+                     "message": f"Queued. {to}'s terminal has typed text that is not sent yet; delivery is held until it is sent or cleared."}]
+    print(json.dumps({"ok": True, "result": {"message": {"id": msg_id}, "warnings": warnings}}))
+else:
+    sys.exit(1)
+`)
+  chmodSync(join(binDir, 'orca'), 0o755)
+
+  let lines: string[] = []
+  const host = mockHost({
+    capabilities: ['workspace:read', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own'],
+    results: {
+      'settings.get': { settings: { dryRun: false } },
+      'project.list': { projects: [{ id: 'alpha', name: 'alpha', kind: 'git', path: alphaDir, hostId: 'local' }], truncated: false },
+      'workspace.list': { workspaces: [{ id: 'ws', projectId: 'alpha', path: alphaDir, name: 'alpha',
+        hostId: 'local', kind: 'worktree', branch: 'main', status: { state: 'active', unread: false, terminalCount: 2, lastActivityAt: now } }],
+        truncated: false },
+      'agents.list': { agents: [
+        { terminalId: 'term_sup', title: 'sup-alpha', agent: 'claude', state: 'waiting', stateStartedAt: now },
+        { terminalId: 'term_orq', title: 'orq-feature', agent: 'claude', state: 'done', stateStartedAt: now - 20 * minute }
+      ] },
+      'terminal.create': ({ command }: { command: string }) => {
+        lines = execFileSync('sh', ['-c', command], {
+          cwd: root,
+          encoding: 'utf8',
+          env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, ORCA_STATE: statePath }
+        }).trimEnd().split('\n')
+        return { terminalId: 'term_tmp' }
+      },
+      'terminal.read': () => ({ lines, truncated: false }),
+      'terminal.close': { closed: true },
+      'terminal.list': () => ({ terminals: [{ id: 'term_sup' }, { id: 'term_orq' }], truncated: false })
+    }
+  })
+
+  const customMain = { ...main, default: (orca: OrcaWorkerApi) => main.default(orca, join(root, 'scripts/estado')) }
+  const worker = await mountWorker(customMain, { host, events: ['agent.status.changed'] })
+  try {
+    // Only worker status unread -> should NOT wake orchestrator on first heartbeat.
+    await advanceAndFlush(5_000)
+    assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).sent.length, 0)
+
+    // Now an unread handoff arrives without any agent.status.changed event; heartbeat catches it.
+    const cur = JSON.parse(readFileSync(statePath, 'utf8'))
+    cur.inbox.push({
+      id: 'msg_handoff_real', run_id: 'run_orq', from_handle: 'term_sup', to_handle: 'run:run_orq',
+      subject: 'paso 2', body: 'dale', type: 'handoff', thread_id: null, read: 0,
+      created_at: new Date(Date.now() - 20 * minute).toISOString(), delivered_at: null
+    })
+    writeFileSync(statePath, JSON.stringify(cur))
+
+    await advanceAndFlush(15 * minute)
+    const afterWake = JSON.parse(readFileSync(statePath, 'utf8')).sent
+    assert.equal(afterWake.length, 1)
+    assert.equal(afterWake[0].to, 'run:run_orq')
+
+    await advanceAndFlush(2 * minute)
+    const afterNotice = JSON.parse(readFileSync(statePath, 'utf8')).sent
+    assert.equal(afterNotice.length, 2)
+    assert.equal(afterNotice[1].to, 'run:run_alpha')
+    assert.match(afterNotice[1].body, /retenido: borrador/)
+    assert.equal(host.callsOf('terminal.sendText').length, 0)
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    elapsed.mock.restore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
