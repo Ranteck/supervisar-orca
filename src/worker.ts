@@ -234,7 +234,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
   function closureError(result: Extract<AnswerResult, { closed: unknown }>) {
     const operation = 'verificar pregunta abierta'
     if (result.closed === 'answered' && !result.answers.length) {
-      return new PanelError('conflict', 'Esta pregunta ya fue respondida desde el panel.', 'already_answered', operation)
+      return new PanelError('conflict', 'Esta pregunta ya se respondió o descartó desde el panel.', 'already_answered', operation)
     }
     const closureMessages = {
       resolved: 'La pregunta ya se marcó como resuelta',
@@ -266,7 +266,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
     let definitive = false
     const warnings: { level: 'warn'; operation: string; code: string }[] = []
     try {
-      if (settled.has(msgId)) return { closed: 'answered', answers: [] }
+      if (settled.has(msgId) || (answered.has(msgId) && origin !== 'panel')) return { closed: 'answered', answers: [] }
       code = 'send_in_progress'
       if (sending.has(msgId)) return { busy: true }
       sending.add(msgId)

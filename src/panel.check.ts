@@ -44,7 +44,7 @@ const conflicto: Conflict = {
   answers: [
     { text: 'a) Sí, desde el lunes', origin: 'supervisor' },
     { text: 'b) No, esperamos al cierre', origin: 'tab' },
-    { text: 'mejor el martes', origin: 'other' }
+    { text: 'a', origin: 'other' }
   ]
 }
 const caido: Fallen = {

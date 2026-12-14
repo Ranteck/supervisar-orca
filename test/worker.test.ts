@@ -2736,6 +2736,36 @@ test('responder rejects a conflict closed between read and send for both reply a
   }
 })
 
+test('a question or conflict already settled from the panel is rejected even if estado still lists it', async () => {
+  const settledMessage = { code: 'conflict', message: 'Esta pregunta ya se respondió o descartó desde el panel.' }
+  const env = setupPanelEnv('run_sup_custom')
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, questions: [] }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('pendientes')
+    assert.deepEqual(
+      await worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict', action: 'reply', body: 'sí' }),
+      { ok: true })
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict', action: 'reply', body: 'no' }), settledMessage)
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict', action: 'resuelta' }), settledMessage)
+    assert.equal(env.readCommands().length, 1)
+
+    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, conflicts: [] }))
+    assert.deepEqual(
+      await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
+      { ok: true })
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }),
+      { code: 'conflict', message: 'Esta pregunta ya se respondió o descartó desde el panel.' })
+    assert.equal(env.readCommands().length, 2)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
 test('adversarial: normal question answered from panel remains visible if it later enters conflict', async () => {
   let now = 0
   const clock = mock.method(performance, 'now', () => now)

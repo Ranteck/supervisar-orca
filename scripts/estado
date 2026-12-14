@@ -237,6 +237,7 @@ def answer_label(answer: str, options: list[str]) -> str | None:
 
 def questions(messages, replies, registrations, excluded_runs, fallen, senders, live_handles, project, supervisor_handle=""):
     answer_messages = defaultdict(list)
+    # Junta la marca "ya resuelta (panel)" y el "anulada:" del orquestador.
     resolved_in_panel = set()
     for msg in messages:
         if msg["subject"].startswith("decisión: "):

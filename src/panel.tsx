@@ -286,8 +286,8 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
       {conflict && <Stack gap="sm">
         <Callout tone="warning" title="Respondieron distinto">
           <Text>
-            Tocá la respuesta que vale o escribí otra: le llega al orquestador como definitiva. Si ya está resuelto,
-            "Ya resuelta" lo saca de acá sin avisarle.
+            {item.options.length ? 'Tocá la opción que vale o escribí otra respuesta' : 'Escribí la respuesta que vale'}
+            : le llega al orquestador como definitiva. Si ya está resuelto, "Ya resuelta" lo saca de acá sin avisarle.
           </Text>
         </Callout>
         <KeyValue items={conflict.answers.map(answer => ({
