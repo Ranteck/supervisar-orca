@@ -125,26 +125,38 @@ def read_mail(marker):
         altas = {msg: alta for msg, alta in altas.items() if alta["run"] in live_runs}
         routes = {(row["from_handle"], row["to_handle"]) for row in rows if row["id"] in altas}
         orchestrators = {"run:" + run for run in live_runs}
+        workers = {}
+        def is_worker(run_id, sender):
+            if run_id not in workers:
+                s = {h for r in rows if r.get("run_id") == run_id for h in (r["from_handle"], r["to_handle"]) if h.startswith("dispatch:")}
+                res = subprocess.run(["orca", "orchestration", "worker-list", "--run", run_id, "--limit", "100", "--json"], check=True, capture_output=True, timeout=9)
+                p = json.loads(res.stdout)
+                if p.get("ok") is not True: raise ValueError("worker-list")
+                for w in p["result"].get("workers", []):
+                    for k, pref in (("dispatchId", "dispatch:"), ("terminal", "")):
+                        if isinstance(w.get(k), str): s.add(pref + w[k])
+                workers[run_id] = s
+            return sender in workers[run_id]
+
         mail = []
         for row in rows:
-            # Wake notices must not become new causes in the next scan.
-            if row["subject"].startswith("vigía:"):
-                continue
             sender, to, read = row["from_handle"], row["to_handle"], row["read"]
-            is_reply = row["subject"].startswith("Re:") and to in orchestrators
-            pending = not read and (sender, to) in routes
-            cross_project = sender in registered and to in registered
-            registration = altas.get(row["id"])
-            if not (registration or is_reply or pending or cross_project):
-                continue
-            if read not in (0, 1):
-                raise ValueError("invalid read flag")
-            # Keep only protocol metadata needed for detection.
-            item = {"id": row["id"], "from": sender, "to": to, "date": row["created_at"], "read": bool(read)}
-            if registration:
-                item.update(registration)
-            elif is_reply:
-                item.update(kind="reply", thread=row.get("thread_id"))
+            subj, mtype, tid = row["subject"], row.get("type"), row.get("thread_id")
+            vigia, to_orq = subj.startswith("vigía:"), to in orchestrators
+            if vigia and not to_orq: continue
+            is_reply = not vigia and subj.startswith("Re:") and to_orq
+            pending = not vigia and not read and (sender, to) in routes
+            cross = not vigia and sender in registered and to in registered
+            reg = None if vigia else altas.get(row["id"])
+            if not (reg or is_reply or pending or cross or (to_orq and (not read or vigia))): continue
+            if read not in (0, 1): raise ValueError("invalid read flag")
+            item = {"id": row["id"], "from": sender, "to": to, "date": row["created_at"], "created_at": row["created_at"], "delivered_at": row.get("delivered_at"), "read": bool(read)}
+            if mtype is not None: item["type"] = mtype
+            if subj is not None: item["subject"] = subj
+            if to_orq and not read and not vigia and mtype == "status" and not tid and is_worker(to[4:], sender): item["from_worker"] = True
+            if reg: item.update(reg)
+            elif is_reply: item.update(kind="reply", thread=tid)
+            elif tid is not None: item["thread"] = tid
             mail.append(item)
         return frame(marker, mail)
     except subprocess.TimeoutExpired:
@@ -283,16 +295,36 @@ export function identifier(value: unknown, prefix: RegExp): string {
 function parseMail(value: unknown): Mail[] {
   return list(value).map(raw => {
     const row = record(raw)
-    const at = Date.parse(string(row.date))
+    const rawDate = row.created_at ?? row.date
+    const at = Date.parse(string(rawDate))
     if (!Number.isFinite(at) || typeof row.read !== 'boolean') throw new TypeError('mail')
     const message: Mail = {
       id: identifier(row.id, /^msg_/), from: string(row.from), to: string(row.to), at, read: row.read
     }
+    if (typeof row.type === 'string') message.type = row.type
+    if (typeof row.subject === 'string') message.subject = row.subject
+    if (row.created_at !== undefined) {
+      const createdAt = Date.parse(string(row.created_at))
+      if (!Number.isFinite(createdAt)) throw new TypeError('mail')
+      message.createdAt = createdAt
+    }
+    if (row.delivered_at !== undefined) {
+      if (row.delivered_at === null) message.deliveredAt = null
+      else {
+        const deliveredAt = Date.parse(string(row.delivered_at))
+        if (!Number.isFinite(deliveredAt)) throw new TypeError('mail')
+        message.deliveredAt = deliveredAt
+      }
+    }
+    if (typeof row.from_worker === 'boolean') message.fromWorker = row.from_worker
     if (row.kind === 'alta') {
       return { ...message, kind: 'alta', run: identifier(row.run, /^run_/), intent: string(row.intent) }
     }
     if (row.kind === 'reply') {
       return { ...message, kind: 'reply', thread: row.thread == null ? undefined : identifier(row.thread, /^msg_/) }
+    }
+    if (row.thread != null) {
+      message.thread = identifier(row.thread, /^msg_/)
     }
     return message
   })
@@ -383,13 +415,63 @@ async function runOrcaCommand(
   })
 }
 
+export type WakeReceipt = { exitCode: number; messageId?: string; held?: string }
+
+function parseHeldReason(warnings: unknown): string | undefined {
+  if (!Array.isArray(warnings)) return undefined
+  for (const warning of warnings) {
+    if (typeof warning === 'string') {
+      if (/has typed text that is not sent yet/i.test(warning)) return 'borrador'
+      continue
+    }
+    if (!warning || typeof warning !== 'object') continue
+    const row = warning as Record<string, unknown>
+    if (row.code !== 'recipient_delivery_held') continue
+    const structured = typeof row.reason === 'string' ? row.reason
+      : typeof row.kind === 'string' ? row.kind
+      : typeof row.hold === 'string' ? row.hold
+      : undefined
+    if (structured) return structured === 'draft' ? 'borrador' : structured
+    if (typeof row.message === 'string' && row.message.trim()) {
+      if (/has typed text that is not sent yet/i.test(row.message)) return 'borrador'
+      return row.message.trim()
+    }
+    return 'desconocido'
+  }
+  return undefined
+}
+
+function parseWakeReceipt(exitCode: number, payload: unknown): WakeReceipt {
+  if (exitCode !== 0 || !payload || typeof payload !== 'object') return { exitCode }
+  const root = payload as Record<string, unknown>
+  const result = root.result && typeof root.result === 'object' ? root.result as Record<string, unknown> : root
+  const message = result.message && typeof result.message === 'object' ? result.message as Record<string, unknown> : undefined
+  const messageId = typeof message?.id === 'string' ? message.id
+    : typeof result.messageId === 'string' ? result.messageId
+    : undefined
+  const held = parseHeldReason(result.warnings)
+  return { exitCode, ...(messageId ? { messageId } : {}), ...(held ? { held } : {}) }
+}
+
 export async function sendWake(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
-  run: string, subject: string, evidence: string[], markSent: () => Promise<unknown>
-) {
+  run: string, subject: string, evidence: string[], markSent: (receipt: WakeReceipt) => Promise<unknown>
+): Promise<WakeReceipt> {
   const args = ['orca', 'orchestration', 'send', '--type', 'handoff', '--to', 'run:' + run,
-    '--subject', subject, '--body', evidence.join(' ')]
-  return runOrcaCommand(orca, workspaceId, own, 'Supervisar · vigía', 'VIGIA', 'orca orchestration send', args, markSent)
+    '--subject', subject, '--body', evidence.join(' '), '--json', '--full']
+  const marker = 'VIGIA_' + randomUUID().replaceAll('-', '')
+  const runCmd = args.map(quote).join(' ')
+  const encode = `python3 -c 'import base64,sys,textwrap; b=sys.stdin.buffer.read(); b and print(sys.argv[1]+"_BEGIN\\n"+"\\n".join(textwrap.wrap(base64.b64encode(b).decode(),60))+"\\n"+sys.argv[1]+"_END 0")' ${quote(marker + '_0')}`
+  const command = 'sh -c ' + quote(`out=$(${runCmd} 2>/dev/null); rc=$?; [ "$rc" -eq 0 ] && printf '%s' "$out" | ${encode}; printf '\\n%s %s\\n' ${quote(marker + '_END')} "$rc"`)
+  return withTemporaryTerminal(orca, workspaceId, 'Supervisar · vigía', command, own, async terminalId => {
+    const batch = await readFrames(orca, terminalId, marker, 1, 'orca orchestration send', 'La terminal no confirmó el envío a tiempo.')
+    if (batch.exitCode === undefined) throw batch.missing
+    const frame = batch.results.get(0)
+    const receipt = parseWakeReceipt(batch.exitCode, frame && !(frame instanceof SourceError) && typeof frame === 'object' && 'value' in frame ? frame.value : undefined)
+    // Record delivery before cleanup, whose failure cannot undo a successful send.
+    if (batch.exitCode === 0) await markSent(receipt)
+    return receipt
+  })
 }
 
 export async function sendPanelResponse(
