@@ -16,7 +16,7 @@ const hostErrorCodes = new Set<HostErrorCode>([
   'consent_required', 'not_permitted', 'rate_limited', 'unavailable',
   'action_failed', 'cancelled', 'timeout', 'conflict', 'too_large'
 ])
-let stop: (() => void) | undefined
+let stop: (() => Promise<void>) | undefined
 
 class PanelError extends Error {
   answerAttempted = false
@@ -105,13 +105,15 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
   let started = -Infinity
   let stopped = false
   let dirty = false
-  let deadline: number | undefined
+  let watchDeadline: number | undefined
+  let botDeadline: number | undefined
   const own = new Set<string>()
   const answered = new Set<string>()
   const sending = new Set<string>()
   const unsafe = new Map<string, boolean>()
   let timer: ReturnType<typeof setTimeout> | undefined
   let inflight: Promise<Snapshot> | undefined
+  let background: Promise<void> | undefined
   // Reuse the latest view inside the rate limit. A new worker always rereads Orca.
   let recent: { view: Snapshot; complete: boolean } | { error: Error } | undefined
 
@@ -137,40 +139,63 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
         orca.log(JSON.stringify({ event: 'panel.refresh', id, outcome: failures.length || view.incomplete ? 'degraded' : 'success',
           projects: view.projects.length, caidos: view.projects.reduce((sum, project) => sum + project.caidos.length, 0),
           failures, skipped }))
-        if (!stopped) {
-          const watchDeadline = await vigilar(orca, { ...source, view, projects }, own,
-            terminal => !stopped && !unsafe.get(terminal), id)
-          const botDeadline = stopped ? undefined : await bot.refresh(source, id, retry)
-          const earliest = Math.min(watchDeadline ?? Infinity, botDeadline ?? Infinity)
-          deadline = Number.isFinite(earliest) ? earliest : undefined
-        }
+        watchDeadline = stopped ? undefined : await vigilar(orca, { ...source, view, projects }, own,
+          terminal => !stopped && !unsafe.get(terminal), id)
         const updated = { ...filterSnapshot(view, answered), bot: bot.status() }
         recent = { view: updated, complete: source.complete }
-        orca.panels.post('pendientes.changed', { ok: true })
+        if (!stopped) {
+          orca.panels.post('pendientes.changed', { ok: true })
+          if (background) dirty = true
+          else {
+            botDeadline = undefined
+            background = refreshBot(source, id, retry)
+          }
+        }
         return updated
       } catch (cause) {
         const known = cause instanceof Error && 'operation' in cause && 'code' in cause
         const error = new Error(known ? cause.message : 'No se pudieron leer los proyectos de Orca.', { cause })
         recent = { error }
-        deadline = bot.needsPoll() ? Date.now() + minute : undefined
+        watchDeadline = undefined
+        botDeadline = bot.needsPoll() ? Date.now() + minute : undefined
         orca.log(JSON.stringify({ event: 'panel.refresh', id, outcome: 'error',
           operation: known ? cause.operation : 'leer proyectos de Orca', code: known ? cause.code : 'snapshot_failed' }))
         orca.panels.post('pendientes.changed', { ok: false })
         throw error
       } finally {
         inflight = undefined
-        if (stopped) clearTimeout(timer)
-        else if (dirty) {
-          dirty = false
-          schedule(debounce)
-        } else if (deadline !== undefined) {
-          const wait = deadline - Date.now()
-          deadline = undefined
-          schedule(wait)
-        }
+        scheduleNextRead()
       }
     })()
     return inflight
+  }
+
+  async function refreshBot(source: Awaited<ReturnType<typeof snapshot>>, id: string, retry?: string) {
+    try {
+      // Let the panel request return before opening any bot terminals.
+      await new Promise<void>(resolve => setImmediate(resolve))
+      if (!stopped) botDeadline = await bot.refresh(source, id, retry)
+    } catch (cause) {
+      const error = toPanelError(cause, 'actualizar estado del bot', 'No se pudo actualizar el bot.')
+      orca.log(JSON.stringify({ event: 'bot.refresh', id, outcome: 'error', operation: error.operation, code: error.logCode }))
+      botDeadline = Date.now() + minute
+    } finally {
+      if (!stopped && recent && 'view' in recent) {
+        recent = { ...recent, view: { ...filterSnapshot(recent.view, answered), bot: bot.status() } }
+        orca.panels.post('pendientes.changed', { ok: true })
+      }
+      background = undefined
+      if (!inflight) scheduleNextRead()
+    }
+  }
+
+  function scheduleNextRead() {
+    const earliest = Math.min(watchDeadline ?? Infinity, botDeadline ?? Infinity)
+    if (stopped) clearTimeout(timer)
+    else if (dirty && !background) {
+      dirty = false
+      schedule(debounce)
+    } else if (Number.isFinite(earliest)) schedule(earliest - Date.now())
   }
 
   function schedule(wait: number) {
@@ -306,7 +331,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
 
   async function waitForRead() {
     // Finish any restart already in progress before storing a new request.
-    while (inflight) await inflight.catch(() => undefined)
+    while (inflight || background) await (inflight ?? background)?.catch(() => undefined)
   }
 
   orca.panels.handle('bot', async input => {
@@ -317,7 +342,9 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       if (!change.refresh) return { ...bot.status(), away: await bot.away() }
       await waitForRead()
       clearTimeout(timer)
-      return (await read(change.retry)).bot ?? bot.status()
+      await read(change.retry)
+      await waitForRead()
+      return bot.status()
     } catch (cause) {
       if (cause instanceof TypeError || (cause instanceof SourceError && cause.code === 'invalid_input')) {
         throw new PanelError('invalid_params', 'Los datos del bot no son válidos.', 'invalid_input', 'validar control del bot', cause)
@@ -372,12 +399,13 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
     else schedule(debounce)
   })
   schedule(debounce)
-  stop = () => {
+  stop = async () => {
     stopped = true
     clearTimeout(timer)
+    await waitForRead()
   }
 }
 
 export function deactivate() {
-  stop?.()
+  return stop?.()
 }

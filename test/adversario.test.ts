@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../src/worker.ts'
+import { readAfterBotRefresh, waitForBotRefresh } from './bot-refresh.fixture.ts'
 import { botBrief, optionButton, ownerChoice, replyBodyError } from '../src/bot.ts'
 import type { BotEvent, BotItem, Question } from '../src/protocol.ts'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
@@ -290,7 +291,7 @@ test('automatic rotation does not restart the new Home again after a failed new-
   env.botResponses({ ...openHome, chats: chatList('home_1'), 'new-chat': { error: 'timeout' }, 'after-restart-1': chatList('home_2') })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(commands(env, 'new-chat').length, 1)
     assert.equal(commands(env, 'handoff')[0].args[7], 'home_2')
 
@@ -326,10 +327,12 @@ test('a single corrupt bot:sent mark does not paralyze valid choices or new forw
   env.botResponses({ ...openHome, 'page:': page(itemBeta), 'item:10': { result: itemBeta } })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    const view = await worker.request('pendientes')
+    const view = await readAfterBotRefresh(worker)
     assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', '  El lunes  ']])
     assert.equal(commands(env, 'handoff').length, 1)
-    assert.ok(view.bot?.pending.some(row => row.msgId === 'msg_corrupt'))
+    assert.ok(view.bot)
+    assert.equal(view.bot.pending.some(row => row.msgId === 'msg_corrupt'), false)
+    assert.equal(env.host.data().storage['bot:sent:msg_corrupt'], undefined)
   } finally {
     await worker.deactivate()
     env.cleanup()
@@ -346,7 +349,7 @@ test('corrupt bot:chat or bot:restart exposes unforwarded questions instead of r
     env.botResponses(openHome)
     const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
     try {
-      const view = await worker.request('pendientes')
+      const view = await readAfterBotRefresh(worker)
       assert.ok(commands(env, 'handoff').length === 1 || view.bot?.pending.some(row => row.msgId === 'msg_alpha'))
     } finally {
       await worker.deactivate()
@@ -368,7 +371,7 @@ test('a storage failure after delivering a bot reply does not mark it as respues
   })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(storageSetThrew, true)
     assert.equal(env.readCommands().length, 1)
     env.onStorageSet(undefined)
@@ -388,7 +391,7 @@ test('an earlier opcion_invalida from an unlinked item does not overwrite the re
   env.botResponses({ 'page:': page(forged), 'item:9': { result: forged } })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal((env.host.data().storage['bot:sent:msg_alpha'] as { reason?: string }).reason, 'opcion_invalida')
 
     env.sourceState(closedAlpha)
@@ -415,7 +418,7 @@ test('corrupt mark for an open question stays pending until explicit retry repla
   env.botResponses(openHome)
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    const view = await worker.request('pendientes')
+    const view = await readAfterBotRefresh(worker)
     assert.deepEqual(view.bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
     assert.equal(env.host.data().storage[key], corrupt)
     assert.equal(forwards(env).length, 0)
@@ -440,7 +443,7 @@ test('corrupt Home records respect the first-use wait and expose pending sends',
   env.botResponses({ ...openHome, chats: { result: { chats: [{ ...home(), lastActivityAt: Date.now() }] } } })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    const view = await worker.request('pendientes')
+    const view = await readAfterBotRefresh(worker)
     assert.deepEqual(view.bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
     assert.equal(commands(env, 'new-chat').length, 0)
     assert.equal(forwards(env).length, 0)
@@ -558,6 +561,7 @@ test('panel responder racing while bot.refresh reads items neither duplicates re
     assert.equal(env.readCommands().length, 2)
     resumeBotIo()
     await Promise.all([refresh, panelAlpha, panelBeta])
+    await waitForBotRefresh(worker)
 
     assert.equal(forwards(env).length, 0)
     assert.deepEqual(env.readCommands(), [
@@ -591,7 +595,7 @@ test('worker restart reconciles enviando with item and respondiendo against conf
   env.botResponses({ 'page:': page(itemAlpha), 'chat:home:page:': page(itemAlpha), 'item:9': { result: itemAlpha }, 'item:10': { result: itemBeta } })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    const view = await worker.request('pendientes')
+    const view = await readAfterBotRefresh(worker)
     assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV']])
     assert.equal(forwards(env).length, 0)
     assert.ok(view.bot?.pending.some(row => row.msgId === 'msg_beta' && row.state === 'respuesta_sin_confirmar' && row.reason === 'conflicto'))
@@ -621,7 +625,7 @@ test('show pagination past 50 events catches a late edited event and refuses to 
   })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    const view = await worker.request('pendientes')
+    const view = await readAfterBotRefresh(worker)
     assert.equal(env.readCommands().length, 0)
     assert.deepEqual(view.bot?.pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'opcion_invalida' }])
   } finally {
@@ -636,7 +640,7 @@ test('truncated show page aborts cleanly and the next valid cycle delivers the c
   env.botResponses({ 'item:9': { result: { ...item, truncated: true } } })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(env.readCommands().length, 0)
 
     env.botResponses({ 'item:9': { result: item } })
@@ -660,7 +664,7 @@ test('multi-cycle: awaiting item blocks rotation at 12, then rotates and routes 
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     // msg_alpha is awaiting item (< 10 min), so rotation for msg_beta waits.
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(commands(env, 'new-chat').length, 0)
     assert.equal(forwards(env).length, 0)
 

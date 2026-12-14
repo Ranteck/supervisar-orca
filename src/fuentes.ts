@@ -246,7 +246,6 @@ def bot_item(item, events=None):
                 events=[] if events is None else [bot_event(event) for event in events])
 
 def list_items(opts):
-    # shortcut: la lista crece con el historial, cortar por created_at de la pregunta más vieja sin registro cuando pese.
     args = ["bot", "item", "list", *flag("--bot", bot), "--limit", "100"]
     if opts.get("all"):
         args.append("--all")

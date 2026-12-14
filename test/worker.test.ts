@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../src/worker.ts'
+import { readAfterBotRefresh } from './bot-refresh.fixture.ts'
 import * as fuentes from '../src/fuentes.ts'
 import { botBrief } from '../src/bot.ts'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
@@ -80,8 +81,11 @@ else:
 
 responses = json.loads(pathlib.Path("responses.json").read_text())
 response = responses.get(key)
-if key.startswith("page:") and "--chat" in args:
-    response = responses.get("chat:" + args[args.index("--chat") + 1] + ":" + key, response)
+if key.startswith("page:"):
+    if "--chat" in args:
+        response = responses.get("chat:" + args[args.index("--chat") + 1] + ":" + key, response)
+    elif "--all" in args:
+        response = responses.get("all:" + key, response)
 if key == "chats" and any("new-chat" in row["args"] for row in map(json.loads, pathlib.Path("calls.jsonl").read_text().splitlines())):
     response = responses.get("after-restart", response)
 if response is None and "--after" in args:
@@ -536,7 +540,7 @@ test('debounces agent events and coalesces refresh requests within one minute', 
 })
 
 function setupPanelEnv(supervisorRun = 'run_sup_alpha', includeMissing = false, botFixture = false,
-  options: { storage?: Record<string, JsonValue>; settings?: Record<string, JsonValue>; beta?: boolean } = {}) {
+  options: { storage?: Record<string, JsonValue>; settings?: Record<string, JsonValue>; beta?: boolean; noWorkspace?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-panel-'))
   const alpha = join(root, 'alpha')
   const localProjects = (options.beta ? ['alpha', 'beta'] : ['alpha']).map(id => {
@@ -583,11 +587,11 @@ ${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
   if (botFixture) writeFileSync(join(root, 'responses.json'), '{}')
   let sendExit = 0
   let failSendClose = false
+  let failSendRead = false
   let beforeSend: (() => void | Promise<void>) | undefined
-  let closeFails = false
   let projectListError = false
-  let beforeBot: ((command: string) => void) | undefined
-  let lines: string[] = []
+  let beforeBot: ((command: string) => void | Promise<void>) | undefined
+  const terminals = new Map<string, { lines: string[]; readFails: boolean; closeFails: boolean }>()
   const host = mockHost({
     capabilities,
     storage: options.storage,
@@ -595,27 +599,38 @@ ${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
       'settings.get': { settings: options.settings ?? {} },
       'project.list': () => {
         if (projectListError) throw new Error('fixture: project list unavailable')
-        return { projects: [
+        return { projects: options.noWorkspace ? [] : [
           ...localProjects,
           ...(includeMissing ? [{ id: 'gone', name: 'gone', kind: 'git', path: join(root, 'gone'), hostId: 'local' }] : [])
         ], truncated: false }
       },
       'workspace.list': {
-        workspaces: [{ id: 'local-folder', projectId: null, path: root, name: 'local folder', kind: 'folder', branch: null, hostId: null }],
+        workspaces: options.noWorkspace ? [] : [
+          { id: 'local-folder', projectId: null, path: root, name: 'local folder', kind: 'folder', branch: null, hostId: null }
+        ],
         truncated: false
       },
       'terminal.create': async ({ command, title }: { command: string; title: string }) => {
         const sending = title === 'Supervisar · respuesta' || title === 'Supervisar · resuelta'
         fixtureTerminal(root, sending || title === 'Supervisar · lectura' || title === 'Supervisar · bot')
         if (sending && beforeSend) await beforeSend()
-        if (title === 'Supervisar · bot') beforeBot?.(command)
-        closeFails = sending && failSendClose
-        lines = runFixtureCommand(command, root, binDir, { ORCA_LOG: orcaLog, ORCA_EXIT: String(sendExit) })
-        return { terminalId: 'term_tmp_' + Math.random().toString(16).slice(2, 8) }
+        if (title === 'Supervisar · bot' && beforeBot) await beforeBot(command)
+        const terminalId = 'term_tmp_' + Math.random().toString(16).slice(2, 8)
+        terminals.set(terminalId, {
+          lines: runFixtureCommand(command, root, binDir, { ORCA_LOG: orcaLog, ORCA_EXIT: String(sendExit) }),
+          readFails: sending && failSendRead, closeFails: sending && failSendClose
+        })
+        return { terminalId }
       },
-      'terminal.read': () => ({ lines, truncated: false }),
-      'terminal.close': () => {
-        if (closeFails) throw new Error('fixture: terminal close failed')
+      'terminal.read': ({ terminalId }: { terminalId: string }) => {
+        const terminal = terminals.get(terminalId)!
+        if (terminal.readFails) throw new Error('fixture: terminal output unavailable')
+        return { lines: terminal.lines, truncated: false }
+      },
+      'terminal.close': ({ terminalId }: { terminalId: string }) => {
+        const terminal = terminals.get(terminalId)!
+        terminals.delete(terminalId)
+        if (terminal.closeFails) throw new Error('fixture: terminal close failed')
         return { closed: true }
       },
       'statusBar.update': {},
@@ -635,8 +650,9 @@ ${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
     host,
     setSendExit: (code: number) => { sendExit = code },
     failSendClose: () => { failSendClose = true },
+    failSendRead: () => { failSendRead = true },
     failProjectList: (fail: boolean) => { projectListError = fail },
-    beforeBot: (callback: (command: string) => void) => { beforeBot = callback },
+    beforeBot: (callback: (command: string) => void | Promise<void>) => { beforeBot = callback },
     beforeSend: (callback: () => void | Promise<void>) => { beforeSend = callback },
     readCommands,
     botResponses: (responses: Record<string, unknown>) =>
@@ -1094,7 +1110,7 @@ test('away persists and sends only open questions as handoffs, then reconciles d
   try {
     assert.equal((await worker.request('bot')).away, false)
     assert.equal((await worker.request('bot', { away: true })).away, true)
-    const view = await worker.request('pendientes')
+    const view = await readAfterBotRefresh(worker)
     assert.equal(view.bot?.away, true)
     assert.equal(commands(env, 'new-chat').length, 1)
     const [handoff] = commands(env, 'handoff')
@@ -1109,7 +1125,7 @@ test('away persists and sends only open questions as handoffs, then reconciles d
 
     env.botResponses({ 'page:': page(item), 'item:9': { result: item }, send: sendOk })
     worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
-    const updated = await worker.request('pendientes')
+    const updated = await readAfterBotRefresh(worker)
     assert.equal(updated.bot?.away, true)
     assert.equal(updated.projects[0].questions.length, 0)
     assert.equal(env.readCommands().filter(args => args.includes('reply')).length, 1)
@@ -1129,7 +1145,7 @@ test('Home failure is visible, creates no sent mark and recovers at the followin
   env.botResponses({ 'page:': page(), chats: { error: 'not_found' } })
   let worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    assert.deepEqual((await worker.request('pendientes')).bot?.pending,
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending,
       [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
     assert.equal(env.host.data().storage['bot:sent:msg_alpha'], undefined)
     assert.equal(commands(env, 'new-chat').length, 0)
@@ -1139,7 +1155,7 @@ test('Home failure is visible, creates no sent mark and recovers at the followin
 
     env.botResponses({ 'page:': page(), chats: chatList('home'), 'new-chat': sendOk, send: sendOk })
     worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
-    assert.deepEqual((await worker.request('pendientes')).bot?.pending, [])
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending, [])
     assert.equal(commands(env, 'handoff').length, 1)
   } finally {
     await worker.deactivate()
@@ -1176,13 +1192,13 @@ test('the threshold forwards at five minutes without a panel or agent event', as
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     mock.timers.tick(5_000)
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(commands(env, 'handoff').length, 0)
     mock.timers.tick(294_999)
     assert.equal(env.host.callsOf('project.list').length, 1)
     mock.timers.tick(1)
     assert.equal(env.host.callsOf('project.list').length, 2)
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(commands(env, 'handoff').length, 1)
     assert.equal((env.host.data().storage[key] as { trigger: string }).trigger, 'umbral')
   } finally {
@@ -1198,7 +1214,7 @@ test('two questions share the re-read Home and choices from distinct projects re
   env.botResponses({ ...openHome, 'after-restart': chatList('fresh') })
   let worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(commands(env, 'new-chat').length, 1)
     assert.deepEqual(commands(env, 'handoff').map(call => call.args.slice(6, 10)),
       [['--chat', 'fresh', '--subject', 'msg_alpha'], ['--chat', 'fresh', '--subject', 'msg_beta']])
@@ -1208,7 +1224,7 @@ test('two questions share the re-read Home and choices from distinct projects re
     const second = mockItem(betaQuestion, 'fresh', 10, '  El lunes  ', 'done', 'beta')
     env.botResponses({ 'page:': page(first, second), 'item:9': { result: first }, 'item:10': { result: second } })
     worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', '  El lunes  ']])
     const chosen = mockItem(alphaQuestion, 'fresh', 9, 'a) CSV')
     // A comment and a later correction cannot supersede the first linked owner answer.
@@ -1232,7 +1248,7 @@ test('rotation at 12 preserves answers for the previous Home and waits for an in
   env.botResponses(openHome)
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(commands(env, 'new-chat').length, 0)
     assert.equal(commands(env, 'handoff').length, 0)
     const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV', 'done')
@@ -1255,7 +1271,7 @@ test('adopts a foreign Home and exposes an expired handoff without resending it'
   env.botResponses({ ...openHome, chats: chatList('foreign') })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    assert.deepEqual((await worker.request('pendientes')).bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
     assert.equal(commands(env, 'new-chat').length, 0)
     const [forward] = commands(env, 'handoff')
     assert.deepEqual(forward.args.slice(6, 10), ['--chat', 'foreign', '--subject', 'msg_beta'])
@@ -1285,17 +1301,20 @@ test('a manual restart bypasses active Home and a failed restart sends to the re
   }
 })
 
-test('manual retry validates msg_id and reconciles the full list before sending to the current Home', async () => {
+test('manual retry validates msg_id and reconciles open items and the marked chat before sending to the current Home', async () => {
   const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { state: 'enviando' }) } })
   env.botResponses({ ...openHome, chats: chatList('current'), 'after-restart': chatList('current') })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    assert.deepEqual((await worker.request('pendientes')).bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
     assert.equal(commands(env, 'handoff').length, 0)
     await assert.rejects(() => worker.request('bot', { retry: 'invalid' }),
       error => error instanceof Error && 'code' in error && error.code === 'invalid_params')
     assert.deepEqual((await worker.request('bot', { retry: 'msg_alpha' })).pending, [])
-    assert.ok(env.botCalls().some(call => call.args.includes('--all') && !call.args.includes('--chat')))
+    const lists = env.botCalls().filter(call => call.args.includes('list'))
+    const global = lists.filter(call => !call.args.includes('--chat'))
+    assert.ok(global.length > 0 && global.every(call => !call.args.includes('--all')))
+    assert.ok(lists.some(call => call.args.includes('--all') && call.args[call.args.indexOf('--chat') + 1] === 'home'))
     assert.equal((env.host.data().storage[key] as { chatId: string }).chatId, 'current')
     assert.deepEqual(commands(env, 'handoff')[0].args.slice(6, 10), ['--chat', 'current', '--subject', 'msg_alpha'])
   } finally {
@@ -1314,7 +1333,7 @@ test('interrupted reply reconciles answered estado and never repeats an unconfir
     if (closed) sourceState(env, closedAlpha)
     const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
     try {
-      assert.deepEqual((await worker.request('pendientes')).bot?.pending, closed ? []
+      assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending, closed ? []
         : [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
       assert.equal((env.host.data().storage[key] as { answer: string }).answer,
         closed ? 'respondida' : 'respuesta_sin_confirmar')
@@ -1334,7 +1353,7 @@ test('an incomplete item page or unreadable project causes no effects and a late
     'page:broken': { error: 'failed' }, 'item:9': { result: item } })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(env.readCommands().length, 0)
     assert.equal(commands(env, 'handoff').length, 0)
     const initial = env.host.data().storage[key]
@@ -1407,7 +1426,7 @@ test('links the first valid publication on retry and never relays a rewritten it
     other.botResponses({ 'page:': page(rewritten), 'item:9': { result: rewritten } })
     const secondWorker = await mountWorker(fixtureWorker(other.root), { host: other.host })
     try {
-      const pending = (await secondWorker.request('pendientes')).bot?.pending
+      const pending = (await readAfterBotRefresh(secondWorker)).bot?.pending
       assert.ok(pending?.some(row => row.msgId === 'msg_second' &&
         row.state === 'envio_sin_confirmar' && row.reason === 'opcion_invalida'))
       assert.equal(commands(other, 'handoff').length, 0)
@@ -1429,7 +1448,7 @@ test('a loose comment does not relay, and an invalid free answer is preserved wi
     env.botResponses({ 'item:9': { result: comment } })
     const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
     try {
-      assert.deepEqual((await worker.request('pendientes')).bot?.pending, [])
+      assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending, [])
       assert.equal(env.readCommands().length, 0)
       const choice = mockItem(free, 'home', 9, text)
       env.botResponses({ 'item:9': { result: choice }, send: sendOk })
@@ -1495,7 +1514,7 @@ test('a close elsewhere without an owner choice is noted once while an expired o
   env.botResponses({ 'item:9': { result: item } })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(env.host.data().storage[key], undefined)
     assert.equal(commands(env, '--item').length, 0)
   } finally {
@@ -1508,7 +1527,7 @@ test('a close elsewhere without an owner choice is noted once while an expired o
   external.botResponses({ 'item:9': { result: item }, send: sendOk })
   const second = await mountWorker(fixtureWorker(external.root), { host: external.host })
   try {
-    await second.request('pendientes')
+    await readAfterBotRefresh(second)
     await second.request('bot', { away: false })
     assert.equal(commands(external, '--item').length, 1)
     assert.equal(typeof (external.host.data().storage[key] as { closedAt: number }).closedAt, 'number')
@@ -1525,7 +1544,7 @@ test('a failed bot reply is recorded and never retried or logged with its body',
   env.setSendExit(8)
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    assert.deepEqual((await worker.request('pendientes')).bot?.pending,
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending,
       [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'fallo_envio' }])
     await worker.request('bot', { away: true })
     assert.equal(env.readCommands().length, 1)
@@ -1561,15 +1580,15 @@ test('an item read that fails after publication leaves the mark for the next sch
   mock.timers.enable({ apis: ['setTimeout', 'Date'], now: origin })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(env.readCommands().length, 0)
     const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV', 'done')
     env.botResponses({ 'item:9': { result: item } })
     mock.timers.tick(60_000)
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(env.readCommands().length, 1)
     mock.timers.tick(60_000)
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(env.readCommands().length, 1)
   } finally {
     await worker.deactivate()
@@ -1588,7 +1607,7 @@ test('a forged choice cannot consume the first real choice that arrives later', 
   env.botResponses({ 'page:': page(invalid), 'item:9': { result: invalid } })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    assert.deepEqual((await worker.request('pendientes')).bot?.pending,
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending,
       [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'opcion_invalida' }])
     assert.equal(env.readCommands().length, 0)
     env.botResponses({ 'page:': page(invalid, valid), 'item:9': { result: invalid }, 'item:10': { result: valid }, send: sendOk })
@@ -1610,7 +1629,7 @@ test('a failed Home handoff sees the durable mark and does not send again automa
   })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    assert.deepEqual((await worker.request('pendientes')).bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
     assert.equal(preSend.length, 1)
     assert.equal((preSend[0] as { chatId: string; state: string }).state, 'enviando')
     assert.equal((preSend[0] as { chatId: string; state: string }).chatId, 'home')
@@ -1630,12 +1649,12 @@ test('recent Home activity defers automatic restart and a failed top-level snaps
   mock.timers.enable({ apis: ['setTimeout', 'Date'], now: origin })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(commands(env, 'handoff').length, 0)
     assert.equal(commands(env, 'new-chat').length, 0)
     env.botResponses(openHome)
     mock.timers.tick(60_000)
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(commands(env, 'handoff').length, 1)
     env.failProjectList(true)
     mock.timers.tick(60_000)
@@ -1644,7 +1663,7 @@ test('recent Home activity defers automatic restart and a failed top-level snaps
     env.failProjectList(false)
     mock.timers.tick(60_000)
     assert.equal(env.host.callsOf('project.list').length, calls + 1)
-    await worker.request('pendientes')
+    await readAfterBotRefresh(worker)
     assert.equal(commands(env, 'handoff').length, 1)
   } finally {
     await worker.deactivate()
@@ -1653,3 +1672,208 @@ test('recent Home activity defers automatic restart and a failed top-level snaps
     env.cleanup()
   }
 })
+
+test('review 1: a removed project closes its linked item as caida and deletes the sent mark', async () => {
+  const item = mockItem(alphaQuestion, 'home', 9, undefined, 'needs_you', 'gone')
+  const env = setupPanelEnv(undefined, false, true, { storage: {
+    [key]: markFor(alphaQuestion, { project: 'gone', item: 9 })
+  } })
+  sourceState(env, closedAlpha)
+  env.botResponses({ 'item:9': { result: item }, send: sendOk })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('bot', { away: false })
+    assert.equal(env.host.data().storage[key], undefined)
+    assert.deepEqual(commands(env, '--item').map(call => call.args[7]), ['9'])
+    assert.match(commands(env, '--item')[0].body ?? '', /caida/)
+    assert.ok(worker.logs.every(line => !line.includes('unknown_project')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('review 2: a reply sent without readable confirmation stays unconfirmed and gets no closing note', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
+  env.failSendRead()
+  env.failSendClose()
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const status = await worker.request('bot', { away: false })
+    assert.equal(env.readCommands().length, 1)
+    assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
+    assert.equal(commands(env, '--item').length, 0)
+    assert.ok(worker.logs.some(line => line.includes('"event":"bot.answer"') && line.includes('"code":"terminal_close_failed"')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('review 3: two large item histories get separate terminal commands and both choices are delivered', async () => {
+  const env = setupPanelEnv(undefined, false, true, { beta: true, storage: {
+    [key]: markFor(alphaQuestion, { item: 9 }),
+    'bot:sent:msg_beta': markFor(betaQuestion, { project: 'beta', item: 10 })
+  } })
+  const alpha = mockItem(alphaQuestion, 'home', 9, 'a) CSV')
+  const beta = mockItem(betaQuestion, 'home', 10, 'El lunes', 'needs_you', 'beta')
+  for (const item of [alpha, beta]) {
+    item.events.unshift(...Array.from({ length: 48 }, (_, i) => ({
+      id: 'extra' + i, kind: 'commented', actor: { kind: 'bot' }, data: { text: 'x'.repeat(500) }
+    })))
+  }
+  env.botResponses({ 'item:9': { result: alpha }, 'item:10': { result: beta } })
+  let showCommands = 0
+  env.beforeBot(command => { if (command.includes("'orca bot item show'")) showCommands++ })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('bot', { away: false })
+    assert.deepEqual(env.readCommands().map(args => args[3]), ['msg_alpha', 'msg_beta'])
+    assert.equal(showCommands, 2)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('review 4: closed item history cannot overflow the global read before forwarding', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  const closed = Array.from({ length: 450 }, (_, i) => ({
+    number: i + 1, status: 'done', chat: { id: 'old-home' }, description: 'Mensaje original: msg_' + 'x'.repeat(40) + i
+  }))
+  const history = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [
+    'all:page:' + (i || ''), { result: { items: closed.slice(100 * i, 100 * (i + 1)), nextCursor: i < 4 ? String(i + 1) : null } }
+  ]))
+  env.botResponses({ ...openHome, ...history })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('bot', { away: true })
+    assert.equal(commands(env, 'handoff').length, 1)
+    assert.ok(env.botCalls().some(call => call.args.includes('list') && !call.args.includes('--all') && !call.args.includes('--chat')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('review 5: project refresh publishes and resolves while bot I/O is blocked, then publishes bot status', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  env.botResponses({ ...openHome, chats: { error: 'not_found' } })
+  const entered = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  env.beforeBot(async () => {
+    entered.resolve()
+    await gate.promise
+  })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const request = worker.request('pendientes')
+  try {
+    await entered.promise
+    const view = await Promise.race([request, new Promise<undefined>(resolve => setImmediate(resolve))])
+    assert.equal(view?.projects[0].questions[0].msg_id, 'msg_alpha')
+    assert.deepEqual(worker.posts, [{ event: 'pendientes.changed', payload: { ok: true } }])
+    const refreshed = worker.request('pendientes', { refresh: true })
+    gate.resolve()
+    await refreshed
+    const limit = performance.now() + 2000
+    while (worker.posts.length < 2 && performance.now() < limit) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    assert.equal(worker.posts.length, 2)
+    assert.deepEqual((await worker.request('pendientes')).bot?.pending,
+      [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    assert.equal(commands(env, 'chats').length, 1)
+  } finally {
+    gate.resolve()
+    await request
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('review 6: a failed restart of the same Home sends there, preserves the count and retries on the next batch', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { 'bot:chat': { id: 'home', count: 12 } } })
+  env.botResponses({ ...openHome, 'new-chat': { error: 'failed' } })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('bot', { away: true })
+    assert.deepEqual(commands(env, 'handoff').map(call => call.args[7]), ['home'])
+    assert.deepEqual(env.host.data().storage['bot:chat'], { id: 'home', count: 13 })
+    assert.equal(env.host.data().storage['bot:restart'], 'count')
+
+    const second = { ...alphaQuestion, msg_id: 'msg_second' }
+    const item = mockItem(alphaQuestion)
+    sourceState(env, { ...fixture.alpha, questions: [alphaQuestion, second] })
+    env.botResponses({ ...openHome, 'new-chat': { error: 'failed' }, 'chat:home:page:': page(item), 'item:9': { result: item } })
+    await worker.request('bot', { away: true })
+    assert.equal(commands(env, 'new-chat').length, 2)
+    assert.deepEqual(env.host.data().storage['bot:chat'], { id: 'home', count: 14 })
+    assert.equal(env.host.data().storage['bot:restart'], 'count')
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('review 7: a corrupt mark remains visible for an open question and is removed after a complete closed snapshot', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: { broken: true } } })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await worker.request('bot', { away: false })).pending,
+      [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    sourceState(env, { ...fixture.alpha, questions: 1 })
+    assert.deepEqual((await worker.request('bot', { away: false })).pending,
+      [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    assert.deepEqual(env.host.data().storage[key], { broken: true })
+    sourceState(env, closedAlpha)
+    assert.deepEqual((await worker.request('bot', { away: false })).pending, [])
+    assert.equal(env.host.data().storage[key], undefined)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('review 3 and 4: one item exceeding the frame limit does not block another choice', async () => {
+  const env = setupPanelEnv(undefined, false, true, { beta: true, storage: {
+    [key]: markFor(alphaQuestion, { item: 9 }),
+    'bot:sent:msg_beta': markFor(betaQuestion, { project: 'beta', item: 10 })
+  } })
+  const tooLarge = mockItem(alphaQuestion, 'home', 9, 'a) CSV')
+  tooLarge.item.description += '\n' + 'á'.repeat(23000)
+  env.botResponses({ 'item:9': { result: tooLarge },
+    'item:10': { result: mockItem(betaQuestion, 'home', 10, 'El lunes', 'needs_you', 'beta') } })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('bot', { away: false })
+    assert.deepEqual(env.readCommands().map(args => args[3]), ['msg_beta'])
+    assert.deepEqual(env.host.data().storage[key] && (env.host.data().storage[key] as { item: number }).item, 9)
+    assert.ok(worker.logs.some(line => line.includes('"event":"bot.refresh"') && line.includes('"code":"output_too_large"')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+for (const noWorkspace of [false, true]) {
+  const unavailable = noWorkspace ? 'no workspace' : 'an oversized item'
+  test('review 1: removes a gone project mark even with ' + unavailable, async () => {
+    const env = setupPanelEnv(undefined, false, true, { noWorkspace, storage: {
+      [key]: markFor(alphaQuestion, { project: 'gone', item: 9, state: 'envio_sin_confirmar' })
+    } })
+    sourceState(env, closedAlpha)
+    const item = mockItem(alphaQuestion, 'home', 9, undefined, 'needs_you', 'gone')
+    item.item.description += '\n' + 'á'.repeat(23000)
+    env.botResponses({ 'item:9': { result: item } })
+    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    try {
+      assert.deepEqual((await worker.request('bot', { away: false })).pending, [])
+      assert.equal(env.host.data().storage[key], undefined)
+      assert.equal(commands(env, '--item').length, 0)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}

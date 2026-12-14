@@ -913,3 +913,32 @@ test('shows all pending bot states and only retries an unconfirmed forward', asy
     assert.ok(ui.find({ type: 'Callout', label: 'Respuesta sin confirmar' }))
   } finally { ui.unmount() }
 })
+
+test('review 5: the panel applies bot status even if its change event arrives during the project request', async () => {
+  const initial = { ...snapshot(), bot: { away: false, pending: [] } }
+  const gate = Promise.withResolvers<typeof initial>()
+  const entered = Promise.withResolvers<void>()
+  let reads = 0
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => {
+      if (++reads === 2) {
+        entered.resolve()
+        return gate.promise
+      }
+      return { ...initial, bot: { away: reads > 2, pending: [] } }
+    }
+  } }) })
+  try {
+    const projectsChanged = ui.post('pendientes.changed', { ok: true })
+    await entered.promise
+    const botChanged = ui.post('pendientes.changed', { ok: true })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    gate.resolve(initial)
+    await Promise.all([projectsChanged, botChanged])
+    assert.equal(reads, 3)
+    assert.ok(ui.find({ text: 'Encendido' }))
+  } finally {
+    gate.resolve(initial)
+    ui.unmount()
+  }
+})

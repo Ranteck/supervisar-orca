@@ -50,12 +50,21 @@ async function refresh(signal: AbortSignal, requested = false) {
 
 let manual: () => Promise<void>
 export function setup({ signal, subscriptions }: PanelContext) {
-  manual = () => refresh(signal, true)
+  let changedWhileLoading = false
+  async function readLatest(requested = false) {
+    do {
+      changedWhileLoading = false
+      await refresh(signal, requested)
+      requested = false
+    } while (changedWhileLoading && !signal.aborted)
+  }
+  manual = () => readLatest(true)
   subscriptions.push(plugin.on('pendientes.changed', () => {
     set(confirming, null)
-    if (!read(loading)) void refresh(signal)
+    if (read(loading)) changedWhileLoading = true
+    else void readLatest()
   }))
-  void refresh(signal)
+  void readLatest()
 }
 
 // Changing questions ends the previous notice and any pending "Ya resuelta" confirmation.
