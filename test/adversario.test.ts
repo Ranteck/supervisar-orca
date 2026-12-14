@@ -253,7 +253,7 @@ const page = (...items: ReturnType<typeof mockItem>[]) => ({ result: { items: it
 
 // --- Bug reproduction tests ---
 
-test('manual newChat is not executed twice when new-chat succeeds but follow-up chats read fails', { todo: 'bug: manual newChat runs a second time when new-chat succeeds but chats read fails and Home is adopted' }, async () => {
+test('manual newChat is not executed twice when new-chat succeeds but follow-up chats read fails', async () => {
   const env = setupEnv({ storage: { 'bot:chat': { id: 'home_1', count: 3 } } })
   env.botResponses({ ...openHome, chats: chatList('home_1'), 'after-restart-1': { error: 'transient' } })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
@@ -285,7 +285,7 @@ test('manual newChat is not executed twice when new-chat succeeds but follow-up 
   }
 })
 
-test('automatic rotation does not restart the new Home again after a failed new-chat that rotated Home', { todo: 'bug: automatic restart at 12 saves bot:restart even after Home rotated and restarts the new Home' }, async () => {
+test('automatic rotation does not restart the new Home again after a failed new-chat that rotated Home', async () => {
   const env = setupEnv({ storage: { 'bot:chat': { id: 'home_1', count: 12 } } })
   env.botResponses({ ...openHome, chats: chatList('home_1'), 'new-chat': { error: 'timeout' }, 'after-restart-1': chatList('home_2') })
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
@@ -312,7 +312,7 @@ test('automatic rotation does not restart the new Home again after a failed new-
   }
 })
 
-test('a single corrupt bot:sent mark does not paralyze valid choices or new forwards', { todo: 'bug: one corrupt bot:sent mark aborts refresh, blocking valid choices and forwards across all projects' }, async () => {
+test('a single corrupt bot:sent mark does not paralyze valid choices or new forwards', async () => {
   const itemBeta = mockItem(betaQuestion, 'home', 10, '  El lunes  ', 'done', 'beta')
   const env = setupEnv({
     beta: true,
@@ -336,7 +336,7 @@ test('a single corrupt bot:sent mark does not paralyze valid choices or new forw
   }
 })
 
-test('corrupt bot:chat or bot:restart exposes unforwarded questions instead of reporting empty pending', { todo: 'bug: corrupt bot:chat or bot:restart aborts forwarding without surfacing pending items' }, async () => {
+test('corrupt bot:chat or bot:restart exposes unforwarded questions instead of reporting empty pending', async () => {
   for (const corrupt of [
     { 'bot:chat': { id: 'home', count: -1 } },
     { 'bot:chat': 'corrupt' },
@@ -355,7 +355,7 @@ test('corrupt bot:chat or bot:restart exposes unforwarded questions instead of r
   }
 })
 
-test('a storage failure after delivering a bot reply does not mark it as respuesta_sin_confirmar', { todo: 'bug: storage.set failure after reply delivery flips mark to respuesta_sin_confirmar despite answered set' }, async () => {
+test('a storage failure after delivering a bot reply does not mark it as respuesta_sin_confirmar', async () => {
   const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV')
   const env = setupEnv({ interceptStorageSet: true, storage: { 'bot:sent:msg_alpha': markFor(alphaQuestion, { item: 9 }) } })
   env.botResponses({ 'item:9': { result: item } })
@@ -380,7 +380,7 @@ test('a storage failure after delivering a bot reply does not mark it as respues
   }
 })
 
-test('an earlier opcion_invalida from an unlinked item does not overwrite the real closure reason', { todo: 'bug: provisional opcion_invalida from an unlinked item drops the real closure reason when PC closes first' }, async () => {
+test('an earlier opcion_invalida from an unlinked item does not overwrite the real closure reason', async () => {
   const forged = mockItem(alphaQuestion, 'home', 9, 'a) CSV')
   forged.events[0].data.description = botBrief({ ...alphaQuestion, msg_id: 'msg_other' }, 'alpha').description
   const valid = mockItem(alphaQuestion, 'home', 10)
@@ -407,6 +407,59 @@ test('an earlier opcion_invalida from an unlinked item does not overwrite the re
 })
 
 // --- Passing adversarial coverage ---
+
+test('corrupt mark for an open question stays pending until explicit retry replaces it', async () => {
+  const key = 'bot:sent:msg_alpha'
+  const corrupt = 'private-corrupt-value'
+  const env = setupEnv({ storage: { [key]: corrupt, 'bot:chat': { id: 'home', count: 2 } } })
+  env.botResponses(openHome)
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await worker.request('pendientes')
+    assert.deepEqual(view.bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    assert.equal(env.host.data().storage[key], corrupt)
+    assert.equal(forwards(env).length, 0)
+    const refresh = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'bot.refresh')
+    assert.equal(refresh?.outcome, 'degraded')
+    assert.equal(refresh?.code, 'invalid_storage')
+    assert.deepEqual(refresh?.keys, [key])
+    assert.ok(worker.logs.every(line => !line.includes(corrupt)))
+
+    const retried = await worker.request('bot', { retry: 'msg_alpha' })
+    assert.equal(forwards(env).length, 1)
+    assert.equal((env.host.data().storage[key] as { state?: string }).state, 'enviado')
+    assert.deepEqual(retried.pending, [])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('corrupt Home records respect the first-use wait and expose pending sends', async () => {
+  const env = setupEnv({ storage: { 'bot:chat': 'private-chat', 'bot:restart': 'private-restart' } })
+  env.botResponses({ ...openHome, chats: { result: { chats: [{ ...home(), lastActivityAt: Date.now() }] } } })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await worker.request('pendientes')
+    assert.deepEqual(view.bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    assert.equal(commands(env, 'new-chat').length, 0)
+    assert.equal(forwards(env).length, 0)
+    const refresh = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'bot.refresh')
+    assert.equal(refresh?.code, 'invalid_storage')
+    assert.deepEqual(refresh?.keys, ['bot:chat', 'bot:restart'])
+    assert.ok(worker.logs.every(line => !line.includes('private-chat') && !line.includes('private-restart')))
+
+    env.botResponses({ ...openHome, 'after-restart': chatList('fresh') })
+    const sent = await worker.request('bot', { away: true })
+    assert.equal(commands(env, 'new-chat').length, 1)
+    assert.equal(forwards(env).length, 1)
+    assert.equal(env.host.data().storage['bot:restart'], 'private-restart')
+    assert.deepEqual(sent.pending, [])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
 
 test('adversarial table: forgery, stale ask, colliding buttons, and body validation in bot.ts', () => {
   const q1: Question = {

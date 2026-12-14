@@ -33,7 +33,7 @@ function issue(cause: unknown, operation: string) {
   const step = error && 'operation' in error && typeof error.operation === 'string' ? error.operation : operation
   const code = error && 'logCode' in error && typeof error.logCode === 'string' ? error.logCode
     : error && 'code' in error && typeof error.code === 'string' ? error.code
-      : error instanceof TypeError && operation === 'interpretar storage del bot' ? 'invalid_storage' : 'host_call_failed'
+      : 'host_call_failed'
   return { operation: step, code }
 }
 
@@ -79,6 +79,12 @@ function storedChat(value: JsonValue | undefined): RelayChat | undefined {
   return { id, count }
 }
 
+function storedRestart(value: JsonValue): RestartReason | undefined {
+  if (value == null) return undefined
+  if (value === 'first' || value === 'count' || value === 'manual') return value
+  throw new TypeError('invalid Home restart mark')
+}
+
 export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: AnswerQuestion,
   readState: (project: string, msgId: string) => ReturnType<typeof readProjectState>,
   answered: ReadonlySet<string>) {
@@ -109,6 +115,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     const now = Date.now()
     const marks = new Map<string, Sent>()
     const transient = new Map<string, BotStatus['pending'][number]>()
+    const corruptSent = new Set<string>()
+    const invalidStorage: string[] = []
     let operation = 'storage.get'
     let failure: ReturnType<typeof issue> | undefined
     let deadline: number | undefined
@@ -116,6 +124,16 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     let loaded = false
     poll ||= source.view.projects.some(project => project.questions.length > 0)
     const log = (event: string, data: Record<string, unknown>) => orca.log(JSON.stringify({ event, id, ...data }))
+    const parseStored = <T>(key: string, parse: () => T): T | undefined => {
+      try {
+        return parse()
+      } catch (cause) {
+        if (!(cause instanceof TypeError)) throw cause
+        invalidStorage.push(key)
+        return undefined
+      }
+    }
+    const pendingSend = (msgId: string) => transient.set(msgId, { msgId, state: 'envio_sin_confirmar' })
     const save = async (mark: Sent) => {
       operation = 'storage.set'
       const { msgId, project, at, trigger, state, chatId, item, publication, choiceEventId, answer,
@@ -137,10 +155,14 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       for (const key of keys.filter(key => key.startsWith(prefix))) {
         operation = 'storage.get'
         const value = await get(key)
-        operation = 'interpretar storage del bot'
         if (value !== null) {
-          const mark = storedMark(value, key)
-          marks.set(mark.msgId, mark)
+          const mark = parseStored(key, () => storedMark(value, key))
+          if (mark) marks.set(mark.msgId, mark)
+          else {
+            const msgId = key.slice(prefix.length)
+            corruptSent.add(msgId)
+            pendingSend(msgId)
+          }
         }
       }
 
@@ -159,7 +181,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       for (const project of projects.values()) {
         for (const question of project.questions) open.set(question.msg_id, { question, project: project.id, name: project.name })
       }
-      const questions = [...open.values()].map(row => row.question).filter(question => !answered.has(question.msg_id))
+      const questions = [...open.values()].map(row => row.question)
+        .filter(question => !answered.has(question.msg_id) && !corruptSent.has(question.msg_id))
       poll = marks.size > 0 || questions.length > 0 || view.incomplete || unreadable.size > 0
       deadline = nextDeadline(questions, marks, away, thresholdMs, now)
       if (!workspaceId || view.incomplete || unreadable.size) {
@@ -172,6 +195,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const retryRow = retry && !answered.has(retry) ? open.get(retry) : undefined
       if (retryRow && !possible.some(row => row.msgId === retry)) {
         possible.push({ msgId: retryRow.question.msg_id, trigger: away ? 'fuera' : 'umbral' })
+      }
+      const showUnsent = () => {
+        for (const { msgId } of possible) if (!marks.has(msgId) && !transient.has(msgId)) pendingSend(msgId)
       }
 
       let home: Awaited<ReturnType<typeof homeChat>>
@@ -190,7 +216,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         home = await readHome()
         if (!home) {
           failure = homeFailure
-          for (const { msgId } of possible) transient.set(msgId, { msgId, state: 'envio_sin_confirmar' })
+          for (const { msgId } of possible) pendingSend(msgId)
         }
       }
       const all = home && possible.length ? (await readBotItems(...args, { all: true })).items : []
@@ -224,7 +250,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         let state = mark.state
         let answer = mark.answer
         let closedAt = mark.closedAt
-        if (closed && (closedAt === undefined || answer === 'respondiendo')) {
+        const provisionalReason = !answer && mark.reason === 'opcion_invalida'
+        if (answer === 'respondiendo' && answered.has(mark.msgId)) answer = 'respondida'
+        if (closed && (closedAt === undefined || answer === 'respondiendo' || provisionalReason)) {
           operation = 'leer estado'
           const latest = await readState(mark.project, mark.msgId)
           // A newer report can have reopened the question while this cycle was reading items.
@@ -241,7 +269,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         if (linked) state = 'enviado'
         else if (state === 'enviando' || (mark.item !== undefined && missingItems.has(mark.item)) ||
           (state === 'enviado' && now >= mark.at + ITEM_WAIT)) state = 'envio_sin_confirmar'
-        const previousReason = linked && !mark.answer && mark.reason === 'opcion_invalida' ? undefined : mark.reason
+        const previousReason = (linked || closed) && provisionalReason ? undefined : mark.reason
         if ((linked && mark.item !== item.number) || state !== mark.state || answer !== mark.answer ||
           closedAt !== mark.closedAt || previousReason !== mark.reason) {
           mark = { ...mark, state, answer, closedAt, reason: previousReason ?? (answer !== 'respondida' ? reason : undefined),
@@ -325,11 +353,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         operation = 'storage.get'
         const chatValue = await get('bot:chat')
         const restartValue = await get('bot:restart')
-        operation = 'interpretar storage del bot'
-        let chat = storedChat(chatValue)
-        let restart: RestartReason | undefined
-        if (restartValue === 'first' || restartValue === 'count' || restartValue === 'manual') restart = restartValue
-        else if (restartValue != null) throw new TypeError('invalid Home restart mark')
+        const beforeRouting = invalidStorage.length
+        let chat = parseStored('bot:chat', () => storedChat(chatValue))
+        let restart = parseStored('bot:restart', () => storedRestart(restartValue))
+        if (invalidStorage.length > beforeRouting) showUnsent()
         for (const { msgId, trigger } of possible) {
           const row = open.get(msgId)!
           const existingMark = marks.get(msgId)
@@ -337,7 +364,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             (existingMark.state !== 'envio_sin_confirmar' && existingMark.state !== 'enviando') || existingMark.answer))) continue
           const existing = linkedItem(msgId, all)
           if (existing) {
-            if (!existingMark?.chatId || !linkedItem(msgId, all, existingMark.chatId)) {
+            if (!corruptSent.has(msgId) && (!existingMark?.chatId || !linkedItem(msgId, all, existingMark.chatId))) {
               transient.set(msgId, { msgId, state: 'sin_chat' })
             }
             continue
@@ -365,19 +392,30 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             log('bot.chat', { outcome: restartError || !nextHome ? 'restart_failed' : 'restarted', reason,
               ...(restartError ?? homeFailure) })
             failure ??= restartError ?? homeFailure
-            if (!nextHome) {
-              for (const row of possible) if (!marks.has(row.msgId)) {
-                transient.set(row.msgId, { msgId: row.msgId, state: 'envio_sin_confirmar' })
+            // A successful CLI call consumes the request even if Home cannot be re-read yet.
+            if (!restartError || (reason !== 'manual' && nextHome && nextHome.id !== home.id)) {
+              if (restart) {
+                operation = 'storage.delete'
+                await remove('bot:restart')
               }
+            } else if (nextHome) {
+              operation = 'storage.set'
+              await set('bot:restart', reason)
+            }
+            if (!nextHome) {
+              if (!restartError) {
+                // The old id is only a baseline for adoption after a successful Home read.
+                operation = 'storage.set'
+                await set('bot:chat', { id: home.id, count: 0 })
+              }
+              showUnsent()
               break
             }
             home = nextHome
             chat = { id: home.id, count: 0 }
             operation = 'storage.set'
             await set('bot:chat', chat)
-            if (restartError) await set('bot:restart', reason)
-            else await remove('bot:restart')
-            // A failed restart is retried next cycle; it must not cut this batch short.
+            // Any queued restart retry waits until the next cycle.
             restart = undefined
           } else if (route.adopt) {
             log('bot.chat', { outcome: 'adopted', reason: restart ?? ((chat?.count ?? 0) >= QUESTIONS_PER_CHAT ? 'count' : 'first') })
@@ -415,8 +453,14 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const pending = new Map(savedPending.map(row => [row.msgId, row]))
       for (const [msgId, row] of transient) pending.set(msgId, row)
       status = { away, pending: [...pending.values()] }
-      log('bot.refresh', { outcome: source.unreadable.size || source.view.incomplete ? 'degraded' : failure ? 'error' : 'success',
-        pending: status.pending.length, ...failure })
+      const storageIssue = invalidStorage.length
+        ? { operation: 'interpretar storage del bot', code: 'invalid_storage', keys: invalidStorage } : undefined
+      log('bot.refresh', {
+        outcome: source.unreadable.size || source.view.incomplete ? 'degraded'
+          : failure ? 'error' : storageIssue ? 'degraded' : 'success',
+        pending: status.pending.length, ...(failure ?? storageIssue),
+        ...(failure && storageIssue && { warnings: [storageIssue] })
+      })
     }
   }
   return { refresh, request, status: () => status, needsPoll: () => poll, away: async () => (await get('bot:away')) === true }
