@@ -65,5 +65,18 @@ export default defineCheck({
       }
     }
   },
-  una: { requests: { pendientes: snapshot(project('alpha', { questions: [largo] })) } }
+  una: { requests: { pendientes: snapshot(project('alpha', { questions: [largo] })) } },
+  'modo-fuera': {
+    requests: {
+      pendientes: {
+        ...lista,
+        bot: { away: true, pending: [
+          { msgId: 'msg_largo', state: 'envio_sin_confirmar' },
+          { msgId: 'msg_ruta', state: 'respuesta_sin_confirmar', reason: 'fallo_envio' },
+          { msgId: 'msg_vieja', state: 'rechazada', reason: 'multilinea' },
+          { msgId: 'msg_sin_chat', state: 'sin_chat' }
+        ] }
+      }
+    }
+  }
 })

@@ -1,6 +1,6 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from '../src/panel'
-import type { ReplyInput } from '../src/protocol'
+import type { BotStatus, ReplyInput } from '../src/protocol'
 
 const first = {
   msg_id: 'msg_alpha', question: '¿Importamos los datos?\nLa pregunta completa incluye esta segunda línea.',
@@ -836,3 +836,80 @@ for (const action of ['Enviar', 'Ya resuelta']) {
     } finally { reopened.unmount() }
   })
 }
+
+const awayButton = button('Fuera de la PC')
+const restartButton = button('Reiniciar chat del bot')
+const retryBotButton = button('Reintentar')
+
+test('shows away mode from the worker and sends both toggle values from the list', async () => {
+  const requests: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), bot: { away: false, pending: [] } }),
+    bot: input => {
+      requests.push(input)
+      return { away: input.away ?? false, pending: [] }
+    }
+  } }) })
+  try {
+    assert.ok(ui.find({ text: 'Apagado' }))
+    await ui.press(awayButton)
+    assert.ok(ui.find({ text: 'Encendido' }))
+    await ui.press(awayButton)
+    assert.ok(ui.find({ text: 'Apagado' }))
+    assert.deepEqual(requests, [{ away: true }, { away: false }])
+    await ui.press(row(a))
+    assert.equal(ui.find(awayButton), null)
+    assert.equal(ui.find(restartButton), null)
+  } finally { ui.unmount() }
+})
+
+test('requests a Home restart without changing away mode and shows request errors', async () => {
+  const requests: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), bot: { away: true, pending: [] } }),
+    bot: input => {
+      requests.push(input)
+      if (requests.length === 1) throw new Error('No se pudo actualizar el bot.')
+      return { away: true, pending: [] }
+    }
+  } }) })
+  try {
+    await ui.press(restartButton)
+    assert.ok(ui.find({ text: 'No se pudo actualizar el bot.' }))
+    assert.ok(ui.find({ text: 'Encendido' }))
+    await ui.press(restartButton)
+    assert.equal(ui.find({ text: 'No se pudo actualizar el bot.' }), null)
+    assert.ok(ui.find({ text: 'Encendido' }))
+    assert.deepEqual(requests, [{ newChat: true }, { newChat: true }])
+  } finally { ui.unmount() }
+})
+
+test('shows all pending bot states and only retries an unconfirmed forward', async () => {
+  const bot: BotStatus = { away: false, pending: [
+    { msgId: 'msg_a', state: 'envio_sin_confirmar' },
+    { msgId: 'msg_b', state: 'respuesta_sin_confirmar', reason: 'fallo_envio' },
+    { msgId: 'msg_c', state: 'rechazada', reason: 'multilinea' },
+    { msgId: 'msg_unlinked', state: 'sin_chat' }
+  ] }
+  const requests: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), bot }),
+    bot: input => {
+      requests.push(input)
+      return { ...bot, pending: bot.pending.filter(item => item.msgId !== input.retry) }
+    }
+  } }) })
+  try {
+    for (const label of ['Envío sin confirmar', 'Respuesta sin confirmar', 'Elección rechazada', 'Ítem sin chat']) {
+      assert.ok(ui.find({ type: 'Callout', label }), label)
+    }
+    assert.ok(ui.find({ text: 'Falló el envío.' }))
+    assert.ok(ui.find({ text: 'La respuesta tiene más de una línea o caracteres de control.' }))
+    assert.ok(ui.find({ text: 'No hay un chat registrado para verificar el ítem.' }))
+    assert.equal(ui.findAll(retryBotButton).length, 1)
+    await ui.press(retryBotButton)
+    assert.deepEqual(requests, [{ retry: 'msg_a' }])
+    assert.equal(ui.find(retryBotButton), null)
+    assert.ok(ui.find({ type: 'Callout', label: 'Respuesta sin confirmar' }))
+  } finally { ui.unmount() }
+})

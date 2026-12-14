@@ -62,3 +62,25 @@ Cada lectura usa una terminal temporal para todos los proyectos Git locales. Se 
 orca plugin test . --json
 orca plugin check . --json
 ```
+
+## Preguntas en el celular
+
+Arriba de la lista, tocá **Fuera de la PC** para prender o apagar el modo fuera. El panel
+muestra el estado, que arranca apagado y se guarda al reiniciar Orca. Encendido, reenvía las
+preguntas enseguida. Apagado, espera el **Umbral del bot (minutos)** (`botThresholdMinutes`),
+que por defecto vale 0 (envío al instante). En **Configuración → Plugins → Supervisar** podés
+cambiar ese umbral y el **Nombre del bot** (`botName`), que por defecto es `Supervisor`.
+
+Las preguntas llegan al Inicio del bot, sin abrir pestañas nuevas, y aparecen en **Te necesita**
+en la app de Orca. Respondé tocando el botón de la opción. Escribir en el ítem no cuenta como
+respuesta. El `SOUL.md` del bot lleva la regla de solo publicar y cerrar estos ítems, sin
+responderlos. El worker lee tu elección y la manda al orquestador.
+
+Cada pregunta suma unos 3 mil tokens al contexto del bot. Para renovarlo, el worker reinicia el
+Inicio la primera vez que lo usa y cada 12 preguntas. También podés pedirlo con **Reiniciar
+chat del bot**. El pedido se guarda y se procesa en una tanda de envíos. El reinicio espera si
+alguna pregunta todavía espera su ítem. El automático espera además a que pasen 5 minutos sin
+actividad en el Inicio.
+
+Si queda un envío o una respuesta sin confirmar, una elección rechazada o un ítem sin chat, el
+panel lo muestra con su motivo. Para volver a intentar un envío sin confirmar, tocá **Reintentar**.

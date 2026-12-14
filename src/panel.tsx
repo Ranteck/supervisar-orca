@@ -1,8 +1,8 @@
 import { atom, Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Heading, IconButton, Input,
   KeyValue, List, ListItem, Markdown, plugin, read, RelativeTime, Row, Separator, set, Spinner, Stack,
   Text, Toolbar, update } from 'orca'
-import type { PanelContext } from 'orca'
-import type { Conflict, ProjectView, Question, ReplyInput, Snapshot } from './protocol'
+import type { PanelContext, PluginRequests } from 'orca'
+import type { BotStatus, Conflict, ProjectView, Question, Reason, ReplyInput, Snapshot } from './protocol'
 
 type PanelQuestion = Question & { recommended?: number | null; options_text?: string }
 type PanelFallen = ProjectView['caidos'][number] & { questions?: Question[] }
@@ -26,6 +26,8 @@ type ReplyForm = {
   submittedEntry?: Entry
 }
 const forms = atom<Record<string, ReplyForm>>({})
+const botBusy = atom(false)
+const botError = atom('')
 
 async function refresh(signal: AbortSignal, requested = false) {
   set(loading, true)
@@ -127,6 +129,65 @@ const isOld = (at: number) => Date.now() - at > DAY
 function Notice() {
   const text = read(notice)
   return text ? <Callout tone="success"><Text>{text}</Text></Callout> : null
+}
+
+const botStates: Record<BotStatus['pending'][number]['state'], { label: string; detail: string }> = {
+  envio_sin_confirmar: { label: 'Envío sin confirmar', detail: 'El bot todavía no confirmó el ítem.' },
+  respuesta_sin_confirmar: { label: 'Respuesta sin confirmar', detail: 'No se pudo confirmar que el orquestador recibió la respuesta.' },
+  rechazada: { label: 'Elección rechazada', detail: 'No se pudo enviar la elección.' },
+  sin_chat: { label: 'Ítem sin chat', detail: 'No hay un chat registrado para verificar el ítem.' }
+}
+
+const botReasons: Record<Reason, string> = {
+  respondida: 'La pregunta ya fue respondida.',
+  reemplazada: 'La pregunta fue reemplazada.',
+  caida: 'El orquestador se cayó.',
+  conflicto: 'Hay un conflicto de respuestas.',
+  multilinea: 'La respuesta tiene más de una línea o caracteres de control.',
+  largo: 'La respuesta supera los 500 caracteres.',
+  opcion_invalida: 'La elección no coincide con una opción válida.',
+  fallo_envio: 'Falló el envío.'
+}
+
+async function controlBot(input: PluginRequests['bot']['input']) {
+  if (read(botBusy)) return
+  set(botBusy, true)
+  set(botError, '')
+  try {
+    const bot = await plugin.request('bot', input)
+    update(view, snapshot => snapshot && { ...snapshot, bot })
+  } catch (cause) {
+    set(botError, cause instanceof Error ? cause.message : 'No se pudo actualizar el bot.')
+  } finally {
+    set(botBusy, false)
+  }
+}
+
+function BotControls({ bot, entries }: { bot: BotStatus; entries: Entry[] }) {
+  const busy = read(botBusy)
+  const error = read(botError)
+  return <Stack gap="xs">
+    <Row gap="xs" align="center" wrap>
+      <Button size="sm" disabled={busy} onPress={() => controlBot({ away: !bot.away })}>Fuera de la PC</Button>
+      <Text muted size="sm">{bot.away ? 'Encendido' : 'Apagado'}</Text>
+      <Button size="sm" variant="ghost" disabled={busy}
+        onPress={() => controlBot({ newChat: true })}>Reiniciar chat del bot</Button>
+    </Row>
+    {error && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{error}</Text></Callout>}
+    {bot.pending.map(({ msgId, state, reason }) => {
+      const entry = entries.find(({ item }) => item.msg_id === msgId)
+      const { label, detail } = botStates[state]
+      return <Callout key={msgId} tone="warning" title={label}>
+        <Stack gap="xs">
+          <Text>{entry ? title(entry.item.question) : msgId}</Text>
+          <Text muted size="sm">{reason ? botReasons[reason] : detail}</Text>
+          {state === 'envio_sin_confirmar' && <Row>
+            <Button size="sm" disabled={busy} onPress={() => controlBot({ retry: msgId })}>Reintentar</Button>
+          </Row>}
+        </Stack>
+      </Callout>
+    })}
+  </Stack>
 }
 
 function QuestionRow({ entry }: { entry: Entry }) {
@@ -333,6 +394,7 @@ export default function Panel() {
         {failed.map(project => <Text key={project.id}>{project.name} · {project.error}</Text>)}
       </Stack>
     </Callout>}
+    {snapshot?.bot && <BotControls bot={snapshot.bot} entries={entries} />}
     {snapshot && count === 0 && !partial && !read(error) &&
       <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />}
     {groups.filter(group => group.entries.length > 0).map(({ project, entries }) =>
