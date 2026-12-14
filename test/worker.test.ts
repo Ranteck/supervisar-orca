@@ -766,7 +766,7 @@ test('reply updates the status bar as soon as the last question disappears', asy
   }
 })
 
-test('responder rereads estado and rejects closed or conflicted questions without running commands', async () => {
+test('responder rereads estado and rejects closed questions without running commands', async () => {
   const env = setupPanelEnv()
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
@@ -779,24 +779,13 @@ test('responder rereads estado and rejects closed or conflicted questions withou
       (err: unknown) => err instanceof Error && 'code' in err && err.code === 'conflict' && /no está abierta/i.test(err.message)
     )
     assert.deepEqual(env.readCommands(), [])
-
-    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
-      ...fixture.alpha,
-      questions: [],
-      conflicts: [...fixture.alpha.conflicts, { ...fixture.alpha.questions[0], answers: [{ text: 'a', origin: 'supervisor' }, { text: 'b', origin: 'tab' }] }]
-    }))
-    await assert.rejects(
-      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
-      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'conflict' && /conflicto/i.test(err.message)
-    )
-    assert.deepEqual(env.readCommands(), [])
   } finally {
     await worker.deactivate()
     env.cleanup()
   }
 })
 
-for (const { label, detail, conflict, message, code } of [
+for (const { label, detail, message, code } of [
   {
     label: 'supervisor reply', detail: { reason: 'answered', answers: ['a) respuesta del supervisor'] },
     message: 'Ya tiene respuesta: «a) respuesta del supervisor». La tuya no se envió.', code: 'already_closed'
@@ -806,19 +795,6 @@ for (const { label, detail, conflict, message, code } of [
     message: 'Ya tiene respuesta: «b) decisión de la pestaña». La tuya no se envió.', code: 'already_closed'
   },
   {
-    label: 'conflicting answers', conflict: {
-      ...fixture.alpha.questions[0],
-      answers: [
-        { text: 'a) sí', origin: 'supervisor' },
-        { text: 'b) no', origin: 'other' },
-        { text: 'c) después', origin: 'tab' },
-        { text: 'b) no', origin: 'tab' }
-      ]
-    },
-    message: 'Ya tiene respuestas en conflicto: «a) sí», «b) no», «c) después». La tuya no se envió.',
-    code: 'question_conflict'
-  },
-  {
     label: 'orchestrator closure', detail: { reason: 'closed', answers: [] },
     message: 'El orquestador cerró la corrida sin responder la pregunta. La tuya no se envió.', code: 'already_closed'
   },
@@ -826,6 +802,10 @@ for (const { label, detail, conflict, message, code } of [
     label: 'superseded run', detail: { reason: 'superseded', answers: [] },
     message: 'Otra corrida reemplazó a la original y la pregunta quedó sin respuesta. La tuya no se envió.',
     code: 'already_closed'
+  },
+  {
+    label: 'replaced question', detail: { reason: 'replaced', answers: [] },
+    message: 'Otra pregunta reemplazó a esta y quedó sin respuesta. La tuya no se envió.', code: 'already_closed'
   },
   {
     label: 'archived intent', detail: { reason: 'archived', answers: [] },
@@ -847,8 +827,8 @@ for (const { label, detail, conflict, message, code } of [
       writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
         ...fixture.alpha,
         questions: [],
-        conflicts: conflict ? [conflict] : [],
-        closed_questions: detail ? { msg_alpha: detail } : {}
+        conflicts: [],
+        closed_questions: { msg_alpha: detail }
       }))
       const body = 'mi respuesta sin enviar'
       await assert.rejects(
@@ -861,7 +841,7 @@ for (const { label, detail, conflict, message, code } of [
       assert.deepEqual(Object.keys(events[0]).sort(), ['action', 'code', 'event', 'id', 'msg_id', 'operation', 'outcome'])
       assert.equal(events[0].code, code)
       const logs = worker.logs.join('\n')
-      for (const answer of [body, ...(detail?.answers ?? []), ...(conflict?.answers.map(item => item.text) ?? [])]) {
+      for (const answer of [body, ...detail.answers]) {
         assert.equal(logs.includes(answer), false)
       }
     } finally {
@@ -995,11 +975,14 @@ test('panel.responder logs metadata and outcome without ever logging response te
     const logs = worker.logs.map(line => JSON.parse(line) as Record<string, unknown>).filter(entry => entry.event === 'panel.responder')
     assert.equal(logs.length, 3)
     assert.deepEqual(
-      logs.map(entry => ({ msg_id: entry.msg_id, action: entry.action, outcome: entry.outcome, code: entry.code, operation: entry.operation })),
+      logs.map(entry => ({
+        msg_id: entry.msg_id, action: entry.action, outcome: entry.outcome, code: entry.code, operation: entry.operation,
+        ...(entry.definitive !== undefined ? { definitive: entry.definitive } : {})
+      })),
       [
         { msg_id: 'msg_alpha', action: 'reply', outcome: 'error', code: 'invalid_body', operation: 'validar respuesta' },
-        { msg_id: 'msg_alpha', action: 'reply', outcome: 'error', code: 'orca_command_failed', operation: 'orca orchestration reply' },
-        { msg_id: 'msg_alpha', action: 'reply', outcome: 'success', code: 'sent', operation: 'orca orchestration reply' }
+        { msg_id: 'msg_alpha', action: 'reply', outcome: 'error', code: 'orca_command_failed', operation: 'orca orchestration reply', definitive: false },
+        { msg_id: 'msg_alpha', action: 'reply', outcome: 'success', code: 'sent', operation: 'orca orchestration reply', definitive: false }
       ]
     )
     const allLogs = worker.logs.join('\n')
@@ -2523,5 +2506,232 @@ else:
   } finally {
     await worker.deactivate()
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('responder resuelta on a conflict sends only the supervisor mark and drops it from pendientes and the status bar without another read', async () => {
+  let now = 0
+  const clock = mock.method(performance, 'now', () => now)
+  mock.timers.enable({ apis: ['setTimeout'] })
+  const env = setupPanelEnv('run_sup_custom')
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, questions: [] }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const initial = await worker.request('pendientes')
+    assert.equal(initial.projects[0].conflicts.length, 1)
+    assert.deepEqual(env.host.callsOf('statusBar.update').at(-1), {
+      id: 'preguntas', text: '1 pregunta', visible: true, tone: 'neutral'
+    })
+
+    const postsBefore = worker.posts.length
+    const res = await worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict', action: 'resuelta' })
+    assert.deepEqual(res, { ok: true })
+    assert.deepEqual(env.readCommands(), [
+      ['orchestration', 'send', '--to', 'run:run_sup_custom', '--subject', 'decisión: msg_conflict', '--body', 'ya resuelta (panel)']
+    ])
+    assert.deepEqual(worker.posts.slice(postsBefore), [{ event: 'pendientes.changed', payload: { ok: true } }])
+    // Status bar drops the conflict immediately without waiting for another read.
+    assert.deepEqual(env.host.callsOf('statusBar.update').at(-1), {
+      id: 'preguntas', text: '0 preguntas', visible: false, tone: 'neutral'
+    })
+
+    const cached = await worker.request('pendientes')
+    assert.deepEqual(cached.projects[0].conflicts, [])
+
+    now += 61_000
+    const refreshed = await worker.request('pendientes')
+    assert.deepEqual(refreshed.projects[0].conflicts, [])
+
+    const events = worker.logs.map(line => JSON.parse(line)).filter(event => event.event === 'panel.responder')
+    assert.equal(events.length, 1)
+    assert.equal(events[0].action, 'resuelta')
+    assert.equal(events[0].outcome, 'success')
+    assert.equal(events[0].definitive, undefined)
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    clock.mock.restore()
+    env.cleanup()
+  }
+})
+
+test('responder reply on a conflict sends definitiva prefix for options, free text, 500-char body, and newly-conflicted questions', async () => {
+  let now = 0
+  const clock = mock.method(performance, 'now', () => now)
+  mock.timers.enable({ apis: ['setTimeout'] })
+  const env = setupPanelEnv()
+  const conflictWithOptions = {
+    ...fixture.alpha.conflicts[0],
+    options: ['a) sí', 'b) no'],
+    options_text: 'a) sí · b) no',
+    answers: [{ text: 'a) sí', origin: 'supervisor' }, { text: 'b) no', origin: 'tab' }]
+  }
+  const secondConflict = {
+    ...fixture.alpha.conflicts[0],
+    msg_id: 'msg_conflict_free',
+    answers: [{ text: 'hoy', origin: 'supervisor' }, { text: 'mañana', origin: 'other' }]
+  }
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+    ...fixture.alpha,
+    conflicts: [conflictWithOptions, secondConflict]
+  }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const initial = await worker.request('pendientes')
+    assert.equal(initial.projects[0].questions.length, 1)
+    assert.equal(initial.projects[0].conflicts.length, 2)
+    assert.deepEqual(env.host.callsOf('statusBar.update').at(-1), {
+      id: 'preguntas', text: '3 preguntas', visible: true, tone: 'neutral'
+    })
+
+    // Option reply on conflict -> definitiva: b) no
+    assert.deepEqual(
+      await worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict', action: 'reply', body: 'b) no' }),
+      { ok: true }
+    )
+    assert.deepEqual(env.host.callsOf('statusBar.update').at(-1), {
+      id: 'preguntas', text: '2 preguntas', visible: true, tone: 'neutral'
+    })
+
+    // Free text at the 500-char limit (limit applies to Denis's text, not the prefix)
+    const longFreeText = 'x'.repeat(500)
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict_free', action: 'reply', body: 'x'.repeat(501) }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'invalid_params'
+    )
+    assert.deepEqual(
+      await worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict_free', action: 'reply', body: longFreeText }),
+      { ok: true }
+    )
+    assert.deepEqual(env.host.callsOf('statusBar.update').at(-1), {
+      id: 'preguntas', text: '1 pregunta', visible: true, tone: 'neutral'
+    })
+
+    // Question that transitions to conflict between read and send goes out as definitiva
+    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+      ...fixture.alpha,
+      questions: [],
+      conflicts: [
+        conflictWithOptions,
+        secondConflict,
+        { ...fixture.alpha.questions[0], answers: [{ text: 'a) CSV', origin: 'supervisor' }, { text: 'b) JSON', origin: 'tab' }] }
+      ]
+    }))
+    assert.deepEqual(
+      await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'pará' }),
+      { ok: true }
+    )
+    assert.deepEqual(env.host.callsOf('statusBar.update').at(-1), {
+      id: 'preguntas', text: '0 preguntas', visible: false, tone: 'neutral'
+    })
+
+    assert.deepEqual(env.readCommands(), [
+      ['orchestration', 'reply', '--id', 'msg_conflict', '--body', 'definitiva: b) no'],
+      ['orchestration', 'reply', '--id', 'msg_conflict_free', '--body', 'definitiva: ' + longFreeText],
+      ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'definitiva: pará']
+    ])
+
+    now += 61_000
+    const refreshed = await worker.request('pendientes')
+    assert.deepEqual(refreshed.projects[0].conflicts, [])
+    assert.deepEqual(refreshed.projects[0].questions, [])
+
+    const responderLogs = worker.logs.map(line => JSON.parse(line)).filter(event => event.event === 'panel.responder')
+    assert.equal(responderLogs.length, 4)
+    assert.equal(responderLogs[0].definitive, true)
+    assert.equal(responderLogs[1].outcome, 'error')
+    assert.equal(responderLogs[1].definitive, undefined)
+    assert.equal(responderLogs[2].definitive, true)
+    assert.equal(responderLogs[3].definitive, true)
+    const allLogs = worker.logs.join('\n')
+    assert.equal(allLogs.includes('pará'), false)
+    assert.equal(allLogs.includes(longFreeText), false)
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    clock.mock.restore()
+    env.cleanup()
+  }
+})
+
+test('bot relay still rejects conflicts with closed: conflict without sending a reply', async () => {
+  const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV')
+  const env = setupPanelEnv(undefined, false, true, {
+    storage: { 'bot:away': true, 'bot:chat': { id: 'home', count: 1 }, [key]: markFor(alphaQuestion, { item: 9 }) }
+  })
+  env.botResponses({ 'page:': page(item), 'chat:home:page:': page(item), 'item:9': { result: item }, send: sendOk })
+  env.beforeBot(() => {
+    // Question enters conflict after snapshot read and before answerQuestion runs.
+    sourceState(env, {
+      ...fixture.alpha,
+      questions: [],
+      conflicts: [{ ...alphaQuestion, answers: [{ text: 'a) CSV', origin: 'supervisor' }, { text: 'b) JSON', origin: 'tab' }] }]
+    })
+  })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await readAfterBotRefresh(worker)
+    assert.deepEqual(env.readCommands(), [])
+    assert.ok(view.bot?.pending.some(row => row.msgId === 'msg_alpha' && row.state === 'rechazada' && row.reason === 'conflicto'))
+    assert.ok(commands(env, '--item').some(call => call.args.includes('9') && (call.body ?? '').includes('`conflicto`')))
+    const answerEvent = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'bot.answer')
+    assert.equal(answerEvent.outcome, 'rejected')
+    assert.equal(answerEvent.code, 'question_conflict')
+    assert.equal(answerEvent.definitive, undefined)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('responder rejects a conflict closed between read and send for both reply and resuelta, and keeps it open when send fails', async () => {
+  const env = setupPanelEnv()
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, questions: [] }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const initial = await worker.request('pendientes')
+    assert.equal(initial.projects[0].conflicts.length, 1)
+
+    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+      ...fixture.alpha,
+      questions: [],
+      conflicts: [],
+      closed_questions: { msg_conflict: { reason: 'resolved', answers: [] } }
+    }))
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict', action: 'reply', body: 'sí' }),
+      { code: 'conflict', message: 'La pregunta ya se marcó como resuelta. La tuya no se envió.' }
+    )
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict', action: 'resuelta' }),
+      { code: 'conflict', message: 'La pregunta ya se marcó como resuelta. La tuya no se envió.' }
+    )
+    assert.deepEqual(env.readCommands(), [])
+
+    // Restore open conflict and fail the send for both reply and resuelta: conflict stays open.
+    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({ ...fixture.alpha, questions: [] }))
+    env.setSendExit(1)
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict', action: 'reply', body: 'sí' }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'action_failed'
+    )
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict', action: 'resuelta' }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'action_failed'
+    )
+    const after = await worker.request('pendientes')
+    assert.equal(after.projects[0].conflicts.length, 1)
+    assert.equal(after.projects[0].conflicts[0].msg_id, 'msg_conflict')
+    assert.deepEqual(env.host.callsOf('statusBar.update').at(-1), {
+      id: 'preguntas', text: '1 pregunta', visible: true, tone: 'neutral'
+    })
+    const events = worker.logs.map(line => JSON.parse(line)).filter(event => event.event === 'panel.responder')
+    assert.equal(events[2].outcome, 'error')
+    assert.equal(events[2].definitive, true)
+    assert.equal(events[3].outcome, 'error')
+    assert.equal(events[3].definitive, undefined)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
   }
 })

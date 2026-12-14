@@ -58,7 +58,8 @@ function filterSnapshot(view: Snapshot, answered: ReadonlySet<string>): Snapshot
     ...view,
     projects: view.projects.map(project => ({
       ...project,
-      questions: project.questions.filter(item => !answered.has(item.msg_id))
+      questions: project.questions.filter(item => !answered.has(item.msg_id)),
+      conflicts: project.conflicts.filter(item => !answered.has(item.msg_id))
     }))
   }
 }
@@ -259,6 +260,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
     let code = 'already_answered'
     let locked = false
     let attempted = false
+    let definitive = false
     const warnings: { level: 'warn'; operation: string; code: string }[] = []
     try {
       if (answered.has(msgId)) return { closed: 'answered', answers: [] }
@@ -269,19 +271,25 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       operation = 'leer estado'
       const { report, closedQuestion, workspaceId } = await readState(project, msgId)
       operation = 'verificar pregunta abierta'
-      if (!report.questions.some(item => item.msg_id === msgId)) {
-        const conflict = report.conflicts.find(item => item.msg_id === msgId)
+      const isOpen = report.questions.some(item => item.msg_id === msgId)
+      const conflict = isOpen ? undefined : report.conflicts.find(item => item.msg_id === msgId)
+      if (!isOpen && (!conflict || origin !== 'panel')) {
         code = conflict ? 'question_conflict' : 'already_closed'
-        return { closed: conflict ? 'conflict' : closedQuestion?.reason, answers: conflict
-          ? [...new Set(conflict.answers.map(answer => answer.text))]
-          : closedQuestion?.answers ?? [] }
+        return {
+          closed: conflict ? 'conflict' : closedQuestion?.reason,
+          answers: conflict
+            ? [...new Set(conflict.answers.map(answer => answer.text))]
+            : closedQuestion?.answers ?? []
+        }
       }
       if (action === 'resuelta' && !report.run) {
         throw new PanelError('action_failed', 'No se encontró el supervisor del proyecto.', 'missing_supervisor_run', operation)
       }
+      definitive = Boolean(conflict && origin === 'panel' && action === 'reply')
+      const replyBody = definitive ? 'definitiva: ' + (body ?? '') : body
       operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
       attempted = true
-      const cleanupWarning = await sendPanelResponse(orca, workspaceId, own, action, msgId, body, report.run, () => {
+      const cleanupWarning = await sendPanelResponse(orca, workspaceId, own, action, msgId, replyBody, report.run, () => {
         answered.add(msgId)
         if (recent && 'view' in recent) recent = { ...recent, view: filterSnapshot(recent.view, answered) }
       })
@@ -310,6 +318,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       orca.log(JSON.stringify({
         event: origin === 'panel' ? 'panel.responder' : 'bot.answer',
         id, msg_id: msgId, action, outcome, operation, code,
+        ...(origin === 'panel' && attempted && action === 'reply' ? { definitive } : {}),
         ...(warnings.length ? { warnings } : {})
       }))
     }
