@@ -3,8 +3,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import type { OrcaWorkerApi } from 'orca/worker'
+import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import * as main from '../src/worker.ts'
 
 const { alpha } = JSON.parse(readFileSync(new URL('./fixtures/estado.json', import.meta.url), 'utf8'))
@@ -75,6 +76,11 @@ for (const fixture of cases) {
             lines = [wake + ('failed' in fixture && sent.length === 1 ? '_END 1' : '_END 0')]
             return { terminalId: 'term_wake' }
           }
+          const inbox = command.match(/SUPERVISAR_MAIL_[0-9a-f]{32}/)?.[0]
+          if (inbox) {
+            lines = [...frameMarker(inbox + '_0', mail), inbox + '_END 0']
+            return { terminalId: 'term_inbox' }
+          }
           const marker = command.match(/SUPERVISAR_[0-9a-f]{32}/)?.[0]
           assert.ok(marker)
           const frame = (key: string, data: unknown) => [
@@ -90,7 +96,7 @@ for (const fixture of cases) {
             created_at: new Date(now - age * minute).toISOString(), session: 'bad/session',
             profile: 'bad profile', worktree: '/alpha/lost', status: 'inactive',
             intent: alpha.caidos[0].intent, questions: alpha.caidos[0].questions }] : [] }),
-          ...frame(marker + '_1', mail), marker + '_END 0']
+          marker + '_END 0']
           return { terminalId: 'term_read' }
         },
         'terminal.read': () => ({ lines, truncated: false }),
@@ -191,6 +197,10 @@ function mountQuietHarness(options: {
   initialRead?: boolean
   state?: 'done' | 'waiting'
   closeFails?: boolean
+  wakeTimeout?: boolean
+  missingReceipt?: boolean
+  failWakeStorage?: boolean
+  invalidEpisode?: boolean
 }) {
   const now = 3_000_000
   mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
@@ -205,18 +215,40 @@ function mountQuietHarness(options: {
   ]
   const sent: { to: string; subject: string; body: string }[] = []
   let wakeSeq = 0
+  let mailFailed = false
+  let agentsFailed = false
+  let missingOrchestrator = false
+  let storageFailed = false
+  const episodeKey = 'vigia:["g","run_orq"]'
+  const storage = new Map<string, JsonValue>()
   const host = mockHost({
     capabilities: ['workspace:read', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own'],
+    storage: options.invalidEpisode ? { [episodeKey]: { wakeAt: 'broken' } } : {},
     results: {
+      ...(options.failWakeStorage && {
+        'storage.keys': () => ({ keys: [...storage.keys()] }),
+        'storage.get': ({ key }: { key: string }) => ({ value: storage.get(key) ?? null }),
+        'storage.set': ({ key, value }: { key: string; value: JsonValue }) => {
+          if (key === episodeKey && !storageFailed) {
+            storageFailed = true
+            throw new Error('fixture: storage unavailable')
+          }
+          storage.set(key, value)
+          return { ok: true }
+        }
+      }),
       'settings.get': { settings: options.dryRun ? {} : { dryRun: false } },
       'project.list': { projects: [{ id: 'alpha', name: 'alpha', kind: 'git', path: '/alpha', hostId: 'local' }], truncated: false },
       'workspace.list': { workspaces: [{ id: 'ws', projectId: 'alpha', path: '/alpha', name: 'alpha',
         hostId: 'local', kind: 'worktree', branch: 'main', status: { state: 'active', unread: false, terminalCount: 2, lastActivityAt: now } }],
         truncated: false },
-      'agents.list': { agents: [
-        { terminalId: 'term_sup', title: 'sup-alpha', agent: 'claude', state: 'waiting', stateStartedAt: now },
-        { terminalId: 'term_orq', title: 'orq-feature', agent: 'claude', state: options.state ?? 'done', stateStartedAt: now - 20 * minute }
-      ] },
+      'agents.list': () => {
+        if (agentsFailed) throw new Error('fixture: agents unavailable')
+        return { agents: [
+          { terminalId: 'term_sup', title: 'sup-alpha', agent: 'claude', state: 'waiting', stateStartedAt: now },
+          { terminalId: 'term_orq', title: 'orq-feature', agent: 'claude', state: options.state ?? 'done', stateStartedAt: now - 20 * minute }
+        ] }
+      },
       'terminal.create': ({ command }: { command: string }) => {
         const wake = command.match(/VIGIA_[0-9a-f]{32}/)?.[0]
         if (wake) {
@@ -233,14 +265,23 @@ function mountQuietHarness(options: {
             lines = [...frameMarker(wake + '_0', {
               ok: true,
               result: {
-                message: { id: msgId },
+                ...(isOrqWake && options.missingReceipt ? {} : { message: { id: msgId } }),
                 ...(isOrqWake && options.warnings ? { warnings: options.warnings } : {})
               }
             }), wake + '_END 0']
           } else {
             lines = [wake + '_END ' + exit]
           }
+          if (isOrqWake && options.wakeTimeout) lines = []
           return { terminalId: 'term_wake_' + wakeSeq }
+        }
+        const inbox = command.match(/SUPERVISAR_MAIL_[0-9a-f]{32}/)?.[0]
+        if (inbox) {
+          lines = [
+            ...(mailFailed ? [inbox + '_0_END 126'] : frameMarker(inbox + '_0', mail)),
+            inbox + '_END 0'
+          ]
+          return { terminalId: 'term_inbox' }
         }
         const marker = command.match(/SUPERVISAR_[0-9a-f]{32}/)?.[0]
         assert.ok(marker)
@@ -248,7 +289,6 @@ function mountQuietHarness(options: {
           ...frameMarker(marker + '_0', {
             questions: [], conflicts: [], vigia: { run: 'run_alpha', supervisor: 'term_sup' }, caidos: []
           }),
-          ...frameMarker(marker + '_1', mail),
           marker + '_END 0'
         ]
         return { terminalId: 'term_read' }
@@ -259,7 +299,10 @@ function mountQuietHarness(options: {
         return { closed: true }
       },
       'workspace.readContext': { workspaceId: 'other', branch: 'main', displayName: 'other', terminals: [] },
-      'terminal.list': () => ({ terminals: [{ id: 'term_sup' }, { id: 'term_orq' }], truncated: false })
+      'terminal.list': () => ({
+        terminals: [{ id: 'term_sup' }, ...(!missingOrchestrator ? [{ id: 'term_orq' }] : [])],
+        truncated: false
+      })
     }
   })
   return {
@@ -267,6 +310,9 @@ function mountQuietHarness(options: {
     sent,
     setMail: (next: Record<string, unknown>[]) => { mail = next },
     getMail: () => mail,
+    setMailFailed: (value: boolean) => { mailFailed = value },
+    setAgentsFailed: (value: boolean) => { agentsFailed = value },
+    setMissingOrchestrator: (value: boolean) => { missingOrchestrator = value },
     cleanup: async (worker: Awaited<ReturnType<typeof mountWorker>>) => {
       await worker.deactivate()
       mock.timers.reset()
@@ -327,6 +373,10 @@ test('reports retenido: borrador and structured hold reasons without writing to 
       await advanceAndFlush(5_000)
       await advanceAndFlush(10 * minute)
       assert.equal(h.sent.length, 1, scenario.label)
+      if (!scenario.warnings) h.setMail([...h.getMail(), {
+        id: 'msg_wake_1', from: 'term_wake_1', to: 'run:run_orq',
+        subject: 'vigía: orquestador quieto', date: new Date(Date.now()).toISOString(), read: false
+      }])
       await advanceAndFlush(2 * minute)
       assert.equal(h.sent.length, 2, scenario.label)
       assert.equal(h.sent[1].to, 'run_alpha')
@@ -350,7 +400,7 @@ test('sends a single supervisor notice even when the orchestrator wake fails', a
     assert.equal(h.sent.length, 2)
     assert.equal(h.sent[0].to, 'run_orq')
     assert.equal(h.sent[1].to, 'run_alpha')
-    assert.match(h.sent[1].body, /sin efecto/)
+    assert.match(h.sent[1].body, /no se pudo despertar/)
     await advanceAndFlush(20 * minute)
     assert.equal(h.sent.length, 2)
   } finally {
@@ -374,7 +424,7 @@ test('dryRun true by default sends nothing for quiet orchestrators across heartb
   }
 })
 
-async function runRealMail(missingRun: boolean) {
+async function runRealMail(missingRun: boolean, readWake = false) {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-vigia-real-'))
   const alphaDir = join(root, 'alpha')
   mkdirSync(alphaDir)
@@ -405,7 +455,7 @@ async function runRealMail(missingRun: boolean) {
       // Old read vigía mail must not push the read_mail frame over the PTY limit.
       ...Array.from({ length: 300 }, (_, n) => ({ id: 'msg_vigia_old_' + n, run_id: 'run_orq', from_handle: 'term_plugin',
         to_handle: 'run:run_orq', subject: 'vigía: orquestador quieto', body: 'run_orq ' + 'x'.repeat(150), type: 'handoff',
-        thread_id: null, read: 1, created_at: new Date(now - (200 + n) * minute).toISOString(), delivered_at: null }))
+        thread_id: null, read: 1, created_at: new Date(Date.UTC(2026, 11, 14, 13) - n * minute).toISOString(), delivered_at: null }))
     ]
   }))
   writeFileSync(join(binDir, 'orca'), `#!/usr/bin/env python3
@@ -432,7 +482,7 @@ elif args[:2] == ["orchestration", "send"]:
     state["inbox"].append({
         "id": msg_id, "run_id": to[4:], "from_handle": "term_plugin", "to_handle": to,
         "subject": subject, "body": body, "type": "handoff", "thread_id": None,
-        "read": 0, "created_at": "2026-12-14T00:00:00Z", "delivered_at": None
+        "read": 0, "created_at": "2026-12-14 14:00:00", "delivered_at": None
     })
     state_file.write_text(json.dumps(state))
     warnings = []
@@ -459,6 +509,7 @@ else:
         { terminalId: 'term_orq', title: 'orq-feature', agent: 'claude', state: 'done', stateStartedAt: now - 20 * minute }
       ] },
       'terminal.create': ({ command }: { command: string }) => {
+        assert.ok(command.length <= 4096, 'Orca limit for terminal.create')
         lines = execFileSync('sh', ['-c', command], {
           cwd: root,
           encoding: 'utf8',
@@ -491,15 +542,22 @@ else:
     writeFileSync(statePath, JSON.stringify(cur))
 
     await advanceAndFlush(15 * minute)
-    const afterWake = JSON.parse(readFileSync(statePath, 'utf8')).sent
+    const state = JSON.parse(readFileSync(statePath, 'utf8'))
+    const afterWake = state.sent
     assert.equal(afterWake.length, 1)
     assert.equal(afterWake[0].to, 'run:run_orq')
 
+    if (readWake) {
+      const wake = state.inbox.find((row: { id: string }) => row.id === afterWake[0].id)
+      assert.ok(wake)
+      wake.read = 1
+      writeFileSync(statePath, JSON.stringify(state))
+    }
     await advanceAndFlush(2 * minute)
     const afterNotice = JSON.parse(readFileSync(statePath, 'utf8')).sent
     assert.equal(afterNotice.length, 2)
     assert.equal(afterNotice[1].to, 'run:run_alpha')
-    assert.match(afterNotice[1].body, /retenido: borrador/)
+    assert.match(afterNotice[1].body, readWake ? /leído/ : /retenido: borrador/)
     assert.equal(host.callsOf('terminal.sendText').length, 0)
   } finally {
     await worker.deactivate()
@@ -512,6 +570,8 @@ else:
 test('real read_mail and sendWake framing ignore worker status and report recipient_delivery_held draft', () => runRealMail(false))
 
 test('real read_mail treats worker-list run_not_found as no workers', () => runRealMail(true))
+
+test('real read_mail keeps a recent read wake with mixed date formats and 300 older read wakes', () => runRealMail(false, true))
 
 test('a wake whose temporary terminal fails to close still counts as sent', async () => {
   const h = mountQuietHarness({ state: 'done', closeFails: true })
@@ -548,3 +608,131 @@ test('a message that condition a already woke the run for does not wake it again
     await h.cleanup(worker)
   }
 })
+
+test('a supervisor fallback for condition a does not suppress the orchestrator wake', async () => {
+  const h = mountQuietHarness({ state: 'waiting' })
+  h.setMissingOrchestrator(true)
+  h.setMail([h.getMail()[0], {
+    id: 'msg_reply', kind: 'reply', from: 'term_sup', to: 'run:run_orq', thread: 'msg_question',
+    date: new Date(Date.now() - minute).toISOString(), read: false
+  }])
+  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  try {
+    await advanceAndFlush(5_000)
+    assert.deepEqual(h.sent.map(msg => msg.to), ['run_alpha'])
+    h.setMissingOrchestrator(false)
+    await advanceAndFlush(15 * minute)
+    assert.deepEqual(h.sent.map(msg => [msg.to, msg.subject]), [
+      ['run_alpha', 'vigía: espera vencida'], ['run_orq', 'vigía: orquestador quieto']
+    ])
+  } finally {
+    await h.cleanup(worker)
+  }
+})
+
+test('an invalid stored episode is reported and does not prevent a fresh wake', async () => {
+  const h = mountQuietHarness({ invalidEpisode: true })
+  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  try {
+    await advanceAndFlush(5_000)
+    await advanceAndFlush(10 * minute)
+    assert.deepEqual(h.sent.map(msg => msg.to), ['run_orq'])
+    assert.ok(worker.logs.some(line => line.includes('"event":"vigia.refresh"') &&
+      line.includes('"outcome":"degraded"') && line.includes('"code":"invalid_episode"')))
+  } finally {
+    await h.cleanup(worker)
+  }
+})
+
+for (const missingReceipt of [true, false]) {
+  test(missingReceipt ? 'a successful wake without a message id reports unknown and logs the missing receipt'
+    : 'a wake absent from complete mail reports unknown', async () => {
+    const h = mountQuietHarness({ missingReceipt })
+    const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+    try {
+      await advanceAndFlush(5_000)
+      await advanceAndFlush(10 * minute)
+      assert.deepEqual(h.sent.map(msg => msg.to), ['run_orq'])
+      await advanceAndFlush(2 * minute)
+      assert.deepEqual(h.sent.map(msg => msg.to), ['run_orq', 'run_alpha'])
+      assert.match(h.sent[1].body, /desconocido/)
+      if (missingReceipt) {
+        assert.ok(worker.logs.some(line => line.includes('"event":"vigia.refresh"') &&
+          line.includes('"code":"wake_receipt_missing_id"')))
+      }
+    } finally {
+      await h.cleanup(worker)
+    }
+  })
+}
+
+for (const scenario of [
+  { wakeTimeout: true, code: 'terminal_timeout', operation: 'orca orchestration send' },
+  { failWakeStorage: true, code: 'storage_write_failed', operation: 'storage.set' }
+]) {
+  test('a wake with ' + scenario.code + ' reports uncertain delivery and preserves the cause', async () => {
+    const h = mountQuietHarness(scenario)
+    const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+    try {
+      await advanceAndFlush(5_000)
+      await advanceAndFlush(10 * minute)
+      if (scenario.wakeTimeout) {
+        await advanceAndFlush(24_000)
+        await delay(250)
+      }
+      assert.deepEqual(h.sent.map(msg => msg.to), ['run_orq', 'run_alpha'])
+      assert.match(h.sent[1].body, new RegExp('desconocido.*' + scenario.code))
+      const refresh = worker.logs.map(line => JSON.parse(line)).find(log =>
+        log.event === 'vigia.refresh' && log.notices.some((notice: { code?: string }) => notice.code === scenario.code))
+      assert.equal(refresh?.outcome, 'degraded')
+      assert.ok(refresh.id)
+      assert.ok(refresh.notices.some((notice: { operation?: string }) => notice.operation === scenario.operation))
+      await advanceAndFlush(20 * minute)
+      assert.equal(h.sent.length, 2)
+    } finally {
+      await h.cleanup(worker)
+    }
+  })
+}
+
+test('an incomplete inbox leaves an episode pending and retries the measurement', async () => {
+  const h = mountQuietHarness({})
+  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  try {
+    await advanceAndFlush(5_000)
+    await advanceAndFlush(10 * minute)
+    assert.equal(h.sent.length, 1)
+    h.setMailFailed(true)
+    await advanceAndFlush(2 * minute)
+    assert.equal(h.sent.length, 1)
+    h.setMailFailed(false)
+    h.setMail([...h.getMail(), {
+      id: 'msg_wake_1', from: 'term_wake_1', to: 'run:run_orq',
+      subject: 'vigía: orquestador quieto', date: new Date(Date.now()).toISOString(), read: true
+    }])
+    await advanceAndFlush(minute)
+    assert.equal(h.sent.length, 2)
+    assert.match(h.sent[1].body, /leído/)
+  } finally {
+    await h.cleanup(worker)
+  }
+})
+
+for (const fault of ['setMailFailed', 'setAgentsFailed'] as const) {
+  test('the quiet-run heartbeat recovers from ' + fault + ' without agent events', async () => {
+    const h = mountQuietHarness({})
+    const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+    try {
+      await advanceAndFlush(5_000)
+      assert.deepEqual(h.sent, [])
+      h[fault](true)
+      await advanceAndFlush(10 * minute)
+      assert.deepEqual(h.sent, [])
+      h[fault](false)
+      await advanceAndFlush(minute)
+      assert.deepEqual(h.sent.map(msg => msg.to), ['run_orq'])
+    } finally {
+      await h.cleanup(worker)
+    }
+  })
+}

@@ -1,9 +1,10 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import { sendWake, type snapshot } from './fuentes'
+import { sendWake, SourceError, type snapshot } from './fuentes'
 import { causes, evaluar, hasQuietOrchestrator, type Project } from './vigia'
 
 type Source = Awaited<ReturnType<typeof snapshot>>
 type Scanned = { workspace: Source['watched'][number]; agents: Source['projects'][number]['agents'] }[]
+type Issue = { operation: string; code: string }
 type Notice = {
   condition: string
   phase?: 'despertar' | 'aviso'
@@ -14,6 +15,8 @@ type Notice = {
   held?: string
   outcome: string
   exitCode?: number
+  operation?: string
+  code?: string
 }
 type EpisodeState = {
   wakeAt: number
@@ -21,6 +24,8 @@ type EpisodeState = {
   messageId?: string
   held?: string
   wakeFailed?: boolean
+  receiptUnknown?: boolean
+  wakeIssue?: Issue
   notified: boolean
   run: string
   project: string
@@ -29,6 +34,8 @@ type EpisodeState = {
 
 const prefix = 'vigia:'
 const wakeMeasureDelayMs = 2 * 60_000
+const heartbeatRetryMs = 60_000
+const activeHeartbeats = new WeakSet<OrcaWorkerApi>()
 const labels = {
   a: 'espera vencida', b: 'supervisores duplicados', c: 'orquestador huérfano',
   d: 'traspaso pendiente o duplicado', e: 'mensaje entre proyectos', f: 'orquestador caído',
@@ -46,6 +53,7 @@ function parseEpisode(value: unknown): EpisodeState | undefined {
       !Array.isArray(row.evidence) || !row.evidence.every(item => typeof item === 'string')) {
     return undefined
   }
+  const issue = row.wakeIssue as Partial<Issue> | undefined
   return {
     wakeAt: row.wakeAt,
     dueAt: row.dueAt,
@@ -55,17 +63,32 @@ function parseEpisode(value: unknown): EpisodeState | undefined {
     evidence: row.evidence as string[],
     ...(typeof row.messageId === 'string' ? { messageId: row.messageId } : {}),
     ...(typeof row.held === 'string' ? { held: row.held } : {}),
-    ...(typeof row.wakeFailed === 'boolean' ? { wakeFailed: row.wakeFailed } : {})
+    ...(typeof row.wakeFailed === 'boolean' ? { wakeFailed: row.wakeFailed } : {}),
+    ...(typeof row.receiptUnknown === 'boolean' ? { receiptUnknown: row.receiptUnknown } : {}),
+    ...(typeof issue?.code === 'string' && typeof issue.operation === 'string'
+      ? { wakeIssue: { operation: issue.operation, code: issue.code } } : {})
   }
 }
 
 function episodeResult(ep: EpisodeState, mail: Source['mail']): string {
-  if (ep.messageId) {
-    const wakeMsg = mail.find(msg => msg.id === ep.messageId)
-    if (wakeMsg?.read === true) return 'leído'
-  }
-  if (ep.held) return 'retenido: ' + ep.held
-  return 'sin efecto'
+  const wakeMsg = ep.messageId ? mail.find(msg => msg.id === ep.messageId) : undefined
+  let result: string
+  if (ep.wakeFailed) result = 'no se pudo despertar'
+  else if (ep.receiptUnknown || !ep.messageId) result = 'desconocido'
+  else if (wakeMsg?.read === true) result = 'leído'
+  else if (ep.held) result = 'retenido: ' + ep.held
+  else result = wakeMsg ? 'sin efecto' : 'desconocido'
+  return ep.wakeIssue ? result + ' (' + ep.wakeIssue.operation + ', ' + ep.wakeIssue.code + ')' : result
+}
+
+function wakeError(notice: Notice, cause: unknown) {
+  const error = cause instanceof SourceError ? cause : new SourceError(
+    'orca orchestration send', 'wake_send_failed', 'No se pudo confirmar el envío del vigía.', cause
+  )
+  notice.outcome = error.uncertainDelivery ? 'delivery_uncertain' : 'send_failed'
+  notice.operation = error.operation
+  notice.code = error.code
+  return error
 }
 
 async function preflightTarget(
@@ -106,11 +129,13 @@ export async function vigilar(
   const dryRun = settings.dryRun !== false
   let operation = 'statusBar.update'
   const notices: Notice[] = []
+  const issues: Issue[] = []
+  const retryHeartbeat = () => activeHeartbeats.has(orca) ? Date.now() + heartbeatRetryMs : undefined
   let code: string | undefined
   try {
     operation = 'statusBar.update'
     await updateQuestionsStatus(orca, view, complete)
-    if (!projects.length && !complete) return
+    if (!projects.length && !complete) return retryHeartbeat()
     operation = 'storage.keys'
     const { keys } = await orca.host.call('storage.keys', {})
     const marked = new Set(keys.filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length)))
@@ -120,7 +145,13 @@ export async function vigilar(
       operation = 'storage.get'
       const { value } = await orca.host.call('storage.get', { key: prefix + key })
       const parsed = parseEpisode(value)
-      if (parsed) episodes.set(key, parsed)
+      if (parsed) {
+        episodes.set(key, parsed)
+        if (!parsed.notified) activeHeartbeats.add(orca)
+      } else {
+        marked.delete(key)
+        if (!issues.length) issues.push({ operation, code: 'invalid_episode' })
+      }
     }
     operation = 'agents.list'
     const scanned = await Promise.all(watched.filter(workspace => projects.some(project => project.id === workspace.projectId))
@@ -141,6 +172,8 @@ export async function vigilar(
       }))
     }
     const now = Date.now()
+    const hasQuietRun = hasQuietOrchestrator(input)
+    if (hasQuietRun) activeHeartbeats.add(orca)
     const active = causes(input)
     const present = new Set(active.map(finding => finding.key))
     const canDelete = !dryRun && complete && scanned.every(row => row.agents.length < 50)
@@ -169,7 +202,7 @@ export async function vigilar(
       }
     }
 
-    const notifySupervisor = async (key: string, ep: EpisodeState, result: string): Promise<boolean> => {
+    const notifySupervisor = async (key: string, ep: EpisodeState, result: string) => {
       const project: Project | undefined = projects.find(entry => entry.id === ep.project)
       const notice: Notice = {
         condition: 'g', phase: 'aviso', evidence: [ep.run, ...ep.evidence], result, outcome: 'no_safe_target'
@@ -177,20 +210,20 @@ export async function vigilar(
       notices.push(notice)
       if (!project?.supervisor) {
         if (!dryRun) await settleEpisode(key, ep)
-        return false
+        return
       }
       operation = 'comprobar estado antes de enviar'
       const workspaceId = await preflightTarget(orca, scanned, own, current, project.supervisor)
       if (!workspaceId) {
         const supLive = scanned.some(entry => entry.agents.some(agent => agent.terminalId === project.supervisor))
         if (!supLive && !dryRun) await settleEpisode(key, ep)
-        return false
+        return
       }
       notice.target = project.supervisor
       notice.run = project.run
       if (dryRun) {
         notice.outcome = 'dry_run'
-        return false
+        return
       }
       operation = 'orca orchestration send'
       try {
@@ -200,15 +233,14 @@ export async function vigilar(
         )
         notice.outcome = receipt.exitCode === 0 ? 'sent' : 'send_failed'
         if (receipt.exitCode !== 0) notice.exitCode = receipt.exitCode
-        return receipt.exitCode === 0
-      } catch {
-        notice.outcome = 'send_failed'
-        return false
+      } catch (cause) {
+        const error = wakeError(notice, cause)
+        if (error.uncertainDelivery) await settleEpisode(key, ep)
       }
     }
 
     for (const [key, ep] of [...episodes.entries()]) {
-      if (ep.notified || now < ep.dueAt) continue
+      if (ep.notified || now < ep.dueAt || (!complete && ep.messageId)) continue
       const result = episodeResult(ep, mail)
       await notifySupervisor(key, ep, result)
     }
@@ -222,8 +254,12 @@ export async function vigilar(
     for (const finding of orderedFindings) {
       if (finding.condition === 'g') {
         const notice: Notice = { condition: 'g', phase: 'despertar', evidence: finding.evidence, outcome: 'no_safe_target' }
-        // Condition a already woke this run for these messages.
-        if (finding.evidence.every(id => marked.has(JSON.stringify(['a', id])))) continue
+        const replyKeys = finding.evidence.map(id => JSON.stringify(['a', id]))
+        if (replyKeys.every(key => marked.has(key))) {
+          operation = 'storage.get'
+          const routes = await Promise.all(replyKeys.map(key => orca.host.call('storage.get', { key: prefix + key })))
+          if (routes.every(route => route.value === finding.targetRun)) continue
+        }
         notices.push(notice)
         operation = 'comprobar estado antes de enviar'
         const workspaceId = await preflightTarget(orca, scanned, own, current, finding.target)
@@ -235,54 +271,55 @@ export async function vigilar(
           continue
         }
         operation = 'orca orchestration send'
-        let wakeOk = false
+        const saveEpisode = async (ep: EpisodeState) => {
+          activeHeartbeats.add(orca)
+          await orca.host.call('storage.set', { key: prefix + finding.key, value: ep })
+          episodes.set(finding.key, ep)
+          marked.add(finding.key)
+        }
+        const episode: EpisodeState = {
+          wakeAt: now, dueAt: now + wakeMeasureDelayMs, notified: false,
+          run: finding.targetRun, project: finding.project, evidence: finding.evidence
+        }
+        let wakeFailure: SourceError | undefined
         try {
           const receipt = await sendWake(
             orca, workspaceId, own, finding.targetRun, 'vigía: ' + labels.g,
             [finding.targetRun, ...finding.evidence],
-            async wakeReceipt => {
-              const ep: EpisodeState = {
-                wakeAt: now,
-                dueAt: now + wakeMeasureDelayMs,
-                ...(wakeReceipt.messageId ? { messageId: wakeReceipt.messageId } : {}),
-                ...(wakeReceipt.held ? { held: wakeReceipt.held } : {}),
-                notified: false,
-                run: finding.targetRun!,
-                project: finding.project,
-                evidence: finding.evidence
-              }
-              await orca.host.call('storage.set', { key: prefix + finding.key, value: ep })
-              episodes.set(finding.key, ep)
-              marked.add(finding.key)
-            }
+            wakeReceipt => saveEpisode({
+              ...episode,
+              ...(wakeReceipt.messageId ? { messageId: wakeReceipt.messageId } : { receiptUnknown: true }),
+              ...(wakeReceipt.held ? { held: wakeReceipt.held } : {})
+            })
           )
           if (receipt.exitCode === 0) {
-            wakeOk = true
             notice.outcome = 'sent'
             if (receipt.held) notice.held = receipt.held
+            if (!receipt.messageId) {
+              notice.operation = operation
+              notice.code = 'wake_receipt_missing_id'
+            }
             wokenRuns.add(finding.targetRun)
-          } else {
-            notice.outcome = 'send_failed'
-            notice.exitCode = receipt.exitCode
+            continue
           }
-        } catch {
           notice.outcome = 'send_failed'
+          notice.exitCode = receipt.exitCode
+        } catch (cause) {
+          wakeFailure = wakeError(notice, cause)
         }
-        if (!wakeOk) {
-          const failedEp: EpisodeState = {
-            wakeAt: now,
-            dueAt: now,
-            wakeFailed: true,
-            notified: false,
-            run: finding.targetRun,
-            project: finding.project,
-            evidence: finding.evidence
-          }
-          const notified = await notifySupervisor(finding.key, failedEp, 'sin efecto')
-          if (!notified && current('')) {
-            await orca.host.call('storage.set', { key: prefix + finding.key, value: failedEp })
-            episodes.set(finding.key, failedEp)
-            marked.add(finding.key)
+        const failedEp: EpisodeState = {
+          ...episode,
+          dueAt: now,
+          ...(wakeFailure?.uncertainDelivery ? { receiptUnknown: true } : { wakeFailed: true }),
+          ...(wakeFailure ? { wakeIssue: { operation: wakeFailure.operation, code: wakeFailure.code } } : {})
+        }
+        if (failedEp.receiptUnknown) wokenRuns.add(finding.targetRun)
+        try {
+          await notifySupervisor(finding.key, failedEp, episodeResult(failedEp, mail))
+        } finally {
+          if (!episodes.get(finding.key)?.notified && current('')) {
+            operation = 'storage.set'
+            await saveEpisode(failedEp)
           }
         }
         continue
@@ -308,23 +345,31 @@ export async function vigilar(
         }
         operation = 'orca orchestration send'
         const receipt = await sendWake(orca, workspaceId, own, run, 'vigía: ' + labels[finding.condition],
-          finding.evidence, () => orca.host.call('storage.set', { key: prefix + finding.key, value: true }))
+          finding.evidence, () => orca.host.call('storage.set', {
+            key: prefix + finding.key, value: finding.condition === 'a' ? run : true
+          }))
         notice.outcome = receipt.exitCode === 0 ? 'sent' : 'send_failed'
         if (receipt.exitCode !== 0) notice.exitCode = receipt.exitCode
         break
       }
     }
+    const pending = [...episodes.values()].filter(ep => !ep.notified)
+    if (complete && !hasQuietRun && !pending.length) activeHeartbeats.delete(orca)
     const dueTimes = [
       ...active.filter(finding => finding.due > now && !marked.has(finding.key)).map(finding => finding.due),
-      ...[...episodes.values()].filter(ep => !ep.notified).map(ep => (ep.dueAt > now ? ep.dueAt : now + 60_000)),
-      ...(hasQuietOrchestrator(input) ? [now + thresholdMs] : [])
+      ...pending.map(ep => (ep.dueAt > now ? ep.dueAt : now + heartbeatRetryMs)),
+      ...(hasQuietRun ? [now + thresholdMs] : []),
+      ...(!complete ? [retryHeartbeat() ?? Infinity] : [])
     ]
     const deadline = Math.min(...dueTimes)
     return Number.isFinite(deadline) ? deadline : undefined
-  } catch {
-    code = 'host_call_failed'
+  } catch (cause) {
+    if (cause instanceof SourceError) operation = cause.operation
+    code = cause instanceof SourceError ? cause.code : 'host_call_failed'
+    return retryHeartbeat()
   } finally {
-    orca.log(JSON.stringify({ event: 'vigia.refresh', id, outcome: code ? 'error' : complete && !notices.some(notice => notice.outcome === 'send_failed') ? 'success' : 'degraded',
-      projects: projects.length, dryRun, notices, ...(code && { operation, code }) }))
+    const degraded = !complete || issues.length > 0 || notices.some(notice => notice.code || notice.outcome === 'send_failed')
+    orca.log(JSON.stringify({ event: 'vigia.refresh', id, outcome: code ? 'error' : degraded ? 'degraded' : 'success',
+      projects: projects.length, dryRun, notices, ...(issues.length && { issues }), ...(code && { operation, code }) }))
   }
 }

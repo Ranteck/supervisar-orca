@@ -35,13 +35,18 @@ desactivá esa opción en **Configuración → Plugins → Supervisar**. Los hal
 en `orca plugin logs local.supervisar-orca`.
 
 El vigía verifica la pestaña y su estado en el workspace de destino, incluso en segundo plano.
-Si la pestaña desapareció, está ocupada, bloqueada o muestra un diálogo de permisos, busca un
-supervisor disponible. Envía un correo de Orca de tipo `handoff` al run elegido desde una terminal
-temporal del plugin. El asunto empieza con `vigía:` y el cuerpo contiene los IDs de evidencia.
+Para las condiciones a–f, si la pestaña desapareció, está ocupada, bloqueada o muestra un diálogo
+de permisos, busca un supervisor disponible. Envía un correo de Orca de tipo `handoff` al run
+elegido desde una terminal temporal del plugin. El asunto empieza con `vigía:` y el cuerpo contiene
+los IDs de evidencia.
 La causa queda registrada cuando el comando confirma el envío. El envío por correo permite
 llegar a workspaces en segundo plano. El host de Orca restringe
 [`terminal.sendText`](https://github.com/stablyai/orca/blob/9f7eeea4f87e80640d5db17f23b96cc337fdb648/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts#L199)
 al workspace enfocado.
+
+En la condición g, el vigía envía el despertar exclusivamente al run del orquestador quieto con
+correo pendiente. A los dos minutos envía al supervisor un aviso `vigía: orquestador quieto`
+con el run y el resultado. Si falla el despertar, registra el fallo y avisa enseguida.
 
 ## Permisos
 
@@ -51,10 +56,10 @@ al workspace enfocado.
 | `agent:read` | Recibir cambios de estado y programar la actualización. |
 | `terminal:send` | Abrir y cerrar terminales temporales para leer estado y enviar correo cuando está habilitado. |
 | `terminal:read` | Leer el resultado de la terminal temporal. |
-| `storage:own` | Recordar las causas ya notificadas mientras sigan presentes. |
+| `storage:own` | Recordar las causas ya notificadas mientras sigan presentes y guardar los episodios de la condición g hasta notificar su resultado. |
 | `settings:own` | Leer el umbral y el modo de prueba. |
 
-Cada lectura usa una terminal temporal para todos los proyectos Git locales. Se abre en el primer workspace local que devuelve Orca, incluido un workspace de carpeta: la terminal aloja el comando y cada consulta usa su propio directorio de trabajo. El comando comprueba `supervisar/run` en el directorio común de cada repo y ejecuta `estado --json` en los registrados. El panel muestra las preguntas y los conflictos que devuelve. Un error o una salida que no entra en el búfer aparece en ese proyecto. El worker conserva la última vista en memoria durante la ventana de refresco. El plugin funciona en Orca de escritorio y usa las bandejas de Orca como fuente.
+La lectura de estado agrupa los proyectos Git locales en una terminal temporal, en el primer workspace local que devuelve Orca. Cada consulta usa su propio directorio de trabajo. El comando comprueba `supervisar/run` en el directorio común de cada repo y ejecuta `estado --json` en los registrados. Cuando el vigía tiene proyectos que observar, consulta el correo en otra terminal temporal. El panel muestra las preguntas y los conflictos que devuelve `estado`. Un error de estado o una salida que no entra en el búfer aparece en el proyecto afectado. El worker conserva la última vista en memoria durante la ventana de refresco.
 
 ## Pruebas
 

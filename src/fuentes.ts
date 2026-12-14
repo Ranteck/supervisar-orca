@@ -21,11 +21,8 @@ def frame(marker, data):
     return 0
 `
 
-// shortcut: read_mail keeps only the newest 40 read vigía rows (open episodes need theirs) to fit the PTY frame.
-const readEstado = pythonFrame + `import pathlib, re, stat, subprocess, sys
+const readEstado = pythonFrame + `import pathlib, stat, subprocess, sys
 script, batch, roots, watch, reply_to = sys.argv[1:]
-
-registered = set()
 
 def read_project(root, marker):
     try:
@@ -87,15 +84,24 @@ def read_project(root, marker):
                 terminal = run.with_name("terminal")
                 supervisor = terminal.read_text().strip() if terminal.is_file() else ""
                 data["vigia"] = dict(run=current, supervisor=supervisor)
-                registered.add("run:" + current)
-                if supervisor:
-                    registered.add(supervisor)
             code = frame(marker, data)
     except subprocess.TimeoutExpired:
         code = 124
     except (OSError, ValueError, KeyError, TypeError):
         code = 126
     return code
+
+for index, root in enumerate(json.loads(roots)):
+    marker = f"{batch}_{index}"
+    print(marker + "_END", read_project(root, marker), flush=True)
+print(batch + "_END 0", flush=True)`
+
+// shortcut: read_mail keeps the newest 40 read vigía rows to fit the PTY frame. Filter by open episode IDs if this cap obscures results.
+const readVigiaMail = pythonFrame + `from datetime import datetime, timezone
+import re, subprocess, sys
+
+batch, handles = sys.argv[1:]
+registered = set(json.loads(handles))
 
 def mail_rows(command, key):
     limit = 10000
@@ -110,8 +116,6 @@ def mail_rows(command, key):
     return rows
 
 def read_mail(marker):
-    if not registered:
-        return frame(marker, [])
     try:
         live = {row["handle"] for row in mail_rows(["terminal", "list"], "terminals")}
         rows = mail_rows(["orchestration", "inbox", "--full"], "messages")
@@ -161,19 +165,19 @@ def read_mail(marker):
             elif tid is not None: item["thread"] = tid
             mail.append(item)
             if vigia and read: old.append(item)
-        old.sort(key=lambda m: m["date"])
+        def read_at(item):
+            date = datetime.fromisoformat(item["date"].replace("Z", "+00:00"))
+            return date if date.tzinfo is not None else date.replace(tzinfo=timezone.utc)
+
+        old.sort(key=read_at)
         return frame(marker, [m for m in mail if m not in old[:-40]])
     except subprocess.TimeoutExpired:
         return 124
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return 126
 
-for index, root in enumerate(json.loads(roots)):
-    marker = f"{batch}_{index}"
-    print(marker + "_END", read_project(root, marker), flush=True)
-if watch == "1":
-    marker = f"{batch}_{len(json.loads(roots))}"
-    print(marker + "_END", read_mail(marker), flush=True)
+marker = batch + "_0"
+print(marker + "_END", read_mail(marker), flush=True)
 print(batch + "_END 0", flush=True)`
 
 const botPython = pythonFrame + `import pathlib, re, subprocess, sys, time
@@ -575,6 +579,7 @@ async function readFrames(
 }
 
 const pythonBootstrap = 'import base64,sys,zlib; exec(zlib.decompress(base64.b64decode(sys.argv.pop(1))))'
+const terminalCommandLimit = 4096
 
 function framedPythonCommand(script: string, marker: string, args: string[]): string {
   const code = deflateSync(script).toString('base64')
@@ -584,14 +589,41 @@ function framedPythonCommand(script: string, marker: string, args: string[]): st
 
 async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], estadoPath: string, watch: boolean, own: Set<string>, replyTo = '') {
   const marker = 'SUPERVISAR_' + randomUUID().replaceAll('-', '')
-  // shortcut: un solo comando de hasta 4096 caracteres (≈20 proyectos), dividir el lote si se supera.
   const command = framedPythonCommand(readEstado, marker, [estadoPath, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo])
+  // shortcut: a single batch up to the host's command limit, split the project batch if this limit is reached.
+  if (command.length > terminalCommandLimit) {
+    throw new SourceError('leer estado', 'terminal_command_too_large', 'La lectura de estado supera el límite del comando de Orca.')
+  }
   return withTemporaryTerminal(orca, workspaceId, 'Supervisar · lectura', command, own, async terminalId => {
-    const batch = await readFrames(orca, terminalId, marker, roots.length + Number(watch))
+    const batch = await readFrames(orca, terminalId, marker, roots.length)
     if (batch.exitCode) {
       throw new SourceError('leer estado', 'terminal_command_failed', 'No se pudo ejecutar la lectura de estado.')
     }
     return batch
+  })
+}
+
+async function readMail(orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
+  projects: readonly Omit<Project, 'agents'>[]) {
+  const marker = 'SUPERVISAR_MAIL_' + randomUUID().replaceAll('-', '')
+  const operation = 'leer bandeja del vigía'
+  const handles = projects.flatMap(({ run, supervisor }) => supervisor ? ['run:' + run, supervisor] : ['run:' + run])
+  const command = framedPythonCommand(readVigiaMail, marker, [marker, JSON.stringify(handles)])
+  if (command.length > terminalCommandLimit) {
+    throw new SourceError(operation, 'terminal_command_too_large', 'La lectura de correo supera el límite del comando de Orca.')
+  }
+  return withTemporaryTerminal(orca, workspaceId, 'Supervisar · correo del vigía', command, own, async terminalId => {
+    const batch = await readFrames(orca, terminalId, marker, 1, operation, 'La terminal no entregó el correo del vigía a tiempo.')
+    if (batch.exitCode) {
+      throw new SourceError(operation, 'terminal_command_failed', 'No se pudo ejecutar la lectura del correo del vigía.')
+    }
+    const frame = batch.results.get(0) ?? batch.missing
+    if (frame instanceof SourceError) throw frame
+    try {
+      return parseMail(record(frame).value)
+    } catch (cause) {
+      throw new SourceError(operation, 'invalid_mail', 'La bandeja del vigía devolvió datos inválidos.', cause)
+    }
   })
 }
 
@@ -790,22 +822,40 @@ export async function sendWake(
   const encode = `python3 -c 'import base64,sys,textwrap; b=sys.stdin.buffer.read(); b and print(sys.argv[1]+"_BEGIN\\n"+"\\n".join(textwrap.wrap(base64.b64encode(b).decode(),60))+"\\n"+sys.argv[1]+"_END 0")' ${quote(marker + '_0')}`
   const command = 'sh -c ' + quote(`out=$(${runCmd} 2>/dev/null); rc=$?; [ "$rc" -eq 0 ] && printf '%s' "$out" | ${encode}; printf '\\n%s %s\\n' ${quote(marker + '_END')} "$rc"`)
   let sent: WakeReceipt | undefined
+  let exitCode: number | undefined
   try {
     return await withTemporaryTerminal(orca, workspaceId, 'Supervisar · vigía', command, own, async terminalId => {
-    const batch = await readFrames(orca, terminalId, marker, 1, 'orca orchestration send', 'La terminal no confirmó el envío a tiempo.')
-    if (batch.exitCode === undefined) throw batch.missing
-    const frame = batch.results.get(0)
-    const receipt = parseWakeReceipt(batch.exitCode, frame && !(frame instanceof SourceError) && typeof frame === 'object' && 'value' in frame ? frame.value : undefined)
-    // Record delivery before cleanup, whose failure cannot undo a successful send.
-    if (batch.exitCode === 0) {
-      await markSent(receipt)
-      sent = receipt
-    }
-    return receipt
+      const batch = await readFrames(orca, terminalId, marker, 1, 'orca orchestration send', 'La terminal no confirmó el envío a tiempo.')
+      exitCode = batch.exitCode
+      if (exitCode === undefined) throw batch.missing
+      const frame = batch.results.get(0)
+      const receipt = parseWakeReceipt(exitCode, frame && !(frame instanceof SourceError) && typeof frame === 'object' && 'value' in frame ? frame.value : undefined)
+      // Record delivery before cleanup, whose failure cannot undo a successful send.
+      if (exitCode === 0) {
+        try {
+          await markSent(receipt)
+        } catch (cause) {
+          throw new SourceError('storage.set', 'storage_write_failed', 'No se pudo guardar el envío del vigía.', cause)
+        }
+        sent = receipt
+      }
+      return receipt
     })
   } catch (cause) {
     // The message left and was recorded; a failed cleanup must not look like a failed send.
-    if (sent && cause instanceof SourceError && cause.code === 'terminal_close_failed') return sent
+    if (cause instanceof SourceError) {
+      if (cause.code === 'terminal_close_failed') {
+        if (sent) return sent
+        const primary = cause.cause instanceof AggregateError ? cause.cause.errors[0] : undefined
+        if (primary instanceof SourceError) {
+          const failure = new SourceError(primary.operation, primary.code, cause.message, cause)
+          failure.uncertainDelivery = true
+          throw failure
+        }
+        if (exitCode !== undefined && exitCode !== 0) return { exitCode }
+      }
+      cause.uncertainDelivery = !cause.beforeTerminal && (exitCode === undefined || exitCode === 0)
+    }
     throw cause
   }
 }
@@ -1011,13 +1061,12 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
     }
   })
   let mail: Mail[] = []
-  if (watch) {
-    const frame = batch.results.get(local.length) ?? batch.missing
+  if (workspace && projects.length) {
     try {
-      if (!frame || frame === 'missing-directory' || frame instanceof SourceError) throw frame
-      mail = parseMail(frame.value)
+      mail = await readMail(orca, workspace.id, own, projects)
     } catch (error) {
-      failures.push({ operation: 'leer bandeja del vigía', code: error instanceof SourceError ? error.code : 'invalid_mail' })
+      if (!(error instanceof SourceError)) throw error
+      failures.push({ operation: error.operation, code: error.code })
     }
   }
   return { view, settings, watched, workspaceId: workspace?.id, unreadable, projects, mail,
