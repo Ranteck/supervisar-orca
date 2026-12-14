@@ -905,7 +905,7 @@ test('shows all pending bot states and only retries an unconfirmed forward', asy
     }
     assert.ok(ui.find({ text: 'Falló el envío.' }))
     assert.ok(ui.find({ text: 'La respuesta tiene más de una línea o caracteres de control.' }))
-    assert.ok(ui.find({ text: 'No hay un chat registrado para verificar el ítem.' }))
+    assert.ok(ui.find({ text: 'El ítem apareció en un chat distinto del que recibió la pregunta: respondé en la PC.' }))
     assert.equal(ui.findAll(retryBotButton).length, 1)
     await ui.press(retryBotButton)
     assert.deepEqual(requests, [{ retry: 'msg_a' }])
