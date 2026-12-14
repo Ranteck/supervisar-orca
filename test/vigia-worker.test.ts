@@ -190,6 +190,7 @@ function mountQuietHarness(options: {
   warnings?: unknown[]
   initialRead?: boolean
   state?: 'done' | 'waiting'
+  closeFails?: boolean
 }) {
   const now = 3_000_000
   mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
@@ -253,7 +254,10 @@ function mountQuietHarness(options: {
         return { terminalId: 'term_read' }
       },
       'terminal.read': () => ({ lines, truncated: false }),
-      'terminal.close': { closed: true },
+      'terminal.close': ({ terminalId }: { terminalId: string }) => {
+        if (options.closeFails && terminalId.startsWith('term_wake_')) throw new Error('close failed')
+        return { closed: true }
+      },
       'workspace.readContext': { workspaceId: 'other', branch: 'main', displayName: 'other', terminals: [] },
       'terminal.list': () => ({ terminals: [{ id: 'term_sup' }, { id: 'term_orq' }], truncated: false })
     }
@@ -370,7 +374,7 @@ test('dryRun true by default sends nothing for quiet orchestrators across heartb
   }
 })
 
-test('real read_mail and sendWake framing ignore worker status and report recipient_delivery_held draft', async () => {
+async function runRealMail(missingRun: boolean) {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-vigia-real-'))
   const alphaDir = join(root, 'alpha')
   mkdirSync(alphaDir)
@@ -390,13 +394,18 @@ test('real read_mail and sendWake framing ignore worker status and report recipi
   const statePath = join(root, 'orca-state.json')
   writeFileSync(statePath, JSON.stringify({
     sent: [],
+    missingRun,
     inbox: [
       { id: 'msg_alta', run_id: 'run_alpha', from_handle: 'term_orq', to_handle: 'run:run_alpha',
         subject: 'alta: intent/feature/intent.md', body: 'run: run_orq', type: 'status',
         thread_id: null, read: 1, created_at: new Date(now - 45 * minute).toISOString(), delivered_at: new Date(now - 45 * minute).toISOString() },
       { id: 'msg_worker_st', run_id: 'run_orq', from_handle: 'term_worker', to_handle: 'run:run_orq',
         subject: 'avance', body: 'ok', type: 'status',
-        thread_id: null, read: 0, created_at: new Date(now - 30 * minute).toISOString(), delivered_at: null }
+        thread_id: null, read: 0, created_at: new Date(now - 30 * minute).toISOString(), delivered_at: null },
+      // Old read vigía mail must not push the read_mail frame over the PTY limit.
+      ...Array.from({ length: 300 }, (_, n) => ({ id: 'msg_vigia_old_' + n, run_id: 'run_orq', from_handle: 'term_plugin',
+        to_handle: 'run:run_orq', subject: 'vigía: orquestador quieto', body: 'run_orq ' + 'x'.repeat(150), type: 'handoff',
+        thread_id: null, read: 1, created_at: new Date(now - (200 + n) * minute).toISOString(), delivered_at: null }))
     ]
   }))
   writeFileSync(join(binDir, 'orca'), `#!/usr/bin/env python3
@@ -409,7 +418,11 @@ if args[:2] == ["terminal", "list"]:
 elif args[:3] == ["orchestration", "inbox", "--full"]:
     print(json.dumps({"ok": True, "result": {"messages": state["inbox"], "truncated": False}}))
 elif args[:2] == ["orchestration", "worker-list"]:
-    print(json.dumps({"ok": True, "result": {"workers": [{"dispatchId": "ctx_w1", "terminal": "term_worker"}]}}))
+    if state.get("missingRun"):
+        print(json.dumps({"ok": False, "error": {"code": "run_not_found"}}))
+        sys.exit(1)
+    print(json.dumps({"ok": True, "result": {"workers": [{"dispatchId": "ctx_w1", "agentTerminalHandle": "term_worker",
+        "resource": {"terminalHandle": "term_worker"}}], "truncated": False}}))
 elif args[:2] == ["orchestration", "send"]:
     to = args[args.index("--to") + 1]
     subject = args[args.index("--subject") + 1]
@@ -462,9 +475,11 @@ else:
   const customMain = { ...main, default: (orca: OrcaWorkerApi) => main.default(orca, join(root, 'scripts/estado')) }
   const worker = await mountWorker(customMain, { host, events: ['agent.status.changed'] })
   try {
-    // Only worker status unread -> should NOT wake orchestrator on first heartbeat.
+    // Only worker status unread -> should NOT wake the orchestrator on the first heartbeat,
+    // unless the run is unknown to worker-list, so nothing identifies the sender as a worker.
     await advanceAndFlush(5_000)
-    assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).sent.length, 0)
+    assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).sent.length, missingRun ? 1 : 0)
+    if (missingRun) return
 
     // Now an unread handoff arrives without any agent.status.changed event; heartbeat catches it.
     const cur = JSON.parse(readFileSync(statePath, 'utf8'))
@@ -491,5 +506,45 @@ else:
     mock.timers.reset()
     elapsed.mock.restore()
     rmSync(root, { recursive: true, force: true })
+  }
+}
+
+test('real read_mail and sendWake framing ignore worker status and report recipient_delivery_held draft', () => runRealMail(false))
+
+test('real read_mail treats worker-list run_not_found as no workers', () => runRealMail(true))
+
+test('a wake whose temporary terminal fails to close still counts as sent', async () => {
+  const h = mountQuietHarness({ state: 'done', closeFails: true })
+  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  try {
+    await advanceAndFlush(5_000)
+    await advanceAndFlush(10 * minute)
+    assert.equal(h.sent.length, 1)
+    assert.equal(h.sent[0].to, 'run_orq')
+    await advanceAndFlush(2 * minute)
+    assert.equal(h.sent.length, 2)
+    assert.equal(h.sent[1].to, 'run_alpha')
+    await advanceAndFlush(30 * minute)
+    assert.equal(h.sent.length, 2)
+  } finally {
+    await h.cleanup(worker)
+  }
+})
+
+test('a message that condition a already woke the run for does not wake it again as quiet', async () => {
+  const h = mountQuietHarness({ state: 'waiting' })
+  h.setMail([
+    h.getMail()[0],
+    { id: 'msg_reply', kind: 'reply', from: 'term_sup', to: 'run:run_orq', thread: 'msg_question',
+      date: new Date(Date.now() - minute).toISOString(), read: false }
+  ])
+  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  try {
+    await advanceAndFlush(5_000)
+    await advanceAndFlush(20 * minute)
+    const wakes = h.sent.filter(msg => msg.to === 'run_orq')
+    assert.deepEqual(wakes.map(msg => msg.subject), ['vigía: espera vencida'])
+  } finally {
+    await h.cleanup(worker)
   }
 })

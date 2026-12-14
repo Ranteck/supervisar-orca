@@ -222,6 +222,8 @@ export async function vigilar(
     for (const finding of orderedFindings) {
       if (finding.condition === 'g') {
         const notice: Notice = { condition: 'g', phase: 'despertar', evidence: finding.evidence, outcome: 'no_safe_target' }
+        // Condition a already woke this run for these messages.
+        if (finding.evidence.every(id => marked.has(JSON.stringify(['a', id])))) continue
         notices.push(notice)
         operation = 'comprobar estado antes de enviar'
         const workspaceId = await preflightTarget(orca, scanned, own, current, finding.target)
