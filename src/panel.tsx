@@ -416,30 +416,27 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
         }))} />}
       </Stack>}
       <Notice />
-      {item.options.length ? <Field label="Opciones: elegir una la envía">
-        <Stack gap="xs">
-          <Text>Elegí una: se envía a {item.orchestrator} al instante</Text>
-          <Stack gap="xs" align="stretch">{item.options.map((option, i) => {
-            const label = optionLabels[i]
-            const chosenOrigins = conflict && label !== null
-              ? [...new Set(conflict.answers.filter(a => a.label?.toLowerCase() === label).map(a => originLabel[a.origin]))]
-              : []
-            const chosenBy = chosenOrigins.length ? 'Elegida por ' + formatOriginList(chosenOrigins) : ''
-            const sendingThis = sending && source === i
-            return <Stack key={`${id}:${i}`} gap="none" align="stretch">
-              <Button variant="outline"
-                icon={i === item.recommended ? 'star' : undefined}
-                disabled={sending && !sendingThis}
-                onPress={() => send(option, i)}>
-                {sendingThis ? 'Enviando…' : option}
-              </Button>
-              {(i === item.recommended || chosenBy) && !sendingThis && <Row gap="xs" align="center" wrap>
-                {i === item.recommended && <Text muted size="sm">Recomendada</Text>}
-                {chosenBy && <Text size="sm" tone="warning">{chosenBy}</Text>}
-              </Row>}
-            </Stack>
-          })}</Stack>
-        </Stack>
+      {item.options.length ? <Field label={`Elegí una: se envía a ${item.orchestrator} al instante`}>
+        <Stack gap="xs" align="stretch">{item.options.map((option, i) => {
+          const label = optionLabels[i]
+          const chosenOrigins = conflict && label !== null
+            ? [...new Set(conflict.answers.filter(a => a.label?.toLowerCase() === label).map(a => originLabel[a.origin]))]
+            : []
+          const chosenBy = chosenOrigins.length ? 'Elegida por ' + formatOriginList(chosenOrigins) : ''
+          const sendingThis = sending && source === i
+          return <Stack key={`${id}:${i}`} gap="none" align="stretch">
+            <Button variant="outline"
+              icon={i === item.recommended ? 'star' : undefined}
+              disabled={sending && !sendingThis}
+              onPress={() => send(option, i)}>
+              {sendingThis ? 'Enviando…' : option}
+            </Button>
+            {(i === item.recommended || chosenBy) && !sendingThis && <Row gap="xs" align="center" wrap>
+              {i === item.recommended && <Text muted size="sm">Recomendada</Text>}
+              {chosenBy && <Text size="sm" tone="warning">{chosenBy}</Text>}
+            </Row>}
+          </Stack>
+        })}</Stack>
       </Field> : item.options_text && <Text>{item.options_text}</Text>}
     </Box>
     <Box shrink={false} gap="xs">
