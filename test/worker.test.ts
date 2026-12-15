@@ -1094,14 +1094,14 @@ const sendOk = { result: {} }
 const commands = (env: ReturnType<typeof setupPanelEnv>, part: string) =>
   env.botCalls().filter(call => call.args.includes(part))
 
-for (const blocked of ['initial read', 'refresh', 'restart refresh', 'storage.set', 'storage.set failure'] as const) {
+for (const blocked of ['initial read', 'refresh', 'refresh failure', 'restart refresh', 'storage.set', 'storage.set failure'] as const) {
   test(`bot shares a 20 s deadline with ${blocked} blocked`, { timeout: 4000 }, async () => {
     mock.timers.enable({ apis: ['setTimeout'] })
     const firstRead = Promise.withResolvers<void>()
     const blockedWork = Promise.withResolvers<void>()
     const workStarted = Promise.withResolvers<void>()
     const restart = blocked === 'restart refresh'
-    const slowRefresh = blocked === 'refresh' || restart
+    const slowRefresh = blocked === 'refresh' || blocked === 'refresh failure' || restart
     const slowStorage = blocked === 'storage.set' || blocked === 'storage.set failure'
     let reads = 0
     const host = mockHost({ capabilities, storage: { 'bot:away': restart }, results: {
@@ -1117,6 +1117,7 @@ for (const blocked of ['initial read', 'refresh', 'restart refresh', 'storage.se
           if (reads === 2 && slowRefresh) {
             workStarted.resolve()
             await blockedWork.promise
+            if (blocked === 'refresh failure') throw new Error('private refresh failure')
           }
         } else if (method === 'storage.set' && slowStorage) {
           workStarted.resolve()
@@ -1153,8 +1154,11 @@ for (const blocked of ['initial read', 'refresh', 'restart refresh', 'storage.se
         assert.deepEqual(response, { away: true, pending: [] })
         assert.equal(host.data().storage[restart ? 'bot:restart' : 'bot:away'], restart ? 'manual' : true)
         blockedWork.resolve()
-        await worker.request('pendientes')
-        await waitForBotRefresh(worker)
+        if (blocked === 'refresh failure') await assert.rejects(() => worker.request('pendientes'))
+        else {
+          await worker.request('pendientes')
+          await waitForBotRefresh(worker)
+        }
         assert.equal(reads, 2)
       } else {
         assert.ok(response instanceof Error, `the panel must return an error while ${blocked} is blocked`)
@@ -1186,7 +1190,12 @@ for (const blocked of ['initial read', 'refresh', 'restart refresh', 'storage.se
       const panelEvents = events.filter(row => row.event === 'panel.bot')
       assert.deepEqual(panelEvents.map(row => row.outcome), [slowRefresh ? 'degraded' : slowStorage ? 'error' : 'busy'])
       const correlated = events.filter(row => row.id === panelEvents[0].id)
-      if (slowRefresh) {
+      if (blocked === 'refresh failure') {
+        assert.deepEqual(correlated.map(({ event, outcome }) => ({ event, outcome })), [
+          { event: 'panel.bot', outcome: 'degraded' }, { event: 'panel.refresh', outcome: 'error' }
+        ])
+        assert.equal(worker.logs.some(line => line.includes('private refresh failure')), false)
+      } else if (slowRefresh) {
         assert.deepEqual(correlated.map(row => row.event), ['panel.bot', 'panel.refresh', 'vigia.refresh', 'bot.refresh'])
       }
       if (blocked === 'initial read') assert.equal(panelEvents[0].code, 'bot_read_busy')
@@ -1297,11 +1306,12 @@ test('bot logs each panel outcome once with the id of the refresh it starts', as
     await worker.request('bot', { away: false })
     await assert.rejects(() => worker.request('bot', { unexpected: 'private input' }), { code: 'invalid_params' })
     failProjectList = true
-    await assert.rejects(() => worker.request('bot', { away: false }), { code: 'action_failed' })
+    assert.deepEqual(await worker.request('bot', { away: true }), { away: true, pending: [] })
+    assert.equal(host.data().storage['bot:away'], true)
 
     const events = worker.logs.map(line => JSON.parse(line))
     const requests = events.filter(row => row.event === 'panel.bot')
-    assert.deepEqual(requests.map(row => row.outcome), ['success', 'success', 'error', 'error'])
+    assert.deepEqual(requests.map(row => row.outcome), ['success', 'success', 'error', 'degraded'])
     assert.equal(new Set(requests.map(row => row.id)).size, requests.length)
     assert.deepEqual(requests.map(request => events.filter(row => row.id === request.id).map(row => row.event)), [
       ['panel.bot'], ['panel.refresh', 'vigia.refresh', 'bot.refresh', 'panel.bot'], ['panel.bot'], ['panel.refresh', 'panel.bot']
@@ -1309,6 +1319,39 @@ test('bot logs each panel outcome once with the id of the refresh it starts', as
     assert.equal(requests[2].code, 'invalid_input')
     assert.equal(requests[3].operation, 'actualizar estado del bot')
     assert.equal(worker.logs.some(line => line.includes('private input')), false)
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('a saved restart returns the last confirmed away when storage cannot read it again', async () => {
+  let failAwayRead = false
+  const host = mockHost({ capabilities, storage: { 'bot:away': true }, results: {
+    'project.list': { projects: [], truncated: false },
+    'workspace.list': { workspaces: [], truncated: false }
+  } })
+  const worker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default({
+    ...orca,
+    host: { ...orca.host, async call(method, params, options) {
+      if (failAwayRead && method === 'storage.get' && params && 'key' in params && params.key === 'bot:away') {
+        throw Object.assign(new Error('private storage failure'), { code: 'unavailable' })
+      }
+      return orca.host.call(method, params, options)
+    } }
+  }) }, { host })
+  try {
+    assert.equal((await worker.request('bot')).away, true)
+    failAwayRead = true
+    assert.deepEqual(await worker.request('bot', { newChat: true }), { away: true, pending: [] })
+    assert.equal(host.data().storage['bot:restart'], 'manual')
+    await waitForBotRefresh(worker)
+    const events = worker.logs.map(line => JSON.parse(line))
+    const last = events.findLast(row => row.event === 'panel.bot')
+    assert.equal(last.outcome, 'degraded')
+    assert.equal(last.operation, 'leer modo fuera de la PC')
+    assert.equal(last.code, 'unavailable')
+    assert.ok(events.some(row => row.event === 'panel.refresh' && row.id === last.id))
+    assert.equal(worker.logs.some(line => line.includes('private storage failure')), false)
   } finally {
     await worker.deactivate()
   }

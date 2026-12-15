@@ -126,6 +126,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
   let inflight: Promise<Snapshot> | undefined
   let background: Promise<void> | undefined
   let savingBotControl = false
+  let lastConfirmedAway: boolean | undefined
   // Reuse the latest view inside the rate limit. A new worker always rereads Orca.
   let recent: { view: Snapshot; complete: boolean } | { error: Error } | undefined
 
@@ -385,7 +386,13 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
 
     const readAway = async () => {
       confirmedAway = await withStorage(awayOperation, bot.away)
+      lastConfirmedAway = confirmedAway
       return confirmedAway
+    }
+    const degradedStatus = () => {
+      outcome = 'degraded'
+      const status = bot.status()
+      return { ...status, away: confirmedAway ?? lastConfirmedAway ?? status.away }
     }
     try {
       const elapsed = new Promise<undefined>(resolve => {
@@ -412,7 +419,10 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
         saved = true
         // bot.request has validated the input and finished writing away, when present.
         const away = (input as { away?: boolean }).away
-        if (away !== undefined) confirmedAway = away
+        if (away !== undefined) {
+          confirmedAway = away
+          lastConfirmedAway = away
+        }
         if (!change.refresh) return { ...bot.status(), away: await readAway() }
         const refresh = (async () => {
           while (inflight || background) await waitForRead()
@@ -425,17 +435,16 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
         else await refresh
         return bot.status()
       })()
+      // read() already reports a late refresh failure with this request's id.
       const status = await Promise.race([work, elapsed])
       if (status !== undefined) return status
-      if (confirmedAway !== undefined) {
-        outcome = 'degraded'
-        return { ...bot.status(), away: confirmedAway }
-      }
-      if (input !== undefined && !saved) throw new PanelError('timeout', 'El plugin aún no pudo confirmar el cambio del bot.',
+      if (saved || confirmedAway !== undefined) return degradedStatus()
+      if (input !== undefined) throw new PanelError('timeout', 'El plugin aún no pudo confirmar el cambio del bot.',
         'bot_save_pending', saveOperation)
       throw new PanelError('timeout', 'El plugin aún no pudo leer el estado del bot.', 'bot_status_pending', awayOperation)
     } catch (cause) {
       responseError = toPanelError(cause, refreshOperation, 'No se pudo actualizar el bot.')
+      if (saved) return degradedStatus()
       outcome = responseError.logCode === 'bot_read_busy' || responseError.logCode === 'bot_save_busy' ? 'busy' : 'error'
       throw responseError
     } finally {
@@ -443,7 +452,8 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       clearTimeout(timerId)
       orca.log(JSON.stringify({ event: 'panel.bot', id, outcome,
         ...(responseError && { operation: responseError.operation, code: responseError.logCode }),
-        ...(outcome === 'degraded' && { operation: refreshOperation, code: 'refresh_pending', timeout_ms: botResponseDeadline }) }))
+        ...(outcome === 'degraded' && !responseError &&
+          { operation: refreshOperation, code: 'refresh_pending', timeout_ms: botResponseDeadline }) }))
     }
   })
 
