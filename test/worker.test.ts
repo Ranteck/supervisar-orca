@@ -1095,7 +1095,7 @@ const commands = (env: ReturnType<typeof setupPanelEnv>, part: string) =>
   env.botCalls().filter(call => call.args.includes(part))
 
 for (const blocked of ['initial read', 'refresh', 'refresh failure', 'restart refresh', 'storage.set', 'storage.set failure'] as const) {
-  test(`bot shares a 20 s deadline with ${blocked} blocked`, { timeout: 4000 }, async () => {
+  test(`bot bounds the wait with ${blocked} blocked`, { timeout: 4000 }, async () => {
     mock.timers.enable({ apis: ['setTimeout'] })
     const firstRead = Promise.withResolvers<void>()
     const blockedWork = Promise.withResolvers<void>()
@@ -1140,12 +1140,12 @@ for (const blocked of ['initial read', 'refresh', 'refresh failure', 'restart re
       if (slowRefresh) {
         assert.equal(host.data().storage['bot:restart'], undefined)
         assert.equal(host.data().storage['bot:away'], restart)
-        mock.timers.tick(12_000)
+        mock.timers.tick(11_999)
         firstRead.resolve()
         await initial
       }
       if (blocked !== 'initial read') await workStarted.promise
-      mock.timers.tick(slowRefresh ? 7999 : 19_999)
+      mock.timers.tick(slowRefresh ? 8_000 : blocked === 'initial read' ? 11_999 : 19_999)
       await flush()
       assert.equal(response, undefined)
       mock.timers.tick(1)

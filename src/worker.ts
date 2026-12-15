@@ -11,6 +11,8 @@ const minute = 60_000
 const debounce = 5_000
 // Leave a margin before Orca's 30 s panel request timeout.
 const botResponseDeadline = 20_000
+// Reserve the rest of the response deadline for the save and refresh.
+const botReadGateDeadline = 12_000
 const controlChars = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/
 const replyKeys = new Set(['project', 'msg_id', 'action', 'body'])
 const hostErrorCodes = new Set<HostErrorCode>([
@@ -363,6 +365,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
     const awayOperation = 'leer modo fuera de la PC'
     const refreshOperation = 'actualizar estado del bot'
     let timerId: ReturnType<typeof setTimeout> | undefined
+    let gateTimerId: ReturnType<typeof setTimeout> | undefined
     let confirmedAway: boolean | undefined
     let saved = false
     let responded = false
@@ -398,15 +401,19 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       const elapsed = new Promise<undefined>(resolve => {
         timerId = setTimeout(() => resolve(undefined), botResponseDeadline)
       })
-      // The mutation starts only after this gate has won the race against the deadline.
+      let gateElapsed: Promise<undefined> | undefined
       while (input !== undefined) {
         if (savingBotControl) throw new PanelError('conflict', 'El plugin todavía está guardando el cambio del bot.',
           'bot_save_busy', saveOperation)
         if (!inflight && !background) break
-        const idle = await Promise.race([waitForRead().then(() => true), elapsed])
+        gateElapsed ??= new Promise<undefined>(resolve => {
+          gateTimerId = setTimeout(() => resolve(undefined), botReadGateDeadline)
+        })
+        const idle = await Promise.race([waitForRead().then(() => true), gateElapsed])
         if (!idle) throw new PanelError('conflict', 'El plugin está leyendo; probá de nuevo en unos segundos.',
           'bot_read_busy', 'esperar lectura del bot')
       }
+      clearTimeout(gateTimerId)
       const work = (async () => {
         if (input === undefined) return { ...bot.status(), away: await readAway() }
         savingBotControl = true
@@ -450,6 +457,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
     } finally {
       responded = true
       clearTimeout(timerId)
+      clearTimeout(gateTimerId)
       orca.log(JSON.stringify({ event: 'panel.bot', id, outcome,
         ...(responseError && { operation: responseError.operation, code: responseError.logCode }),
         ...(outcome === 'degraded' && !responseError &&
