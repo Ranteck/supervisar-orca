@@ -131,9 +131,8 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
   const readState = (project: string, msgId: string) => readProjectState(orca, project, msgId, own, estadoPath)
   const bot = botRelay(orca, own, answerQuestion, readState, answered)
 
-  function read(retry?: string): Promise<Snapshot> {
+  function read(retry?: string, id = randomUUID()): Promise<Snapshot> {
     started = performance.now()
-    const id = randomUUID()
     const failures: { operation: string; code: string }[] = []
     const skipped: typeof failures = []
     inflight = (async () => {
@@ -357,11 +356,34 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
   }
 
   orca.panels.handle('bot', async input => {
+    const id = randomUUID()
+    const saveOperation = 'guardar control del bot'
+    const awayOperation = 'leer modo fuera de la PC'
+    const refreshOperation = 'actualizar estado del bot'
     let timerId: ReturnType<typeof setTimeout> | undefined
     let confirmedAway: boolean | undefined
     let saved = false
+    let responded = false
+    let outcome: 'success' | 'degraded' | 'busy' | 'error' = 'success'
+    let responseError: PanelError | undefined
+
+    async function withStorage<T>(operation: string, run: () => Promise<T>) {
+      try {
+        return await run()
+      } catch (cause) {
+        const invalid = operation === saveOperation &&
+          (cause instanceof TypeError || (cause instanceof SourceError && cause.code === 'invalid_input'))
+        const error = invalid
+          ? new PanelError('invalid_params', 'Los datos del bot no son válidos.', 'invalid_input', 'validar control del bot', cause)
+          : toPanelError(cause, operation, 'No se pudo actualizar el bot.')
+        if (responded) orca.log(JSON.stringify({ event: 'bot.storage', id, outcome: 'error',
+          operation: error.operation, code: error.logCode }))
+        throw error
+      }
+    }
+
     const readAway = async () => {
-      confirmedAway = await bot.away()
+      confirmedAway = await withStorage(awayOperation, bot.away)
       return confirmedAway
     }
     try {
@@ -376,7 +398,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       }
       const work = (async () => {
         if (input === undefined) return { ...bot.status(), away: await readAway() }
-        const change = await bot.request(input)
+        const change = await withStorage(saveOperation, () => bot.request(input))
         saved = true
         // bot.request has validated the input and finished writing away, when present.
         const away = (input as { away?: boolean }).away
@@ -386,7 +408,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
           while (inflight || background) await waitForRead()
           if (stopped) return
           clearTimeout(timer)
-          await read(change.retry)
+          await read(change.retry, id)
           await waitForRead()
         })()
         if (confirmedAway === undefined) await Promise.all([refresh, readAway()])
@@ -395,17 +417,23 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       })()
       const status = await Promise.race([work, elapsed])
       if (status !== undefined) return status
-      if (confirmedAway !== undefined) return { ...bot.status(), away: confirmedAway }
-      if (input !== undefined && !saved) throw new PanelError('timeout', 'El plugin aún no pudo confirmar el cambio del bot.',
-        'bot_save_pending', 'guardar control del bot')
-      throw new PanelError('timeout', 'El plugin aún no pudo leer el estado del bot.', 'bot_status_pending', 'leer modo fuera de la PC')
-    } catch (cause) {
-      if (cause instanceof TypeError || (cause instanceof SourceError && cause.code === 'invalid_input')) {
-        throw new PanelError('invalid_params', 'Los datos del bot no son válidos.', 'invalid_input', 'validar control del bot', cause)
+      if (confirmedAway !== undefined) {
+        outcome = 'degraded'
+        return { ...bot.status(), away: confirmedAway }
       }
-      throw toPanelError(cause, 'controlar bot', 'No se pudo actualizar el bot.')
+      if (input !== undefined && !saved) throw new PanelError('timeout', 'El plugin aún no pudo confirmar el cambio del bot.',
+        'bot_save_pending', saveOperation)
+      throw new PanelError('timeout', 'El plugin aún no pudo leer el estado del bot.', 'bot_status_pending', awayOperation)
+    } catch (cause) {
+      responseError = toPanelError(cause, refreshOperation, 'No se pudo actualizar el bot.')
+      outcome = responseError.logCode === 'bot_read_busy' ? 'busy' : 'error'
+      throw responseError
     } finally {
+      responded = true
       clearTimeout(timerId)
+      orca.log(JSON.stringify({ event: 'panel.bot', id, outcome,
+        ...(responseError && { operation: responseError.operation, code: responseError.logCode }),
+        ...(outcome === 'degraded' && { operation: refreshOperation, code: 'refresh_pending', timeout_ms: botResponseDeadline }) }))
     }
   })
 

@@ -1094,7 +1094,7 @@ const sendOk = { result: {} }
 const commands = (env: ReturnType<typeof setupPanelEnv>, part: string) =>
   env.botCalls().filter(call => call.args.includes(part))
 
-for (const blocked of ['initial read', 'refresh', 'restart refresh', 'storage.set'] as const) {
+for (const blocked of ['initial read', 'refresh', 'restart refresh', 'storage.set', 'storage.set failure'] as const) {
   test(`bot shares a 20 s deadline with ${blocked} blocked`, { timeout: 4000 }, async () => {
     mock.timers.enable({ apis: ['setTimeout'] })
     const firstRead = Promise.withResolvers<void>()
@@ -1102,6 +1102,7 @@ for (const blocked of ['initial read', 'refresh', 'restart refresh', 'storage.se
     const workStarted = Promise.withResolvers<void>()
     const restart = blocked === 'restart refresh'
     const slowRefresh = blocked === 'refresh' || restart
+    const slowStorage = blocked === 'storage.set' || blocked === 'storage.set failure'
     let reads = 0
     const host = mockHost({ capabilities, storage: { 'bot:away': restart }, results: {
       'project.list': { projects: [], truncated: false },
@@ -1112,19 +1113,23 @@ for (const blocked of ['initial read', 'refresh', 'restart refresh', 'storage.se
       host: { ...orca.host, async call(method, params, options) {
         // Keep the gates outside mockHost, which drains its calls before returning a panel reply.
         if (method === 'project.list') {
-          if (++reads === 1 && blocked !== 'storage.set') await firstRead.promise
+          if (++reads === 1 && !slowStorage) await firstRead.promise
           if (reads === 2 && slowRefresh) {
             workStarted.resolve()
             await blockedWork.promise
           }
-        } else if (method === 'storage.set' && blocked === 'storage.set') {
+        } else if (method === 'storage.set' && slowStorage) {
           workStarted.resolve()
           await blockedWork.promise
+          if (blocked === 'storage.set failure') {
+            throw Object.assign(new Error('private storage failure'), { code: 'unavailable' })
+          }
         }
         return orca.host.call(method, params, options)
       } }
     }) }, { host })
-    const initial = blocked === 'storage.set' ? undefined : worker.request('pendientes')
+    if (slowStorage) await readAfterBotRefresh(worker)
+    const initial = slowStorage ? undefined : worker.request('pendientes')
     let response: unknown
     const request = worker.request('bot', restart ? { newChat: true } : { away: true }).then(
       status => { response = status }, error => { response = error })
@@ -1167,9 +1172,29 @@ for (const blocked of ['initial read', 'refresh', 'restart refresh', 'storage.se
         } else {
           blockedWork.resolve()
           await flush()
-          await waitForBotRefresh(worker)
-          assert.equal(host.data().storage['bot:away'], true)
+          if (blocked === 'storage.set failure') {
+            assert.equal(reads, 1)
+            assert.equal(host.data().storage['bot:away'], false)
+          } else {
+            await waitForBotRefresh(worker)
+            assert.equal(reads, 2)
+            assert.equal(host.data().storage['bot:away'], true)
+          }
         }
+      }
+      const events = worker.logs.map(line => JSON.parse(line))
+      const panelEvents = events.filter(row => row.event === 'panel.bot')
+      assert.deepEqual(panelEvents.map(row => row.outcome), [slowRefresh ? 'degraded' : slowStorage ? 'error' : 'busy'])
+      const correlated = events.filter(row => row.id === panelEvents[0].id)
+      if (slowRefresh) {
+        assert.deepEqual(correlated.map(row => row.event), ['panel.bot', 'panel.refresh', 'vigia.refresh', 'bot.refresh'])
+      }
+      if (blocked === 'initial read') assert.equal(panelEvents[0].code, 'bot_read_busy')
+      if (blocked === 'storage.set failure') {
+        assert.deepEqual(correlated.map(({ event, code }) => ({ event, code })), [
+          { event: 'panel.bot', code: 'bot_save_pending' }, { event: 'bot.storage', code: 'unavailable' }
+        ])
+        assert.equal(worker.logs.some(line => line.includes('private storage failure')), false)
       }
     } finally {
       firstRead.resolve()
@@ -1180,6 +1205,38 @@ for (const blocked of ['initial read', 'refresh', 'restart refresh', 'storage.se
     }
   })
 }
+
+test('bot logs each panel outcome once with the id of the refresh it starts', async () => {
+  let failProjectList = false
+  const host = mockHost({ capabilities, results: {
+    'project.list': () => {
+      if (failProjectList) throw new Error('fixture: project list unavailable')
+      return { projects: [], truncated: false }
+    },
+    'workspace.list': { workspaces: [], truncated: false }
+  } })
+  const worker = await mountWorker(main, { host })
+  try {
+    await worker.request('bot')
+    await worker.request('bot', { away: false })
+    await assert.rejects(() => worker.request('bot', { unexpected: 'private input' }), { code: 'invalid_params' })
+    failProjectList = true
+    await assert.rejects(() => worker.request('bot', { away: false }), { code: 'action_failed' })
+
+    const events = worker.logs.map(line => JSON.parse(line))
+    const requests = events.filter(row => row.event === 'panel.bot')
+    assert.deepEqual(requests.map(row => row.outcome), ['success', 'success', 'error', 'error'])
+    assert.equal(new Set(requests.map(row => row.id)).size, requests.length)
+    assert.deepEqual(requests.map(request => events.filter(row => row.id === request.id).map(row => row.event)), [
+      ['panel.bot'], ['panel.refresh', 'vigia.refresh', 'bot.refresh', 'panel.bot'], ['panel.bot'], ['panel.refresh', 'panel.bot']
+    ])
+    assert.equal(requests[2].code, 'invalid_input')
+    assert.equal(requests[3].operation, 'actualizar estado del bot')
+    assert.equal(worker.logs.some(line => line.includes('private input')), false)
+  } finally {
+    await worker.deactivate()
+  }
+})
 
 test('away persists and sends only open questions as handoffs, then reconciles done items after restart', async () => {
   const env = setupPanelEnv(undefined, false, true)
