@@ -1088,3 +1088,31 @@ test('uncertain responder result keeps question open, preserves draft, and shows
     ui.unmount()
   }
 })
+
+test('REQ-14 F21 replaces control-character runs with one space, keeps deliberate spaces, and shows counter from 450 to 500', async () => {
+  const replies: ReplyInput[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => snapshot([a, b]),
+    responder: input => { replies.push(input); return { ok: true } }
+  } }) })
+  try {
+    await ui.press(row(a))
+    await ui.type(input, 'sí\npero primero X', { submit: true })
+    assert.deepEqual(replies, [{ project: 'demo', msg_id: 'msg_a', action: 'reply', body: 'sí pero primero X' }])
+
+    await ui.type(input, 'a \n b', { replace: true })
+    assert.equal(ui.valueOf(input), 'a b')
+    await ui.type(input, 'a  b', { replace: true })
+    assert.equal(ui.valueOf(input), 'a  b')
+
+    await ui.type(input, 'x'.repeat(449), { replace: true })
+    assert.equal(ui.find({ type: 'Text', text: /\/500$/ }), null)
+    await ui.type(input, 'x'.repeat(450), { replace: true })
+    assert.ok(ui.find({ type: 'Text', text: '450/500' }))
+    await ui.type(input, 'x'.repeat(505), { replace: true })
+    assert.equal((ui.valueOf(input) as string).length, 500)
+    assert.ok(ui.find({ type: 'Text', text: '500/500' }))
+  } finally {
+    ui.unmount()
+  }
+})
