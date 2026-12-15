@@ -98,7 +98,15 @@ async function respond(entry: Entry, input: ReplyInput) {
   set(confirming, null)
   changeForm(id, { sending: true, action: input.action, error: '', submittedEntry: entry })
   try {
-    await plugin.request('responder', input)
+    const result = await plugin.request('responder', input)
+    if (!result.ok) {
+      changeForm(id, {
+        sending: false,
+        error: result.message,
+        errorTitle: 'No se pudo confirmar el envío'
+      })
+      return
+    }
     const entries = groupEntries(read(view)?.projects ?? [], read(sent), entry).flatMap(group => group.entries)
     const index = entries.findIndex(item => item.id === id)
     update(sent, previous => [...previous, sentKey(id, entry.conflict)])
@@ -170,7 +178,7 @@ async function controlBot(input: PluginRequests['bot']['input']) {
   set(botBusy, true)
   set(botError, '')
   try {
-    const bot = await plugin.request('bot', input)
+    const { saved: _saved, ...bot } = await plugin.request('bot', input)
     update(view, snapshot => snapshot && { ...snapshot, bot })
   } catch (cause) {
     set(botError, cause instanceof Error ? cause.message : 'No se pudo actualizar el bot.')

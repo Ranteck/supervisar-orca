@@ -395,7 +395,9 @@ test('refresh reads the bundled estado even with a stale skill path', async () =
   })
   const worker = await mountWorker(main, { host })
   try {
-    assert.deepEqual(await worker.request('pendientes'), { projects: [], incomplete: false, bot: { away: false, pending: [] } })
+    assert.deepEqual(await worker.request('pendientes'), {
+      projects: [], incomplete: false, complete: true, bot: { away: false, thresholdMinutes: 0, pending: [] }
+    })
     assert.equal(host.callsOf('terminal.create').length, 1)
     assert.ok(worker.logs.some(line => line.includes('project_directory_missing')))
   } finally {
@@ -465,7 +467,10 @@ print(pathlib.Path("estado.json").read_text())
     assert.deepEqual(view.projects[0].conflicts[0].options, fixture.alpha.conflicts[0].options)
     assert.equal(view.projects[0].conflicts[0].context, fixture.alpha.conflicts[0].context)
     assert.equal(view.projects[0].conflicts[0].terminal, fixture.alpha.conflicts[0].terminal)
-    assert.deepEqual(view.projects[0].conflicts[0].answers, fixture.alpha.conflicts[0].answers)
+    assert.deepEqual(
+      view.projects[0].conflicts[0].answers,
+      fixture.alpha.conflicts[0].answers.map((answer: { text: string; origin: string }) => ({ ...answer, label: null }))
+    )
     assert.deepEqual(view.projects[0].caidos, [{
       run: 'run_lost', msg_id: 'msg_alta', created_at: '2026-12-08T11:00:00Z', session: 'session-1',
       profile: 'claude', worktree: '/alpha/lost', status: 'inactive', intent: 'intent/lost/intent.md',
@@ -1151,7 +1156,7 @@ for (const blocked of ['initial read', 'refresh', 'refresh failure', 'restart re
       mock.timers.tick(1)
       await flush()
       if (slowRefresh) {
-        assert.deepEqual(response, { away: true, pending: [] })
+        assert.deepEqual(response, { away: true, thresholdMinutes: 0, pending: [], saved: true })
         assert.equal(host.data().storage[restart ? 'bot:restart' : 'bot:away'], restart ? 'manual' : true)
         blockedWork.resolve()
         if (blocked === 'refresh failure') await assert.rejects(() => worker.request('pendientes'))
@@ -1306,7 +1311,7 @@ test('bot logs each panel outcome once with the id of the refresh it starts', as
     await worker.request('bot', { away: false })
     await assert.rejects(() => worker.request('bot', { unexpected: 'private input' }), { code: 'invalid_params' })
     failProjectList = true
-    assert.deepEqual(await worker.request('bot', { away: true }), { away: true, pending: [] })
+    assert.deepEqual(await worker.request('bot', { away: true }), { away: true, thresholdMinutes: 0, pending: [], saved: true })
     assert.equal(host.data().storage['bot:away'], true)
 
     const events = worker.logs.map(line => JSON.parse(line))
@@ -1351,7 +1356,7 @@ test('a successful bot response returns the saved away when the relay could not 
     const request = events.findLast(row => row.event === 'panel.bot')
     assert.equal(request.outcome, 'success')
     assert.ok(events.some(row => row.event === 'bot.refresh' && row.id === request.id && row.outcome === 'error'))
-    assert.deepEqual(status, { away: true, pending: [] })
+    assert.deepEqual(status, { away: true, thresholdMinutes: 0, pending: [], saved: true })
   } finally {
     await worker.deactivate()
   }
@@ -1379,7 +1384,7 @@ test('a saved bot change is degraded when shutdown prevents refresh', async () =
     await saving.promise
     await main.deactivate()
     releaseSave.resolve()
-    assert.deepEqual(await request, { away: true, pending: [] })
+    assert.deepEqual(await request, { away: true, thresholdMinutes: 0, pending: [], saved: true })
     assert.equal(host.data().storage['bot:away'], true)
     const events = worker.logs.map(line => JSON.parse(line))
     const panel = events.findLast(row => row.event === 'panel.bot')
@@ -1412,7 +1417,7 @@ test('a saved restart returns the last confirmed away when storage cannot read i
   try {
     assert.equal((await worker.request('bot')).away, true)
     failAwayRead = true
-    assert.deepEqual(await worker.request('bot', { newChat: true }), { away: true, pending: [] })
+    assert.deepEqual(await worker.request('bot', { newChat: true }), { away: true, thresholdMinutes: 0, pending: [], saved: true })
     assert.equal(host.data().storage['bot:restart'], 'manual')
     await waitForBotRefresh(worker)
     const events = worker.logs.map(line => JSON.parse(line))
@@ -2572,7 +2577,7 @@ test('review 3.2: treats unknown non-orca_command_failed reply error as respuest
     )
     try {
       await relay.refresh({
-        view: { projects: [{ id: 'alpha', name: 'alpha', questions: [alphaQuestion], conflicts: [], caidos: [] }], incomplete: false },
+        view: { projects: [{ id: 'alpha', name: 'alpha', questions: [alphaQuestion], conflicts: [], caidos: [] }], incomplete: false, complete: true },
         settings: {},
         watched: [],
         workspaceId: 'local-folder',
@@ -2832,9 +2837,9 @@ else:
     assert.equal(view.projects[0].error, undefined)
     assert.equal(view.projects[0].conflicts.length, 1)
     assert.deepEqual(view.projects[0].conflicts[0].answers, [
-      { text: 'b) dos', origin: 'other' },
-      { text: 'a) uno', origin: 'supervisor' },
-      { text: 'c) tres', origin: 'tab' }
+      { text: 'b) dos', origin: 'other', label: 'b' },
+      { text: 'a) uno', origin: 'supervisor', label: 'a' },
+      { text: 'c) tres', origin: 'tab', label: 'c' }
     ])
   } finally {
     await worker.deactivate()
@@ -3143,6 +3148,248 @@ test('adversarial: normal question answered from panel remains visible if it lat
     await worker.deactivate()
     mock.timers.reset()
     clock.mock.restore()
+    env.cleanup()
+  }
+})
+
+test('bot thresholdMinutes appears on the first pendientes read and keeps the last valid value on degraded responses', async () => {
+  for (const configured of [undefined, 10] as const) {
+    let settings: Record<string, JsonValue> = configured === undefined ? {} : { botThresholdMinutes: configured }
+    let failProjectList = false
+    const host = mockHost({
+      capabilities,
+      results: {
+        'settings.get': () => ({ settings }),
+        'project.list': () => {
+          if (failProjectList) throw new Error('fixture: project list unavailable')
+          return { projects: [], truncated: false }
+        },
+        'workspace.list': { workspaces: [], truncated: false }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    try {
+      const first = await worker.request('pendientes')
+      assert.equal(first.bot?.thresholdMinutes, configured ?? 0)
+      await waitForBotRefresh(worker)
+
+      settings = { botThresholdMinutes: -1 }
+      failProjectList = true
+      const degraded = await worker.request('bot', { away: true })
+      assert.deepEqual(degraded, { away: true, thresholdMinutes: configured ?? 0, pending: [], saved: true })
+    } finally {
+      await worker.deactivate()
+    }
+  }
+})
+
+test('bot reports saved true when persisted even if refresh fails, and false when not saving or failing to save', async () => {
+  let failStorageSet = false
+  const env = setupPanelEnv(undefined, false, true)
+  env.botResponses({ 'page:': { result: { items: [] } }, chats: chatList('home'), 'new-chat': sendOk, send: sendOk })
+  const worker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default({
+    ...orca,
+    host: { ...orca.host, async call(method, params, options) {
+      if (failStorageSet && method === 'storage.set') {
+        throw Object.assign(new Error('fixture: storage write failed'), { code: 'unavailable' })
+      }
+      return orca.host.call(method, params, options)
+    } }
+  }, join(env.root, 'scripts/estado')) }, { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    const readOnly = await worker.request('bot')
+    assert.equal(readOnly.saved, false)
+    const noOp = await worker.request('bot', {})
+    assert.equal(noOp.saved, false)
+
+    const savedAway = await worker.request('bot', { away: true })
+    assert.equal(savedAway.saved, true)
+    assert.equal(savedAway.away, true)
+
+    env.failProjectList(true)
+    const degradedRestart = await worker.request('bot', { newChat: true })
+    assert.equal(degradedRestart.saved, true)
+    assert.equal(env.host.data().storage['bot:restart'], 'manual')
+    const degradedRetry = await worker.request('bot', { retry: 'msg_alpha' })
+    assert.equal(degradedRetry.saved, true)
+
+    env.failProjectList(false)
+    failStorageSet = true
+    await assert.rejects(
+      () => worker.request('bot', { away: false }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'unavailable'
+    )
+    assert.equal(env.host.data().storage['bot:away'], true)
+    assert.equal((await worker.request('bot')).saved, false)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('responder returns uncertain only for uncertain reply delivery, maps pre-attempt timeout to action_failed, throws uncertain resuelta, and leaves bot unchanged', async () => {
+  // 1. Uncertain reply delivery returns { ok: false, uncertain: true, message }, logs uncertain without reply text, and keeps question open.
+  const uncertainEnv = setupPanelEnv()
+  uncertainEnv.failSendRead()
+  const uncertainWorker = await mountWorker(fixtureWorker(uncertainEnv.root), { host: uncertainEnv.host })
+  const secretReply = 'secreto_incierto_no_loggear'
+  try {
+    await uncertainWorker.request('pendientes')
+    const result = await uncertainWorker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: secretReply
+    })
+    assert.equal(result.ok, false)
+    if (!result.ok) {
+      assert.equal(result.uncertain, true)
+      assert.ok(result.message.length > 0)
+    }
+    const stillOpen = await uncertainWorker.request('pendientes')
+    assert.equal(stillOpen.projects[0].questions.map(q => q.msg_id).includes('msg_alpha'), true)
+    const logs = uncertainWorker.logs.map(line => JSON.parse(line)).filter(entry => entry.event === 'panel.responder')
+    assert.equal(logs.length, 1)
+    assert.equal(logs[0].outcome, 'uncertain')
+    assert.equal(logs[0].code, 'delivery_uncertain')
+    assert.equal(logs[0].cause_code, 'terminal_host_error')
+    assert.equal(logs[0].definitive, false)
+    assert.equal(uncertainWorker.logs.join('\n').includes(secretReply), false)
+
+    // Uncertain "Ya resuelta" must throw (never return uncertain).
+    await assert.rejects(
+      () => uncertainWorker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'resuelta' }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'action_failed'
+    )
+    const lastLog = uncertainWorker.logs.map(line => JSON.parse(line)).filter(entry => entry.event === 'panel.responder').at(-1)
+    assert.equal(lastLog.outcome, 'error')
+    assert.notEqual(lastLog.code, 'delivery_uncertain')
+  } finally {
+    await uncertainWorker.deactivate()
+    uncertainEnv.cleanup()
+  }
+
+  // 2. Timeout prior to attempt (e.g. loadHostContext timeout) throws action_failed, not timeout or uncertain.
+  const timeoutEnv = setupPanelEnv()
+  let failContextWithTimeout = false
+  const timeoutWorker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default({
+    ...orca,
+    host: { ...orca.host, async call(method, params, options) {
+      if (failContextWithTimeout && method === 'project.list') {
+        throw Object.assign(new Error('host context timeout'), { code: 'timeout' })
+      }
+      return orca.host.call(method, params, options)
+    } }
+  }, join(timeoutEnv.root, 'scripts/estado')) }, { host: timeoutEnv.host })
+  try {
+    await timeoutWorker.request('pendientes')
+    failContextWithTimeout = true
+    await assert.rejects(
+      () => timeoutWorker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'action_failed'
+    )
+    assert.equal(timeoutEnv.readCommands().length, 0)
+  } finally {
+    await timeoutWorker.deactivate()
+    timeoutEnv.cleanup()
+  }
+
+  // 3. Bot relay behavior for uncertain reply delivery remains respuesta_sin_confirmar.
+  const botEnv = setupPanelEnv(undefined, false, true, { storage: { 'bot:sent:msg_alpha': markFor(alphaQuestion, { item: 9 }) } })
+  botEnv.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
+  botEnv.beforeSend(() => { throw Object.assign(new Error('host timeout'), { code: 'timeout' }) })
+  const botWorker = await mountWorker(fixtureWorker(botEnv.root), { host: botEnv.host })
+  try {
+    const status = await botWorker.request('bot', { away: false })
+    assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
+  } finally {
+    await botWorker.deactivate()
+    botEnv.cleanup()
+  }
+})
+
+test('Snapshot.complete is false when rows are discarded or workspace status is truncated', async () => {
+  const env = setupPanelEnv()
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+    ...fixture.alpha,
+    questions: [null, ...fixture.alpha.questions]
+  }))
+  const workerDiscarded = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await workerDiscarded.request('pendientes')
+    assert.equal(view.incomplete, false)
+    assert.equal(view.complete, false)
+  } finally {
+    await workerDiscarded.deactivate()
+  }
+
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify(fixture.alpha))
+  const workerTruncated = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default({
+    ...orca,
+    host: { ...orca.host, async call(method, params, options) {
+      const res = await orca.host.call(method, params, options)
+      if (method === 'workspace.list') return { ...res, statusTruncated: true }
+      return res
+    } }
+  }, join(env.root, 'scripts/estado')) }, { host: env.host })
+  try {
+    const view = await workerTruncated.request('pendientes')
+    assert.equal(view.incomplete, false)
+    assert.equal(view.complete, false)
+  } finally {
+    await workerTruncated.deactivate()
+    env.cleanup()
+  }
+})
+
+test('conflict answers carry label computed by estado answer_label and null for ambiguous or optionless questions', async () => {
+  const env = setupPanelEnv()
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+    ...fixture.alpha,
+    questions: [],
+    conflicts: [
+      {
+        ...fixture.alpha.questions[0],
+        msg_id: 'msg_labels',
+        options: ['a) CSV', 'b) JSON', 'c) XML'],
+        options_text: 'a) CSV · b) JSON · c) XML',
+        answers: [
+          { text: 'a', origin: 'supervisor' },
+          { text: 'a — aprobado', origin: 'tab' },
+          { text: 'JSON', origin: 'other' },
+          { text: 'libre', origin: 'other' }
+        ]
+      },
+      {
+        ...fixture.alpha.questions[0],
+        msg_id: 'msg_ambiguous',
+        options: ['a) Igual', 'b) Igual'],
+        options_text: 'a) Igual · b) Igual',
+        answers: [
+          { text: 'Igual', origin: 'supervisor' },
+          { text: 'a', origin: 'tab' }
+        ]
+      },
+      {
+        ...fixture.alpha.questions[0],
+        msg_id: 'msg_no_options',
+        options: [],
+        options_text: 'texto libre',
+        recommended: null,
+        answers: [
+          { text: 'sí', origin: 'supervisor' },
+          { text: 'no', origin: 'tab' }
+        ]
+      }
+    ]
+  }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await worker.request('pendientes')
+    const [labels, ambiguous, noOptions] = view.projects[0].conflicts
+    assert.deepEqual(labels.answers.map(a => a.label), ['a', 'a', 'b', null])
+    assert.deepEqual(ambiguous.answers.map(a => a.label), [null, 'a'])
+    assert.deepEqual(noOptions.answers.map(a => a.label), [null, null])
+  } finally {
+    await worker.deactivate()
     env.cleanup()
   }
 })

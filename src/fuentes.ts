@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -21,8 +22,34 @@ def frame(marker, data):
     return 0
 `
 
-const readEstado = pythonFrame + `import pathlib, stat, subprocess, sys
-script, batch, roots, watch, reply_to = sys.argv[1:]
+const bundledEstadoPath = fileURLToPath(new URL('../scripts/estado', import.meta.url))
+
+const readEstado = pythonFrame + `import importlib.machinery, importlib.util, pathlib, stat, subprocess, sys
+script, label_script, batch, roots, watch, reply_to = sys.argv[1:]
+
+loader = importlib.machinery.SourceFileLoader("supervisar_estado", label_script)
+spec = importlib.util.spec_from_loader("supervisar_estado", loader)
+if spec is None:
+    raise ImportError("missing estado spec")
+estado_mod = importlib.util.module_from_spec(spec)
+loader.exec_module(estado_mod)
+answer_label = estado_mod.answer_label
+
+def with_labels(conflict):
+    if not isinstance(conflict, dict):
+        return conflict
+    options = conflict.get("options")
+    answers = conflict.get("answers")
+    if not isinstance(options, list) or not all(isinstance(o, str) for o in options) or not isinstance(answers, list):
+        return conflict
+    labeled = []
+    for ans in answers:
+        if isinstance(ans, dict) and isinstance(ans.get("text"), str):
+            label = answer_label(ans["text"], options) if options else None
+            labeled.append({**ans, "label": label})
+        else:
+            labeled.append(ans)
+    return {**conflict, "answers": labeled}
 
 def read_project(root, marker):
     try:
@@ -64,7 +91,7 @@ def read_project(root, marker):
             fallen_fields = ("run", "msg_id", "created_at", "session", "profile", "worktree", "status", "intent")
             data = dict(
                 questions=project_questions(report["questions"]),
-                conflicts=project_questions(report["conflicts"], ("answers",)),
+                conflicts=[with_labels(item) for item in project_questions(report["conflicts"], ("answers",))],
                 caidos=[
                     {**{field: item[field] for field in fallen_fields},
                      "questions": project_questions(item["questions"])}
@@ -449,7 +476,9 @@ function answerOrigin(value: unknown): AnswerOrigin {
 
 function conflictAnswer(value: unknown): ConflictAnswer {
   const row = record(value)
-  return { text: string(row.text), origin: answerOrigin(row.origin) }
+  const { label } = row
+  if (label !== null && typeof label !== 'string') throw new TypeError('label')
+  return { text: string(row.text), origin: answerOrigin(row.origin), label }
 }
 
 function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) => void): Report {
@@ -606,7 +635,7 @@ function framedPythonCommand(script: string, marker: string, args: string[]): st
 
 async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], estadoPath: string, watch: boolean, own: Set<string>, replyTo = '') {
   const marker = 'SUPERVISAR_' + randomUUID().replaceAll('-', '')
-  const command = framedPythonCommand(readEstado, marker, [estadoPath, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo])
+  const command = framedPythonCommand(readEstado, marker, [estadoPath, bundledEstadoPath, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo])
   // shortcut: a single batch up to the host's command limit, split the project batch if this limit is reached.
   if (command.length > terminalCommandLimit) {
     throw new SourceError('leer estado', 'terminal_command_too_large', 'La lectura de estado supera el límite del comando de Orca.')
@@ -1032,12 +1061,16 @@ export type ClosedReason = typeof closureReasons[number] | 'conflict'
 type SourceIssue = { operation: string; code: string }
 
 export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], skipped: SourceIssue[], own: Set<string>, estadoPath: string) {
-  const view: Snapshot = { projects: [], incomplete: false }
+  const view: Snapshot = { projects: [], incomplete: false, complete: false }
   const { local, truncated, settings, workspaces, workspaceTruncated, statusTruncated, workspace } = await loadHostContext(orca, true)
   view.incomplete = truncated || workspaceTruncated
   const watched = workspaces.filter(w => w.hostId === 'local' && local.some(p => p.id === w.projectId))
   const unreadable = new Set<string>()
-  if (!local.length) return { view, settings, watched, workspaceId: workspace?.id, unreadable, projects: [], mail: [], complete: !view.incomplete }
+  if (!local.length) {
+    const complete = !view.incomplete
+    view.complete = complete
+    return { view, settings, watched, workspaceId: workspace?.id, unreadable, projects: [], mail: [], complete }
+  }
   const watch = watched.length > 0
 
   const batch = await (async () => {
@@ -1086,6 +1119,7 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
       failures.push({ operation: error.operation, code: error.code })
     }
   }
-  return { view, settings, watched, workspaceId: workspace?.id, unreadable, projects, mail,
-    complete: !view.incomplete && !statusTruncated && !failures.length }
+  const complete = !view.incomplete && !statusTruncated && !failures.length
+  view.complete = complete
+  return { view, settings, watched, workspaceId: workspace?.id, unreadable, projects, mail, complete }
 }

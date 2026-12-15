@@ -10,7 +10,9 @@ const question = (msg_id: string, fields: Partial<Question>): Question => ({
 })
 const project = (id: string, fields: Partial<ProjectView>): ProjectView =>
   ({ id, name: id, questions: [], conflicts: [], caidos: [], ...fields })
-const snapshot = (...projects: ProjectView[]): Snapshot => ({ projects, incomplete: false, bot: { away: false, pending: [] } })
+const snapshot = (...projects: ProjectView[]): Snapshot => ({
+  projects, incomplete: false, complete: true, bot: { away: false, thresholdMinutes: 0, pending: [] }
+})
 // Same id the panel builds for each entry.
 const entryId = (projectId: string, msgId: string) => JSON.stringify([projectId, msgId])
 const selecting = (projectId: string, msgId: string) =>
@@ -42,9 +44,9 @@ const conflicto: Conflict = {
     recommended: 0
   }),
   answers: [
-    { text: 'a) Sí, desde el lunes', origin: 'supervisor' },
-    { text: 'b) No, esperamos al cierre', origin: 'tab' },
-    { text: 'a', origin: 'other' }
+    { text: 'a) Sí, desde el lunes', origin: 'supervisor', label: 'a' },
+    { text: 'b) No, esperamos al cierre', origin: 'tab', label: 'b' },
+    { text: 'a', origin: 'other', label: 'a' }
   ]
 }
 const caido: Fallen = {
@@ -67,7 +69,8 @@ export default defineCheck({
     requests: {
       pendientes: {
         projects: [alpha, project('beta', { questions: [vieja], error: 'no se pudo leer el estado del supervisor' })],
-        incomplete: true
+        incomplete: true,
+        complete: false
       }
     }
   },
@@ -76,7 +79,7 @@ export default defineCheck({
     requests: {
       pendientes: {
         ...lista,
-        bot: { away: true, pending: [
+        bot: { away: true, thresholdMinutes: 0, pending: [
           { msgId: 'msg_largo', state: 'envio_sin_confirmar' },
           { msgId: 'msg_ruta', state: 'respuesta_sin_confirmar', reason: 'fallo_envio' },
           { msgId: 'msg_vieja', state: 'rechazada', reason: 'multilinea' },

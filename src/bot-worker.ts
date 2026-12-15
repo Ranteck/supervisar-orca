@@ -85,11 +85,25 @@ function storedRestart(value: JsonValue): RestartReason | undefined {
   throw new TypeError('invalid Home restart mark')
 }
 
+function validSettings(settings: Source['settings']) {
+  const name = settings.botName ?? 'Supervisor'
+  const threshold = settings.botThresholdMinutes ?? 0
+  if (typeof name !== 'string' || !name.trim() || /[\x00-\x1f\x7f-\x9f]/.test(name) ||
+    typeof threshold !== 'number' || !Number.isInteger(threshold) || threshold < 0 || threshold > 1440) {
+    return undefined
+  }
+  return { name, threshold }
+}
+
 export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: AnswerQuestion,
   readState: (project: string, msgId: string) => ReturnType<typeof readProjectState>,
   answered: ReadonlySet<string>) {
-  let status: BotStatus = { away: false, pending: [] }
+  let status: BotStatus = { away: false, thresholdMinutes: 0, pending: [] }
   let poll = false
+  function syncSettings(settings: Source['settings']) {
+    const valid = validSettings(settings)
+    if (valid) status = { ...status, thresholdMinutes: valid.threshold }
+  }
   const set = (key: string, value: JsonValue) =>
     orca.host.call('storage.set', { key, value })
   const remove = (key: string) => orca.host.call('storage.delete', { key })
@@ -121,6 +135,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     let failure: ReturnType<typeof issue> | undefined
     let deadline: number | undefined
     let away = status.away
+    let thresholdMinutes = status.thresholdMinutes
     let loaded = false
     poll ||= source.view.projects.some(project => project.questions.length > 0)
     const log = (event: string, data: Record<string, unknown>) => orca.log(JSON.stringify({ event, id, ...data }))
@@ -174,12 +189,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
 
       loaded = true
       operation = 'settings.get'
-      const name = source.settings.botName ?? 'Supervisor'
-      const threshold = source.settings.botThresholdMinutes ?? 0
-      if (typeof name !== 'string' || !name.trim() || /[\x00-\x1f\x7f-\x9f]/.test(name) ||
-        typeof threshold !== 'number' || !Number.isInteger(threshold) || threshold < 0 || threshold > 1440) {
-        throw new SourceError(operation, 'invalid_bot_settings', 'La configuración del bot no es válida.')
-      }
+      const parsed = validSettings(source.settings)
+      if (!parsed) throw new SourceError(operation, 'invalid_bot_settings', 'La configuración del bot no es válida.')
+      const { name, threshold } = parsed
+      thresholdMinutes = threshold
       const thresholdMs = threshold * minute
       const { workspaceId, view, unreadable } = source
       const projects = new Map(view.projects.filter(project => !unreadable.has(project.id)).map(project => [project.id, project]))
@@ -530,7 +543,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const savedPending = loaded ? [...marks.values()].flatMap(pendingMark) : status.pending
       const pending = new Map(savedPending.map(row => [row.msgId, row]))
       for (const [msgId, row] of transient) pending.set(msgId, row)
-      status = { away, pending: [...pending.values()] }
+      status = { away, thresholdMinutes, pending: [...pending.values()] }
       const storageIssue = invalidStorage.length
         ? { operation: 'interpretar storage del bot', code: 'invalid_storage', keys: invalidStorage } : undefined
       log('bot.refresh', {
@@ -541,5 +554,5 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       })
     }
   }
-  return { refresh, request, status: () => status, needsPoll: () => poll, away: async () => (await get('bot:away')) === true }
+  return { refresh, request, syncSettings, status: () => status, needsPoll: () => poll, away: async () => (await get('bot:away')) === true }
 }

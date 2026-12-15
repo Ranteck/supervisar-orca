@@ -15,7 +15,11 @@ const alpha = {
   ...empty, id: 'alpha', name: 'alpha', questions: [first],
   conflicts: [{
     ...first, msg_id: 'msg_conflict', question: '¿Mostramos el aviso?',
-    answers: [{ text: 'sí', origin: 'supervisor' as const }, { text: 'quizás', origin: 'other' as const }, { text: 'no', origin: 'tab' as const }]
+    answers: [
+      { text: 'sí', origin: 'supervisor' as const, label: null },
+      { text: 'quizás', origin: 'other' as const, label: null },
+      { text: 'no', origin: 'tab' as const, label: null }
+    ]
   }],
   caidos: [{
     run: 'run_lost', msg_id: 'msg_lost', created_at: first.created_at,
@@ -38,7 +42,7 @@ const hasItems = (nodes: Found[], items: unknown) =>
 test('counts questions and conflicts across projects, leaves out empty groups and preserves listing errors', async () => {
   let projects = [alpha, beta, empty]
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ projects, incomplete: true })
+    pendientes: () => ({ projects, incomplete: true, complete: false })
   } }) })
   try {
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 3' }))
@@ -59,7 +63,7 @@ test('sends the literal option once on touch, focuses the tab, and removes confi
   const replies: ReplyInput[] = []
   const terminals: string[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, projects: [alpha, beta] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [alpha, beta] }),
     responder: input => { replies.push(input); return { ok: true } },
     'ir-a-pestana': ({ terminal }) => { terminals.push(terminal); return { focused: true } }
   } }) })
@@ -88,7 +92,7 @@ test('sends the literal option once on touch, focuses the tab, and removes confi
 test('sends the touched option even when the composer has an unsent draft', async () => {
   const replies: ReplyInput[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, projects: [alpha] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [alpha] }),
     responder: input => { replies.push(input); return { ok: true } }
   } }) })
   try {
@@ -109,7 +113,7 @@ for (const [label, body, message] of [
   test('sends an option ' + label + ' verbatim and preserves the draft on rejection', async () => {
     const replies: ReplyInput[] = []
     const ui = await mount(panel, { host: mockHost({ requests: {
-      pendientes: () => ({ incomplete: false, projects: [{ ...alpha, questions: [{ ...first, options: [body] }] }] }),
+      pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, questions: [{ ...first, options: [body] }] }] }),
       responder: input => {
         replies.push(input)
         throw new Error(message)
@@ -132,7 +136,7 @@ for (const [label, body, message] of [
 test('shows a failed option send and retries when touched again', async () => {
   const replies: ReplyInput[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, projects: [alpha] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [alpha] }),
     responder: input => {
       replies.push(input)
       if (replies.length === 1) throw new Error('Orca rechazó el envío.')
@@ -162,7 +166,7 @@ test('disables all question controls during a reply and retains the draft after 
   let markRequested!: () => void
   const requested = new Promise<void>(resolve => { markRequested = resolve })
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, projects: [alpha] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [alpha] }),
     responder: input => {
       markRequested()
       assert.deepEqual(input, { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'CSV por ahora' })
@@ -199,7 +203,7 @@ test('keeps the pending and rejected reply visible when a refresh removes the qu
   let markRequested!: () => void
   const requested = new Promise<void>(resolve => { markRequested = resolve })
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, projects }),
+    pendientes: () => ({ incomplete: false, complete: true, projects }),
     responder: input => {
       markRequested()
       assert.deepEqual(input, { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'CSV por ahora' })
@@ -237,13 +241,19 @@ test('keeps the pending and rejected reply visible when a refresh removes the qu
 
 for (const timing of ['during the send', 'after rejection']) {
   test('keeps the reply draft and both answers when a conflict arrives ' + timing, async () => {
-    const conflict = { ...first, answers: [{ text: 'a) CSV', origin: 'supervisor' as const }, { text: 'b) JSON', origin: 'tab' as const }] }
+    const conflict = {
+      ...first,
+      answers: [
+        { text: 'a) CSV', origin: 'supervisor' as const, label: 'a' },
+        { text: 'b) JSON', origin: 'tab' as const, label: 'b' }
+      ]
+    }
     let projects = [alpha]
     let rejectReply!: (error: Error) => void
     let markRequested!: () => void
     const requested = new Promise<void>(resolve => { markRequested = resolve })
     const ui = await mount(panel, { host: mockHost({ requests: {
-      pendientes: () => ({ incomplete: false, projects }),
+      pendientes: () => ({ incomplete: false, complete: true, projects }),
       responder: () => new Promise((_resolve, reject) => {
         rejectReply = reject
         markRequested()
@@ -286,7 +296,7 @@ for (const timing of ['during the send', 'after rejection']) {
 
 test('renders a compact list and opens details for questions and conflicts', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ projects: [alpha, beta], incomplete: false })
+    pendientes: () => ({ projects: [alpha, beta], incomplete: false, complete: true })
   } }) })
   try {
     assert.ok(ui.find({ type: 'Text', text: 'alpha' }))
@@ -339,7 +349,7 @@ test('renders a compact list and opens details for questions and conflicts', asy
 test('submits the edited single-line draft on Enter', async () => {
   const replies: ReplyInput[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ projects: [{ ...beta }], incomplete: false }),
+    pendientes: () => ({ projects: [{ ...beta }], incomplete: false, complete: true }),
     responder: input => { replies.push(input); return { ok: true } }
   } }) })
   try {
@@ -356,7 +366,7 @@ test('submits the edited single-line draft on Enter', async () => {
 
 test('F1 rows put the question first and the orchestrator without orq- in muted small text', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ projects: [beta], incomplete: false })
+    pendientes: () => ({ projects: [beta], incomplete: false, complete: true })
   } }) })
   try {
     const row = ui.find(secondRow)
@@ -374,18 +384,18 @@ test('F1 rows put the question first and the orchestrator without orq- in muted 
 })
 
 test('F5 shows no empty state when a read failed or the list is incomplete', async () => {
-  let snapshot = { projects: [{ ...empty, error: 'No se pudo consultar Vacío.' }], incomplete: false }
+  let snapshot = { projects: [{ ...empty, error: 'No se pudo consultar Vacío.' }], incomplete: false, complete: false }
   const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => snapshot } }) })
   try {
     assert.equal(ui.find({ type: 'EmptyState' }), null)
     const callout = ui.find({ type: 'Callout', text: /Vacío · No se pudo consultar Vacío\./ })
     assert.equal(callout?.props.tone, 'warning')
     assert.equal(callout?.props.title, 'No pude leer todo')
-    snapshot = { projects: [empty], incomplete: true }
+    snapshot = { projects: [empty], incomplete: true, complete: false }
     await ui.post('pendientes.changed', { ok: true })
     assert.equal(ui.find({ type: 'EmptyState' }), null)
     assert.ok(ui.find({ type: 'Callout', text: /lista incompleta/ }))
-    snapshot = { projects: [empty], incomplete: false }
+    snapshot = { projects: [empty], incomplete: false, complete: true }
     await ui.post('pendientes.changed', { ok: true })
     assert.equal(ui.find({ type: 'Callout' }), null)
     assert.equal(ui.findAll({ type: 'EmptyState' }).length, 1)
@@ -397,7 +407,7 @@ test('F5 shows no empty state when a read failed or the list is incomplete', asy
 test('F9 F18 says Te necesita with one and shows a single titled empty state with zero', async () => {
   let projects = [beta]
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ projects, incomplete: false })
+    pendientes: () => ({ projects, incomplete: false, complete: true })
   } }) })
   try {
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
@@ -420,10 +430,10 @@ test('F14 orders each project by creation time with conflicts included', async (
   const early = { ...first, msg_id: 'msg_early', question: 'Temprano', created_at: '2026-12-08T11:00:00Z' }
   const middle = {
     ...first, msg_id: 'msg_middle', question: 'Medio', created_at: '2026-12-08T13:00:00Z',
-    answers: [{ text: 'sí', origin: 'supervisor' as const }, { text: 'no', origin: 'tab' as const }]
+    answers: [{ text: 'sí', origin: 'supervisor' as const, label: null }, { text: 'no', origin: 'tab' as const, label: null }]
   }
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, projects: [{ ...empty, id: 'o', name: 'o', questions: [late, early], conflicts: [middle] }] })
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'o', name: 'o', questions: [late, early], conflicts: [middle] }] })
   } }) })
   try {
     assert.deepEqual(ui.findAll({ type: 'ListItem' }).map(row => row.text.split(' ')[0]), ['Temprano', 'Medio', 'Tarde'])
@@ -437,7 +447,7 @@ test('F14 orders each project by creation time with conflicts included', async (
 test('F26 Ya resuelta asks for confirmation, can be cancelled, and changing question cancels it', async () => {
   const replies: ReplyInput[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, projects: [alpha, beta] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [alpha, beta] }),
     responder: input => { replies.push(input); return { ok: true } }
   } }) })
   const resolved = { type: 'Button', text: 'Ya resuelta' }
@@ -472,7 +482,7 @@ test('F26 Ya resuelta asks for confirmation, can be cancelled, and changing ques
 
 test('F27 confirms a sent reply and a resolved question on the next screen until the next action', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, projects: [alpha, beta] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [alpha, beta] }),
     responder: () => ({ ok: true })
   } }) })
   try {
@@ -497,7 +507,7 @@ test('F28 F29 F30 shows sending, titled errors and a conflict explanation with a
   let markRequested!: () => void
   const requested = new Promise<void>(resolve => { markRequested = resolve })
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, projects: [alpha] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [alpha] }),
     responder: () => new Promise((_resolve, reject) => { rejectReply = reject; markRequested() }),
     'ir-a-pestana': () => ({ focused: false })
   } }) })
@@ -536,7 +546,7 @@ test('F6 F7 F8 F12 F13 F16 F19 refresh chrome, read errors, fallen description, 
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => {
       if (fail) throw new Error('Orca no respondió.')
-      return { incomplete: false, projects: [alpha, { ...beta, questions: [second, long] }] }
+      return { incomplete: false, complete: true, projects: [alpha, { ...beta, questions: [second, long] }] }
     }
   } }) })
   try {
@@ -583,7 +593,7 @@ for (const [question, expected = question] of titleCases) {
   test('R1 keeps the complete title for ' + question, async () => {
     const project = { ...alpha, questions: [{ ...first, question }], conflicts: [] }
     const ui = await mount(panel, { host: mockHost({ requests: {
-      pendientes: () => ({ incomplete: false, projects: [project] })
+      pendientes: () => ({ incomplete: false, complete: true, projects: [project] })
     } }) })
     try {
       await ui.press({ type: 'ListItem' })
@@ -607,7 +617,7 @@ test('R3 opens the live list when a saved selection is 30 minutes old', async ()
 test('F36 keeps the selection in the named plugin atom the capture scenarios seed', async () => {
   const id = JSON.stringify(['beta', 'msg_beta'])
   const ui = await mount(panel, {
-    host: mockHost({ requests: { pendientes: () => ({ incomplete: false, projects: [alpha, beta] }) } }),
+    host: mockHost({ requests: { pendientes: () => ({ incomplete: false, complete: true, projects: [alpha, beta] }) } }),
     persisted: { plugin: { selected: { id, at: Date.now() } } }
   })
   try {
@@ -629,7 +639,7 @@ const a = question('msg_a', '00')
 const b = question('msg_b', '01')
 const c = question('msg_c', '02')
 const snapshot = (questions = [a, b, c]) => ({
-  incomplete: false, projects: [{ id: 'demo', name: 'Demo', questions, conflicts: [], caidos: [] }]
+  incomplete: false, complete: true, projects: [{ id: 'demo', name: 'Demo', questions, conflicts: [], caidos: [] }]
 })
 const row = (item: typeof a) => ({ type: 'ListItem', text: new RegExp(item.question) })
 const heading = (item: typeof a) => ({ type: 'Heading', text: item.question })
@@ -760,7 +770,7 @@ test('F26 confirmation does not return when an incomplete refresh temporarily re
   try {
     await ui.press(row(a))
     await ui.press(button('Ya resuelta'))
-    reading = { incomplete: true, projects: [] }
+    reading = { incomplete: true, complete: false, projects: [] }
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
     assert.equal(ui.find(confirm), null)
@@ -848,10 +858,10 @@ const retryBotButton = button('Reintentar')
 test('shows away mode from the worker and sends both toggle values from the list', async () => {
   const requests: unknown[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot(), bot: { away: false, pending: [] } }),
+    pendientes: () => ({ ...snapshot(), bot: { away: false, thresholdMinutes: 0, pending: [] } }),
     bot: input => {
       requests.push(input)
-      return { away: input.away ?? false, pending: [] }
+      return { away: input.away ?? false, thresholdMinutes: 0, pending: [], saved: true }
     }
   } }) })
   try {
@@ -870,11 +880,11 @@ test('shows away mode from the worker and sends both toggle values from the list
 test('requests a Home restart without changing away mode and shows request errors', async () => {
   const requests: unknown[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot(), bot: { away: true, pending: [] } }),
+    pendientes: () => ({ ...snapshot(), bot: { away: true, thresholdMinutes: 0, pending: [] } }),
     bot: input => {
       requests.push(input)
       if (requests.length === 1) throw new Error('No se pudo actualizar el bot.')
-      return { away: true, pending: [] }
+      return { away: true, thresholdMinutes: 0, pending: [], saved: true }
     }
   } }) })
   try {
@@ -889,7 +899,7 @@ test('requests a Home restart without changing away mode and shows request error
 })
 
 test('shows all pending bot states and only retries an unconfirmed forward', async () => {
-  const bot: BotStatus = { away: false, pending: [
+  const bot: BotStatus = { away: false, thresholdMinutes: 0, pending: [
     { msgId: 'msg_a', state: 'envio_sin_confirmar' },
     { msgId: 'msg_b', state: 'respuesta_sin_confirmar', reason: 'fallo_envio' },
     { msgId: 'msg_c', state: 'rechazada', reason: 'multilinea' },
@@ -900,7 +910,7 @@ test('shows all pending bot states and only retries an unconfirmed forward', asy
     pendientes: () => ({ ...snapshot(), bot }),
     bot: input => {
       requests.push(input)
-      return { ...bot, pending: bot.pending.filter(item => item.msgId !== input.retry) }
+      return { ...bot, pending: bot.pending.filter(item => item.msgId !== input.retry), saved: true }
     }
   } }) })
   try {
@@ -919,7 +929,7 @@ test('shows all pending bot states and only retries an unconfirmed forward', asy
 })
 
 test('review 5: the panel applies bot status even if its change event arrives during the project request', async () => {
-  const initial = { ...snapshot(), bot: { away: false, pending: [] } }
+  const initial = { ...snapshot(), bot: { away: false, thresholdMinutes: 0, pending: [] } }
   const gate = Promise.withResolvers<typeof initial>()
   const entered = Promise.withResolvers<void>()
   let reads = 0
@@ -929,7 +939,7 @@ test('review 5: the panel applies bot status even if its change event arrives du
         entered.resolve()
         return gate.promise
       }
-      return { ...initial, bot: { away: reads > 2, pending: [] } }
+      return { ...initial, bot: { away: reads > 2, thresholdMinutes: 0, pending: [] } }
     }
   } }) })
   try {
@@ -951,23 +961,23 @@ test('REQ-1 REQ-3 REQ-4 conflict detail acts as a normal question with origins, 
   const c1 = {
     ...first, msg_id: 'msg_c1', question: '¿Qué formato usamos?', created_at: '2026-12-08T12:00:00Z',
     answers: [
-      { text: 'a) CSV', origin: 'supervisor' as const },
-      { text: 'prefiero TSV', origin: 'other' as const },
-      { text: 'b) JSON', origin: 'tab' as const }
+      { text: 'a) CSV', origin: 'supervisor' as const, label: 'a' },
+      { text: 'prefiero TSV', origin: 'other' as const, label: null },
+      { text: 'b) JSON', origin: 'tab' as const, label: 'b' }
     ]
   }
   const c2 = {
     ...second, msg_id: 'msg_c2', question: '¿Cuándo desplegamos?', created_at: '2026-12-08T12:01:00Z',
     options_text: 'Hoy o mañana',
-    answers: [{ text: 'hoy', origin: 'other' as const }, { text: 'mañana', origin: 'tab' as const }]
+    answers: [{ text: 'hoy', origin: 'other' as const, label: null }, { text: 'mañana', origin: 'tab' as const, label: null }]
   }
   const c3 = {
     ...first, msg_id: 'msg_c3', question: '¿Cerramos el PR?', created_at: '2026-12-08T12:02:00Z',
-    answers: [{ text: 'sí', origin: 'supervisor' as const }, { text: 'no', origin: 'tab' as const }]
+    answers: [{ text: 'sí', origin: 'supervisor' as const, label: null }, { text: 'no', origin: 'tab' as const, label: null }]
   }
   const replies: ReplyInput[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, projects: [{ ...empty, id: 'alpha', name: 'alpha', conflicts: [c1, c2, c3] }] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', conflicts: [c1, c2, c3] }] }),
     responder: input => { replies.push(input); return { ok: true } }
   } }) })
   const back = { type: 'Button', text: '← Pendientes' }
@@ -1031,6 +1041,7 @@ test('adversarial: normal question answered from panel reappears if a refresh re
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({
       incomplete: false,
+      complete: true,
       projects: [{
         ...empty,
         id: 'alpha',
@@ -1038,7 +1049,10 @@ test('adversarial: normal question answered from panel reappears if a refresh re
         questions: conflicted ? [] : [first],
         conflicts: conflicted ? [{
           ...first,
-          answers: [{ text: 'a) CSV', origin: 'other' as const }, { text: 'b) JSON', origin: 'tab' as const }]
+          answers: [
+            { text: 'a) CSV', origin: 'other' as const, label: 'a' },
+            { text: 'b) JSON', origin: 'tab' as const, label: 'b' }
+          ]
         }] : []
       }]
     }),
@@ -1053,6 +1067,23 @@ test('adversarial: normal question answered from panel reappears if a refresh re
     await ui.press({ type: 'IconButton', label: 'Actualizar' })
     assert.ok(ui.find({ type: 'Badge', text: 'Conflicto' }))
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('uncertain responder result keeps question open, preserves draft, and shows the message', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [alpha, beta] }),
+    responder: () => ({ ok: false, uncertain: true, message: 'La terminal no confirmó el envío a tiempo.' })
+  } }) })
+  try {
+    await ui.press(firstRow)
+    await ui.type(input, 'CSV por ahora')
+    await ui.press(button('Enviar'))
+    assert.ok(ui.find({ type: 'Heading', text: firstTitle }))
+    assert.equal(ui.valueOf(input), 'CSV por ahora')
+    assert.ok(ui.find({ type: 'Text', text: 'La terminal no confirmó el envío a tiempo.' }))
   } finally {
     ui.unmount()
   }
