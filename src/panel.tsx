@@ -36,6 +36,7 @@ const drafts = atom<Record<string, string>>('drafts', {}, { persist: 'plugin' })
 type ReplyForm = {
   sending?: boolean; action?: ReplyInput['action']; source?: 'draft' | number
   error?: string; errorTitle?: string; uncertain?: boolean; submittedEntry?: Entry
+  tabError?: string
 }
 const forms = atom<Record<string, ReplyForm>>({})
 const botBusy = atom(false)
@@ -57,7 +58,7 @@ async function refresh(signal: AbortSignal, requested = false) {
     const snapshot = await plugin.request('pendientes', { refresh: requested }, { signal })
     if (!signal.aborted) {
       const selectedId = currentSelectedId()
-      const entries = groupEntries(snapshot.projects, read(sent)).flatMap(group => group.entries)
+      const entries = openEntries(snapshot)
       const liveEntry = selectedId === null ? undefined : entries.find(entry => entry.id === selectedId)
       if (liveEntry) {
         set(openEntry, liveEntry)
@@ -77,6 +78,12 @@ async function refresh(signal: AbortSignal, requested = false) {
               : `La pregunta de ${prevEntry.item.orchestrator} se cerró en otro lado.`
             update(closedNotices, previous => [...previous.filter(item => item.id !== selectedId), { id: selectedId, text }])
           }
+          update(forms, previous => {
+            if (!(selectedId in previous)) return previous
+            const next = { ...previous }
+            delete next[selectedId]
+            return next
+          })
           set(selected, null)
           set(openEntry, null)
         }
@@ -124,13 +131,14 @@ function go(id: string | null, auto = false) {
     set(openEntry, null)
   } else {
     set(lastOpened, id)
-    const entries = groupEntries(read(view)?.projects ?? [], read(sent)).flatMap(group => group.entries)
+    const entries = openEntries()
     set(openEntry, entries.find(entry => entry.id === id) ?? null)
   }
 }
 
 function dismissClosedNotice(id: string) {
   update(closedNotices, previous => previous.filter(item => item.id !== id))
+  if (openEntries().some(entry => entry.id === id)) return
   update(drafts, previous => {
     if (!(id in previous)) return previous
     const next = { ...previous }
@@ -153,7 +161,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
   const { id } = entry
   if (read(forms)[id]?.sending || read(sent).includes(sentKey(id, entry.conflict))) return
   set(confirming, null)
-  changeForm(id, { sending: true, action: input.action, source, error: '', uncertain: false, submittedEntry: entry })
+  changeForm(id, { sending: true, action: input.action, source, error: '', tabError: '', uncertain: false, submittedEntry: entry })
   try {
     const result = await plugin.request('responder', input)
     if (!result.ok) {
@@ -167,8 +175,8 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       return
     }
     const nextResolved = [...read(sent), sentKey(id, entry.conflict)]
-    const entries = groupEntries(read(view)?.projects ?? [], nextResolved).flatMap(group => group.entries)
-    const oldEntries = groupEntries(read(view)?.projects ?? [], read(sent), entry).flatMap(group => group.entries)
+    const entries = openEntries(read(view), nextResolved)
+    const oldEntries = openEntries(read(view), read(sent), entry)
     const index = oldEntries.findIndex(item => item.id === id)
     const nextEntry = index === -1 ? undefined : entries[index]
     update(sent, previous => [...previous, sentKey(id, entry.conflict)])
@@ -204,8 +212,21 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
   }
 }
 
+/** Slice `text` to at most `max` UTF-16 code units without splitting a surrogate pair. */
+function safeSlice(text: string, max: number) {
+  if (max <= 0) return ''
+  if (text.length <= max) return text
+  const lead = text.charCodeAt(max - 1)
+  const trail = text.charCodeAt(max)
+  const end = lead >= 0xd800 && lead <= 0xdbff && trail >= 0xdc00 && trail <= 0xdfff ? max - 1 : max
+  return text.slice(0, end)
+}
+
 function cleanDraft(value: string) {
-  return value.replace(/ *[\x00-\x1f\x7f-\x9f\u2028\u2029]+ */g, ' ').slice(0, 500)
+  const collapsed = value.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029 ]+/g, match =>
+    /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(match) ? ' ' : match
+  )
+  return safeSlice(collapsed, 500)
 }
 
 function cutTitle(text: string, max: number): { heading: string; consumed: number } {
@@ -213,7 +234,7 @@ function cutTitle(text: string, max: number): { heading: string; consumed: numbe
   const headEnd = end === -1 ? text.length : (text[end] === '\n' ? end : end + 1)
   const head = text.slice(0, headEnd).trimEnd()
   if (head.length <= max) return { heading: head, consumed: headEnd }
-  const slice = head.slice(0, max - 1)
+  const slice = safeSlice(head, max - 1)
   const space = slice.lastIndexOf(' ')
   const prefix = (space > 0 ? slice.slice(0, space) : slice).trimEnd()
   return { heading: prefix + '…', consumed: prefix.length }
@@ -397,7 +418,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
   const entry = entries[index]
   const { id, project, item, conflict } = entry
   const draft = read(drafts)[id] ?? ''
-  const { error = '', errorTitle = '', sending = false, action, source, uncertain = false } = read(forms)[id] ?? {}
+  const { error = '', errorTitle = '', tabError = '', sending = false, action, source, uncertain = false } = read(forms)[id] ?? {}
   const next = entries[index + 1]?.id ?? null
   const send = (body: string, sendSource: 'draft' | number) => {
     if (Date.now() - read(autoAdvancedAt) < 1000) return
@@ -406,8 +427,8 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
   const terminal = item.terminal
   async function focus() {
     if (terminal === null) return
-    const failed = (message: string) => changeForm(id, { error: message, errorTitle: 'No se pudo ir a la pestaña', uncertain: false })
-    changeForm(id, { error: '', uncertain: false })
+    const failed = (message: string) => changeForm(id, { tabError: message })
+    changeForm(id, { tabError: '' })
     try {
       const result = await plugin.request('ir-a-pestana', { terminal })
       if (!result.focused) failed('No se pudo enfocar la pestaña.')
@@ -497,6 +518,9 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
           {uncertain && <TabButton terminal={terminal} disabled={sending} onPress={focus} />}
         </Stack>
       </Callout>}
+      {tabError && <Callout tone="danger" title="No se pudo ir a la pestaña">
+        <Text>{tabError}</Text>
+      </Callout>}
       <Stack gap="xs">
         <Separator />
         <Box direction="row" align="center" gap="xs">
@@ -535,6 +559,10 @@ const byCreation = (a: Question, b: Question) => (Date.parse(a.created_at) || 0)
 
 function sentKey(id: string, conflict: Conflict | undefined) {
   return conflict ? 'conflict:' + id : id
+}
+
+function openEntries(snapshot: Snapshot | null = read(view), resolved: string[] = read(sent), submitted?: Entry) {
+  return groupEntries(snapshot?.projects ?? [], resolved, submitted).flatMap(group => group.entries)
 }
 
 function groupEntries(projects: ProjectView[], resolved: string[], submitted?: Entry) {
