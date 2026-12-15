@@ -321,6 +321,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       return { ok: true }
     } catch (cause) {
       const rawError = toPanelError(cause, operation, 'No se pudo enviar la respuesta en Orca.')
+      // Pre-attempt timeout means nothing left Orca; post-attempt timeout makes delivery uncertain.
       const error = !attempted && rawError.code === 'timeout'
         ? new PanelError('action_failed', rawError.message, rawError.logCode, rawError.operation, rawError)
         : rawError

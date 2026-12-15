@@ -100,6 +100,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
   answered: ReadonlySet<string>) {
   let status: BotStatus = { away: false, thresholdMinutes: 0, pending: [] }
   let poll = false
+  // Ignore invalid settings so the last valid threshold survives degraded reads.
   function syncSettings(settings: Source['settings']) {
     const valid = validSettings(settings)
     if (valid) status = { ...status, thresholdMinutes: valid.threshold }

@@ -713,7 +713,7 @@ test('REQ-15 advances to the next live question when the original successor clos
     await refreshing
     assert.deepEqual(calls, [{ project: 'demo', msg_id: 'msg_a', action: 'reply', body: 'Respuesta para A' }])
     assert.ok(ui.find({ type: 'Callout', text: 'Enviado a orq-msg_a: «Respuesta para A». Ahora: Pregunta msg_c · 1 de 1' }))
-    assert.equal(Boolean(ui.find(heading(c))), true, 'Vuelve a la lista aunque C sigue abierta')
+    assert.equal(Boolean(ui.find(heading(c))), true, 'Avanza a C que sigue abierta')
   } finally { finish(); await sending; ui.unmount() }
 })
 
@@ -1765,7 +1765,7 @@ test('REQ-12 puts the last project first when it holds the oldest question', asy
   } }) })
   try {
     assert.deepEqual(ui.findAll({ type: 'List' }).map(node => node.label), ['beta', 'alpha'])
-    assert.deepEqual(ui.findAll({ type: 'ListItem' }).map(node => node.text.split(' ')[0]), ['Más', 'Más'])
+    assert.deepEqual(ui.findAll({ type: 'ListItem' }).map(node => node.text.split(' ').slice(0, 2).join(' ')), ['Más vieja', 'Más nueva'])
     await ui.press({ type: 'ListItem', text: /Más vieja/ })
     assert.ok(ui.find({ text: '1 / 2' }))
   } finally {

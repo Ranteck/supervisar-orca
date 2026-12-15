@@ -228,7 +228,7 @@ test('REQ-2: manual navigation clears the 1 s guard and answering the last queue
 test('REQ-10: uncertain responder result preserves draft on option tap, survives question removal, and distinguishes Ya resuelta timeout', async () => {
   const q1 = makeQuestion('msg_1', { terminal: 'term_1' })
   let live = [q1]
-  let mode: 'uncertain' | 'timeout' | 'confirmed' = 'uncertain'
+  let mode: 'uncertain' | 'confirmed' = 'uncertain'
 
   const ui = await mount(panel, {
     host: mockHost({
@@ -239,7 +239,6 @@ test('REQ-10: uncertain responder result preserves draft on option tap, survives
             throw hostError('timeout', 'El supervisor no confirmó a tiempo.')
           }
           if (mode === 'uncertain') return { ok: false, uncertain: true, message: 'Entrega sin confirmar.' }
-          if (mode === 'timeout') throw hostError('timeout', 'Pedido vencido.')
           throw hostError('action_failed', 'Falla confirmada.')
         }
       }
@@ -479,7 +478,7 @@ test('REQ-11: complete read omitting the open question project keeps selection a
   }
 })
 
-test('REQ-11: failed Ir a la pestaña error suppresses closed-elsewhere detection and freezes panel on closed question', async () => {
+test('REQ-11: failed Ir a la pestaña does not suppress closed-elsewhere detection when the question disappears', async () => {
   const q1 = makeQuestion('msg_1', { orchestrator: 'orq-demo', question: '¿Seguimos?', terminal: 'term_1' })
   let live = [q1]
 
@@ -515,7 +514,7 @@ test('REQ-11: failed Ir a la pestaña error suppresses closed-elsewhere detectio
   }
 })
 
-test('REQ-11: dismissing a stale closed-elsewhere warning after the question returns deletes the live question draft', async () => {
+test('REQ-11: dismissing a stale closed-elsewhere warning after the question returns preserves the live question draft', async () => {
   const q1 = makeQuestion('msg_1', { orchestrator: 'orq-demo', question: '¿Seguimos?' })
   let project = makeProject('alpha', { questions: [q1] })
 
@@ -551,9 +550,10 @@ test('REQ-11: dismissing a stale closed-elsewhere warning after the question ret
     await ui.type(inputSel, 'Borrador nuevo para conflicto', { replace: true })
     await ui.press(backSel)
 
-    // User dismisses the stale closed warning (if still shown).
+    // User dismisses the stale closed warning.
     const closeBtn = ui.find({ type: 'Button', text: 'Cerrar' })
-    if (closeBtn) await ui.press(closeBtn)
+    assert.ok(closeBtn)
+    await ui.press(closeBtn)
 
     // Reopening the live conflict must still have the user's live draft!
     await ui.press({ type: 'ListItem', text: /¿Seguimos\?/ })
@@ -627,75 +627,69 @@ function expectedCleaned(raw: string): string {
 }
 
 test('REQ-14: property-based invariants over control chars, spaces, unicode, and 450-500 lengths', { timeout: 5000 }, async () => {
-  const q1 = makeQuestion('msg_prop', { options: [], options_text: '' })
   const replies: ReplyInput[] = []
-
-  try {
-    const inputs = generateReq14Inputs(35)
-    const failures: string[] = []
-    const questions = inputs.map((_raw, idx) => makeQuestion(`msg_p_${idx}`, {
-      question: `Pregunta ${idx}`,
-      created_at: `2026-12-10T10:${String(Math.floor(idx / 60)).padStart(2, '0')}:${String(idx % 60).padStart(2, '0')}Z`,
-      options: [],
-      options_text: ''
-    }))
-    const uiBatch = await mount(panel, {
-      host: mockHost({
-        requests: {
-          pendientes: () => makeSnapshot([makeProject('alpha', { questions })]),
-          responder: input => {
-            replies.push(input)
-            return { ok: true }
-          }
+  const inputs = generateReq14Inputs(35)
+  const failures: string[] = []
+  const questions = inputs.map((_raw, idx) => makeQuestion(`msg_p_${idx}`, {
+    question: `Pregunta ${idx}`,
+    created_at: `2026-12-10T10:${String(Math.floor(idx / 60)).padStart(2, '0')}:${String(idx % 60).padStart(2, '0')}Z`,
+    options: [],
+    options_text: ''
+  }))
+  const uiBatch = await mount(panel, {
+    host: mockHost({
+      requests: {
+        pendientes: () => makeSnapshot([makeProject('alpha', { questions })]),
+        responder: input => {
+          replies.push(input)
+          return { ok: true }
         }
-      })
-    })
-    try {
-      const realNow = Date.now
-      let now = 300_000
-      Date.now = () => now
-      try {
-        await uiBatch.press({ type: 'ListItem', text: /^Pregunta 0/ })
-        for (let i = 0; i < inputs.length; i++) {
-          const raw = inputs[i]
-          now += 2000
-          await uiBatch.type(inputSel, raw, { replace: true })
-          const shown = uiBatch.valueOf(inputSel) as string
-          const counterVisible = uiBatch.find({ type: 'Text', text: /^\d+\/500$/ })
-          if (shown.length >= 450 && counterVisible?.text !== `${shown.length}/500`) {
-            failures.push(`case ${i}: counter mismatch len=${shown.length}`)
-          }
-          if (shown.length < 450 && counterVisible !== null) {
-            failures.push(`case ${i}: unexpected counter below 450 len=${shown.length}`)
-          }
-          if (!shown.trim()) {
-            await uiBatch.press(nextSel)
-            continue
-          }
-          const before = replies.length
-          await uiBatch.press(sendSel)
-          assert.equal(replies.length, before + 1)
-          const sentBody = replies.at(-1)!.body!
-          if (controlChars.test(sentBody)) {
-            failures.push(`case ${i}: control char leaked`)
-          }
-          if (hasLoneSurrogate(sentBody)) {
-            failures.push(`case ${i}: lone UTF-16 surrogate at 500 boundary (input ${JSON.stringify(raw.slice(-12))})`)
-          }
-          const want = expectedCleaned(raw)
-          if (sentBody !== want) {
-            failures.push(`case ${i}: got ${JSON.stringify(sentBody)} !== want ${JSON.stringify(want)} for input ${JSON.stringify(raw)}`)
-          }
-        }
-      } finally {
-        Date.now = realNow
       }
-      assert.deepEqual(failures, [])
+    })
+  })
+  try {
+    const realNow = Date.now
+    let now = 300_000
+    Date.now = () => now
+    try {
+      await uiBatch.press({ type: 'ListItem', text: /^Pregunta 0/ })
+      for (let i = 0; i < inputs.length; i++) {
+        const raw = inputs[i]
+        now += 2000
+        await uiBatch.type(inputSel, raw, { replace: true })
+        const shown = uiBatch.valueOf(inputSel) as string
+        const counterVisible = uiBatch.find({ type: 'Text', text: /^\d+\/500$/ })
+        if (shown.length >= 450 && counterVisible?.text !== `${shown.length}/500`) {
+          failures.push(`case ${i}: counter mismatch len=${shown.length}`)
+        }
+        if (shown.length < 450 && counterVisible !== null) {
+          failures.push(`case ${i}: unexpected counter below 450 len=${shown.length}`)
+        }
+        if (!shown.trim()) {
+          await uiBatch.press(nextSel)
+          continue
+        }
+        const before = replies.length
+        await uiBatch.press(sendSel)
+        assert.equal(replies.length, before + 1)
+        const sentBody = replies.at(-1)!.body!
+        if (controlChars.test(sentBody)) {
+          failures.push(`case ${i}: control char leaked`)
+        }
+        if (hasLoneSurrogate(sentBody)) {
+          failures.push(`case ${i}: lone UTF-16 surrogate at 500 boundary (input ${JSON.stringify(raw.slice(-12))})`)
+        }
+        const want = expectedCleaned(raw)
+        if (sentBody !== want) {
+          failures.push(`case ${i}: got ${JSON.stringify(sentBody)} !== want ${JSON.stringify(want)} for input ${JSON.stringify(raw)}`)
+        }
+      }
     } finally {
-      uiBatch.unmount()
+      Date.now = realNow
     }
+    assert.deepEqual(failures, [])
   } finally {
-    // all cleanup handled in inner finally
+    uiBatch.unmount()
   }
 })
 
@@ -897,6 +891,9 @@ test('REQ-6 to REQ-8: Switch and restart errors stay inside collapsible while Vo
     await ui.toggle(awaySwitch)
     assert.equal(ui.valueOf(awaySwitch), false)
     assert.ok(ui.find({ type: 'Callout', text: /Error del bot\./ }))
+    await ui.toggle(botCollapsible)
+    assert.equal(ui.find({ type: 'Callout', text: /Error del bot\./ }), null)
+    await ui.toggle(botCollapsible)
 
     failBot = false
     await ui.toggle(awaySwitch)
@@ -906,6 +903,8 @@ test('REQ-6 to REQ-8: Switch and restart errors stay inside collapsible while Vo
     failBot = true
     await ui.press(restartBotBtn)
     assert.ok(ui.find({ type: 'Callout', text: /Error del bot\./ }))
+    await ui.toggle(botCollapsible)
+    assert.equal(ui.find({ type: 'Callout', text: /Error del bot\./ }), null)
 
     await ui.press(backOnlineBtn)
     assert.ok(ui.find({ type: 'Callout', text: /Error del bot\./ }))

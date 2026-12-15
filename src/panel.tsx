@@ -27,6 +27,7 @@ const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
 const notice = atom<string | null>(null)
 type ClosedNotice = { id: string; text: string }
+// Persisted so closed-elsewhere warnings keep their drafts across panel remounts; panel.check.ts seeds it.
 const closedNotices = atom<ClosedNotice[]>('closedNotices', [], { persist: 'plugin' })
 const openEntry = atom<Entry | null>(null)
 const autoAdvancedAt = atom(0)
@@ -80,6 +81,7 @@ async function refresh(signal: AbortSignal, requested = false) {
           form?.sending || form?.uncertain ||
           (prevEntry && read(sent).includes(sentKey(selectedId, prevEntry.conflict)))
         )
+        // Close only after a complete read where the project was not skipped and no own send is active or uncertain.
         if (snapshot.complete && projectPresent && !ownSend) {
           const draft = read(drafts)[selectedId] ?? ''
           const head = prevEntry
@@ -207,6 +209,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       ? `${baseNotice}. Ahora: ${title(nextEntry.item.question, 90)} · ${index + 1} de ${entries.length}`
       : baseNotice)
   } catch (cause) {
+    // Worker turns pre-attempt timeouts into action_failed, so a timeout here occurred after attempting delivery.
     const isTimeout = input.action === 'reply' && cause instanceof Error &&
       'code' in cause && (cause as { code?: unknown }).code === 'timeout'
     changeForm(id, {
@@ -238,6 +241,7 @@ function cleanDraft(value: string) {
   return safeSlice(collapsed, 500)
 }
 
+/** Up to the first sentence end or line break, at most `max` chars cut at a word (or mid-word if no spaces); `consumed` is the offset in `text` where the remainder begins. */
 function cutTitle(text: string, max: number): { heading: string; consumed: number } {
   const end = text.search(/\n|(?<=[\s\S]{14})(?:\.(?= [\p{Lu}¿¡]|$)|[?!](?=\s|$))/u)
   const headEnd = end === -1 ? text.length : (text[end] === '\n' ? end : end + 1)
@@ -249,7 +253,6 @@ function cutTitle(text: string, max: number): { heading: string; consumed: numbe
   return { heading: prefix + '…', consumed: prefix.length }
 }
 
-/** Up to the first sentence end or line break, at most `max` characters cut at a word. */
 function title(question: string, max = 90) {
   return cutTitle(question.trim(), max).heading
 }
@@ -435,6 +438,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
   const { error = '', errorTitle = '', tabError = '', sending = false, action, source, uncertain = false } = read(forms)[id] ?? {}
   const next = entries[index + 1]?.id ?? null
   const send = (body: string, sendSource: 'draft' | number) => {
+    // Block accidental double-taps landing on the next question right after auto-advance.
     if (Date.now() - read(autoAdvancedAt) < 1000) return
     if (!sending && body.trim()) return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, sendSource)
   }

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { mock } from 'node:test'
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../src/worker.ts'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -165,6 +166,34 @@ test('REQ-10 worker: pre-attempt timeout throws action_failed while post-attempt
   } finally {
     await workerReadErr.deactivate()
     envReadErr.cleanup()
+  }
+})
+
+test('REQ-10 worker: post-attempt terminal_timeout returns uncertain for reply and throws timeout for resuelta', async () => {
+  let now = 1_000_000
+  const clock = mock.method(performance, 'now', () => now)
+  const env = setupEnv({
+    terminalRead: () => {
+      now += 25_000
+      return { lines: [], truncated: false }
+    }
+  })
+  const worker = await mountWorker(env.workerModule, { host: env.host })
+  try {
+    const res = await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' })
+    assert.deepEqual(res, { ok: false, uncertain: true, message: 'La terminal no confirmó el envío a tiempo.' })
+    const log = worker.logs.map(line => JSON.parse(line)).find(ev => ev.event === 'panel.responder' && ev.outcome === 'uncertain')
+    assert.equal(log?.code, 'delivery_uncertain')
+    assert.equal(log?.cause_code, 'terminal_timeout')
+
+    await assert.rejects(
+      () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'resuelta' }),
+      (err: unknown) => err instanceof Error && 'code' in err && err.code === 'timeout'
+    )
+  } finally {
+    clock.mock.restore()
+    await worker.deactivate()
+    env.cleanup()
   }
 })
 

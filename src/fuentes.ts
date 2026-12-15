@@ -45,6 +45,7 @@ def with_labels(conflict):
     labeled = []
     for ans in answers:
         if isinstance(ans, dict) and isinstance(ans.get("text"), str):
+            # answer_label returns the answer text when options is empty, whereas the panel expects null.
             label = answer_label(ans["text"], options) if options else None
             labeled.append({**ans, "label": label})
         else:
