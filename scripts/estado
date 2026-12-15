@@ -37,8 +37,37 @@ def git(*args):
     return result.stdout
 
 
-def orca_rows(*args, key, missing_run=False, limit=None):
+def orca_rows(*args, key, missing_run=False, limit=None, paginate=False):
     operation = "orca " + " ".join(args[:2])
+    rows, cursors, cursor_args = [], set(), ()
+    while True:
+        data, request_id = _orca_result((*args, *cursor_args), operation,
+                                        missing_run=missing_run and not cursor_args)
+        if data is None:
+            return None
+        batch = data.get(key)
+        if not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch):
+            raise ReadError(operation, "invalid_rows", f"falta una lista válida en result.{key}", request_id)
+        if data.get("truncated"):
+            raise ReadError(operation, "truncated", "Orca devolvió una lista incompleta", request_id)
+        if not paginate:
+            if limit is not None and len(batch) >= limit:
+                raise ReadError(operation, "truncated", "Orca devolvió una lista incompleta", request_id)
+            return batch
+        page = data.get("page")
+        if not isinstance(page, dict):
+            raise ReadError(operation, "invalid_page", "falta un objeto válido en result.page", request_id)
+        rows.extend(batch)
+        cursor = page.get("nextCursor")
+        if page.get("hasMore") is False and cursor is None and len(rows) == page.get("total"):
+            return rows
+        if page.get("hasMore") is not True or not isinstance(cursor, str) or not cursor or cursor in cursors:
+            raise ReadError(operation, "truncated", "Orca devolvió una página incompleta o un cursor inválido", request_id)
+        cursors.add(cursor)
+        cursor_args = ("--cursor", cursor)
+
+
+def _orca_result(args, operation, *, missing_run):
     result = run(["orca", *args, "--json"])
     try:
         payload = json.loads(result.stdout)
@@ -51,17 +80,14 @@ def orca_rows(*args, key, missing_run=False, limit=None):
     if not isinstance(code, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", code):
         code = "orca_failed"
     if missing_run and payload.get("ok") is False and code == "run_not_found":
-        return None
+        return None, None
     request_id = payload.get("id")
     if result.returncode or payload.get("ok") is not True:
         raise ReadError(operation, code, "falló la lectura de Orca", request_id)
     data = payload.get("result")
-    rows = data.get(key) if isinstance(data, dict) else None
-    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-        raise ReadError(operation, "invalid_rows", f"falta una lista válida en result.{key}", request_id)
-    if data.get("truncated") or (limit is not None and len(rows) >= limit):
-        raise ReadError(operation, "truncated", "Orca devolvió una lista incompleta", request_id)
-    return rows
+    if not isinstance(data, dict):
+        raise ReadError(operation, "invalid_rows", "falta un objeto válido en result", request_id)
+    return data, request_id
 
 
 def order(row):
