@@ -369,6 +369,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
     let confirmedAway: boolean | undefined
     let saved = false
     let responded = false
+    let refreshSkipped = false
     let outcome: 'success' | 'degraded' | 'busy' | 'error' = 'success'
     let responseError: PanelError | undefined
 
@@ -433,13 +434,17 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
         if (!change.refresh) return { ...bot.status(), away: await readAway() }
         const refresh = (async () => {
           while (inflight || background) await waitForRead()
-          if (stopped) return
+          if (stopped) {
+            refreshSkipped = true
+            return
+          }
           clearTimeout(timer)
           await read(change.retry, id)
           await waitForRead()
         })()
         if (confirmedAway === undefined) await Promise.all([refresh, readAway()])
         else await refresh
+        if (refreshSkipped) return degradedStatus()
         const status = bot.status()
         return { ...status, away: confirmedAway ?? status.away }
       })()
@@ -462,7 +467,8 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       orca.log(JSON.stringify({ event: 'panel.bot', id, outcome,
         ...(responseError && { operation: responseError.operation, code: responseError.logCode }),
         ...(outcome === 'degraded' && !responseError &&
-          { operation: refreshOperation, code: 'refresh_pending', timeout_ms: botResponseDeadline }) }))
+          (refreshSkipped ? { operation: refreshOperation, code: 'worker_stopped' }
+            : { operation: refreshOperation, code: 'refresh_pending', timeout_ms: botResponseDeadline })) }))
     }
   })
 

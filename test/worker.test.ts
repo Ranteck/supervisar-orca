@@ -1351,6 +1351,43 @@ test('a successful bot response returns the saved away when the relay could not 
   }
 })
 
+test('a saved bot change is degraded when shutdown prevents refresh', async () => {
+  const saving = Promise.withResolvers<void>()
+  const releaseSave = Promise.withResolvers<void>()
+  const host = mockHost({ capabilities, results: {
+    'project.list': { projects: [], truncated: false },
+    'workspace.list': { workspaces: [], truncated: false }
+  } })
+  const worker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default({
+    ...orca,
+    host: { ...orca.host, async call(method, params, options) {
+      if (method === 'storage.set') {
+        saving.resolve()
+        await releaseSave.promise
+      }
+      return orca.host.call(method, params, options)
+    } }
+  }) }, { host })
+  const request = worker.request('bot', { away: true })
+  try {
+    await saving.promise
+    await main.deactivate()
+    releaseSave.resolve()
+    assert.deepEqual(await request, { away: true, pending: [] })
+    assert.equal(host.data().storage['bot:away'], true)
+    const events = worker.logs.map(line => JSON.parse(line))
+    const panel = events.findLast(row => row.event === 'panel.bot')
+    assert.equal(events.some(row => row.event === 'panel.refresh' && row.id === panel.id), false)
+    assert.equal(panel.outcome, 'degraded')
+    assert.equal(panel.code, 'worker_stopped')
+    assert.equal(panel.timeout_ms, undefined)
+  } finally {
+    releaseSave.resolve()
+    await Promise.allSettled([request])
+    await worker.deactivate()
+  }
+})
+
 test('a saved restart returns the last confirmed away when storage cannot read it again', async () => {
   let failAwayRead = false
   const host = mockHost({ capabilities, storage: { 'bot:away': true }, results: {
