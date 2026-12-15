@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../src/worker.ts'
 import { botRelay } from '../src/bot-worker.ts'
-import { readAfterBotRefresh } from './bot-refresh.fixture.ts'
+import { readAfterBotRefresh, waitForBotRefresh } from './bot-refresh.fixture.ts'
 import * as fuentes from '../src/fuentes.ts'
 import { botBrief } from '../src/bot.ts'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
@@ -1093,6 +1093,93 @@ const page = (...items: ReturnType<typeof mockItem>[]) => ({ result: { items: it
 const sendOk = { result: {} }
 const commands = (env: ReturnType<typeof setupPanelEnv>, part: string) =>
   env.botCalls().filter(call => call.args.includes(part))
+
+for (const blocked of ['initial read', 'refresh', 'restart refresh', 'storage.set'] as const) {
+  test(`bot shares a 20 s deadline with ${blocked} blocked`, { timeout: 4000 }, async () => {
+    mock.timers.enable({ apis: ['setTimeout'] })
+    const firstRead = Promise.withResolvers<void>()
+    const blockedWork = Promise.withResolvers<void>()
+    const workStarted = Promise.withResolvers<void>()
+    const restart = blocked === 'restart refresh'
+    const slowRefresh = blocked === 'refresh' || restart
+    let reads = 0
+    const host = mockHost({ capabilities, storage: { 'bot:away': restart }, results: {
+      'project.list': { projects: [], truncated: false },
+      'workspace.list': { workspaces: [], truncated: false }
+    } })
+    const worker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default({
+      ...orca,
+      host: { ...orca.host, async call(method, params, options) {
+        // Keep the gates outside mockHost, which drains its calls before returning a panel reply.
+        if (method === 'project.list') {
+          if (++reads === 1 && blocked !== 'storage.set') await firstRead.promise
+          if (reads === 2 && slowRefresh) {
+            workStarted.resolve()
+            await blockedWork.promise
+          }
+        } else if (method === 'storage.set' && blocked === 'storage.set') {
+          workStarted.resolve()
+          await blockedWork.promise
+        }
+        return orca.host.call(method, params, options)
+      } }
+    }) }, { host })
+    const initial = blocked === 'storage.set' ? undefined : worker.request('pendientes')
+    let response: unknown
+    const request = worker.request('bot', restart ? { newChat: true } : { away: true }).then(
+      status => { response = status }, error => { response = error })
+    const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+    try {
+      await flush()
+      if (slowRefresh) {
+        assert.equal(host.data().storage['bot:restart'], undefined)
+        assert.equal(host.data().storage['bot:away'], restart)
+        mock.timers.tick(12_000)
+        firstRead.resolve()
+        await initial
+      }
+      if (blocked !== 'initial read') await workStarted.promise
+      mock.timers.tick(slowRefresh ? 7999 : 19_999)
+      await flush()
+      assert.equal(response, undefined)
+      mock.timers.tick(1)
+      await flush()
+      if (slowRefresh) {
+        assert.deepEqual(response, { away: true, pending: [] })
+        assert.equal(host.data().storage[restart ? 'bot:restart' : 'bot:away'], restart ? 'manual' : true)
+        blockedWork.resolve()
+        await worker.request('pendientes')
+        await waitForBotRefresh(worker)
+        assert.equal(reads, 2)
+      } else {
+        assert.ok(response instanceof Error, `the panel must return an error while ${blocked} is blocked`)
+        assert.equal(response.code, blocked === 'initial read' ? 'conflict' : 'timeout')
+        assert.equal(response.message, blocked === 'initial read'
+          ? 'El plugin está leyendo; probá de nuevo en unos segundos.'
+          : 'El plugin aún no pudo confirmar el cambio del bot.')
+        assert.equal(host.data().storage['bot:away'], false)
+        if (blocked === 'initial read') {
+          firstRead.resolve()
+          await initial
+          await waitForBotRefresh(worker)
+          assert.equal(host.data().storage['bot:away'], false)
+          assert.equal(reads, 1)
+        } else {
+          blockedWork.resolve()
+          await flush()
+          await waitForBotRefresh(worker)
+          assert.equal(host.data().storage['bot:away'], true)
+        }
+      }
+    } finally {
+      firstRead.resolve()
+      blockedWork.resolve()
+      await Promise.allSettled([initial, request])
+      await worker.deactivate()
+      mock.timers.reset()
+    }
+  })
+}
 
 test('away persists and sends only open questions as handoffs, then reconciles done items after restart', async () => {
   const env = setupPanelEnv(undefined, false, true)

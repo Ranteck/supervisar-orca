@@ -9,6 +9,8 @@ import type { Snapshot } from './protocol'
 
 const minute = 60_000
 const debounce = 5_000
+// Leave a margin before Orca's 30 s panel request timeout.
+const botResponseDeadline = 20_000
 const controlChars = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/
 const replyKeys = new Set(['project', 'msg_id', 'action', 'body'])
 const hostErrorCodes = new Set<HostErrorCode>([
@@ -355,21 +357,55 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
   }
 
   orca.panels.handle('bot', async input => {
+    let timerId: ReturnType<typeof setTimeout> | undefined
+    let confirmedAway: boolean | undefined
+    let saved = false
+    const readAway = async () => {
+      confirmedAway = await bot.away()
+      return confirmedAway
+    }
     try {
-      if (input === undefined) return { ...bot.status(), away: await bot.away() }
-      await waitForRead()
-      const change = await bot.request(input)
-      if (!change.refresh) return { ...bot.status(), away: await bot.away() }
-      await waitForRead()
-      clearTimeout(timer)
-      await read(change.retry)
-      await waitForRead()
-      return bot.status()
+      const elapsed = new Promise<undefined>(resolve => {
+        timerId = setTimeout(() => resolve(undefined), botResponseDeadline)
+      })
+      // The mutation starts only after this gate has won the race against the deadline.
+      while (input !== undefined && (inflight || background)) {
+        const idle = await Promise.race([waitForRead().then(() => true), elapsed])
+        if (!idle) throw new PanelError('conflict', 'El plugin está leyendo; probá de nuevo en unos segundos.',
+          'bot_read_busy', 'esperar lectura del bot')
+      }
+      const work = (async () => {
+        if (input === undefined) return { ...bot.status(), away: await readAway() }
+        const change = await bot.request(input)
+        saved = true
+        // bot.request has validated the input and finished writing away, when present.
+        const away = (input as { away?: boolean }).away
+        if (away !== undefined) confirmedAway = away
+        if (!change.refresh) return { ...bot.status(), away: await readAway() }
+        const refresh = (async () => {
+          while (inflight || background) await waitForRead()
+          if (stopped) return
+          clearTimeout(timer)
+          await read(change.retry)
+          await waitForRead()
+        })()
+        if (confirmedAway === undefined) await Promise.all([refresh, readAway()])
+        else await refresh
+        return bot.status()
+      })()
+      const status = await Promise.race([work, elapsed])
+      if (status !== undefined) return status
+      if (confirmedAway !== undefined) return { ...bot.status(), away: confirmedAway }
+      if (input !== undefined && !saved) throw new PanelError('timeout', 'El plugin aún no pudo confirmar el cambio del bot.',
+        'bot_save_pending', 'guardar control del bot')
+      throw new PanelError('timeout', 'El plugin aún no pudo leer el estado del bot.', 'bot_status_pending', 'leer modo fuera de la PC')
     } catch (cause) {
       if (cause instanceof TypeError || (cause instanceof SourceError && cause.code === 'invalid_input')) {
         throw new PanelError('invalid_params', 'Los datos del bot no son válidos.', 'invalid_input', 'validar control del bot', cause)
       }
       throw toPanelError(cause, 'controlar bot', 'No se pudo actualizar el bot.')
+    } finally {
+      clearTimeout(timerId)
     }
   })
 
