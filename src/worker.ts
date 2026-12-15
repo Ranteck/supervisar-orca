@@ -125,6 +125,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
   let timer: ReturnType<typeof setTimeout> | undefined
   let inflight: Promise<Snapshot> | undefined
   let background: Promise<void> | undefined
+  let savingBotControl = false
   // Reuse the latest view inside the rate limit. A new worker always rereads Orca.
   let recent: { view: Snapshot; complete: boolean } | { error: Error } | undefined
 
@@ -391,14 +392,23 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
         timerId = setTimeout(() => resolve(undefined), botResponseDeadline)
       })
       // The mutation starts only after this gate has won the race against the deadline.
-      while (input !== undefined && (inflight || background)) {
+      while (input !== undefined) {
+        if (savingBotControl) throw new PanelError('conflict', 'El plugin todavía está guardando el cambio del bot.',
+          'bot_save_busy', saveOperation)
+        if (!inflight && !background) break
         const idle = await Promise.race([waitForRead().then(() => true), elapsed])
         if (!idle) throw new PanelError('conflict', 'El plugin está leyendo; probá de nuevo en unos segundos.',
           'bot_read_busy', 'esperar lectura del bot')
       }
       const work = (async () => {
         if (input === undefined) return { ...bot.status(), away: await readAway() }
-        const change = await withStorage(saveOperation, () => bot.request(input))
+        savingBotControl = true
+        let change: Awaited<ReturnType<typeof bot.request>>
+        try {
+          change = await withStorage(saveOperation, () => bot.request(input))
+        } finally {
+          savingBotControl = false
+        }
         saved = true
         // bot.request has validated the input and finished writing away, when present.
         const away = (input as { away?: boolean }).away
@@ -426,7 +436,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       throw new PanelError('timeout', 'El plugin aún no pudo leer el estado del bot.', 'bot_status_pending', awayOperation)
     } catch (cause) {
       responseError = toPanelError(cause, refreshOperation, 'No se pudo actualizar el bot.')
-      outcome = responseError.logCode === 'bot_read_busy' ? 'busy' : 'error'
+      outcome = responseError.logCode === 'bot_read_busy' || responseError.logCode === 'bot_save_busy' ? 'busy' : 'error'
       throw responseError
     } finally {
       responded = true

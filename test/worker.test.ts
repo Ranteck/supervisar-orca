@@ -1206,6 +1206,82 @@ for (const blocked of ['initial read', 'refresh', 'restart refresh', 'storage.se
   })
 }
 
+test('a retry after a bot save timeout cannot start a second pending restart', { timeout: 4000 }, async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  let now = 0
+  const clock = mock.method(performance, 'now', () => now)
+  const writing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const reading = Promise.withResolvers<void>()
+  const releaseRead = Promise.withResolvers<void>()
+  let holdRead = false
+  let writes = 0
+  const host = mockHost({ capabilities, results: {
+    'project.list': { projects: [], truncated: false },
+    'workspace.list': { workspaces: [], truncated: false }
+  } })
+  const worker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default({
+    ...orca,
+    host: { ...orca.host, async call(method, params, options) {
+      if (method === 'project.list' && holdRead) {
+        reading.resolve()
+        await releaseRead.promise
+      }
+      if (method === 'storage.set' && params && 'key' in params && params.key === 'bot:restart') {
+        writes++
+        writing.resolve()
+        await release.promise
+      }
+      return orca.host.call(method, params, options)
+    } }
+  }) }, { host })
+  let retry: Promise<unknown> | undefined
+  let retryDuringRead: Promise<unknown> | undefined
+  let concurrentRead: Promise<unknown> | undefined
+  try {
+    await readAfterBotRefresh(worker)
+    const request = assert.rejects(() => worker.request('bot', { newChat: true }), { code: 'timeout' })
+    await writing.promise
+    mock.timers.tick(20_000)
+    await request
+    let retryResponse: unknown
+    retry = worker.request('bot', { newChat: true }).then(
+      status => { retryResponse = status }, error => { retryResponse = error })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(writes, 1, 'a timed-out save must still block the retry')
+    assert.match(String(retryResponse), /todavía está guardando/)
+
+    holdRead = true
+    now = 60_001
+    concurrentRead = worker.request('pendientes')
+    await reading.promise
+    retryDuringRead = worker.request('bot', { newChat: true }).then(
+      status => { retryResponse = status }, error => { retryResponse = error })
+    retryResponse = undefined
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.match(String(retryResponse), /todavía está guardando/, 'a concurrent read must not defer the busy reply')
+    assert.deepEqual(worker.logs.map(line => JSON.parse(line)).filter(row => row.event === 'panel.bot')
+      .map(({ outcome, code }) => ({ outcome, code })), [
+      { outcome: 'error', code: 'bot_save_pending' }, { outcome: 'busy', code: 'bot_save_busy' },
+      { outcome: 'busy', code: 'bot_save_busy' }
+    ])
+    releaseRead.resolve()
+    await concurrentRead
+    release.resolve()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    await waitForBotRefresh(worker)
+    assert.equal(host.data().storage['bot:restart'], 'manual')
+    assert.equal(writes, 1)
+  } finally {
+    release.resolve()
+    releaseRead.resolve()
+    await Promise.allSettled([retry, retryDuringRead, concurrentRead])
+    await worker.deactivate()
+    mock.timers.reset()
+    clock.mock.restore()
+  }
+})
+
 test('bot logs each panel outcome once with the id of the refresh it starts', async () => {
   let failProjectList = false
   const host = mockHost({ capabilities, results: {
