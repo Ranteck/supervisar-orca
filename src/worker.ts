@@ -411,7 +411,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
     const degradedStatus = () => {
       outcome = 'degraded'
       const status = bot.status()
-      return { ...status, away: confirmedAway ?? lastConfirmedAway ?? status.away, saved }
+      return { ...status, away: confirmedAway ?? lastConfirmedAway ?? status.away }
     }
     try {
       const elapsed = new Promise<undefined>(resolve => {
@@ -431,7 +431,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       }
       clearTimeout(gateTimerId)
       const work = (async () => {
-        if (input === undefined) return { ...bot.status(), away: await readAway(), saved: false }
+        if (input === undefined) return { ...bot.status(), away: await readAway() }
         savingBotControl = true
         let change: Awaited<ReturnType<typeof bot.request>>
         try {
@@ -446,7 +446,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
           confirmedAway = away
           lastConfirmedAway = away
         }
-        if (!change.refresh) return { ...bot.status(), away: await readAway(), saved }
+        if (!change.refresh) return { ...bot.status(), away: await readAway() }
         const refresh = (async () => {
           while (inflight || background) await waitForRead()
           if (stopped) {
@@ -466,7 +466,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
         else await refresh
         if (refreshSkipped) return degradedStatus()
         const status = bot.status()
-        return { ...status, away: confirmedAway ?? status.away, saved }
+        return { ...status, away: confirmedAway ?? status.away }
       })()
       // read() already reports a late refresh failure with this request's id.
       const status = await Promise.race([work, elapsed])

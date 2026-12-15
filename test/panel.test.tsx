@@ -876,7 +876,7 @@ test('shows away mode from the worker and sends both toggle values from the list
     pendientes: () => ({ ...snapshot(), bot: { away: false, thresholdMinutes: 0, pending: [] } }),
     bot: input => {
       requests.push(input)
-      return { away: input.away ?? false, thresholdMinutes: 0, pending: [], saved: true }
+      return { away: input.away ?? false, thresholdMinutes: 0, pending: [] }
     }
   } }) })
   try {
@@ -907,7 +907,7 @@ test('requests a Home restart without changing away mode and shows request error
     bot: input => {
       requests.push(input)
       if (requests.length === 1) throw new Error('No se pudo actualizar el bot.')
-      return { away: true, thresholdMinutes: 0, pending: [], saved: true }
+      return { away: true, thresholdMinutes: 0, pending: [] }
     }
   } }) })
   try {
@@ -935,7 +935,7 @@ test('shows all pending bot states and only retries an unconfirmed forward', asy
     pendientes: () => ({ ...snapshot(), bot }),
     bot: input => {
       requests.push(input)
-      return { ...bot, pending: bot.pending.filter(item => item.msgId !== input.retry), saved: true }
+      return { ...bot, pending: bot.pending.filter(item => item.msgId !== input.retry) }
     }
   } }) })
   try {
@@ -1581,7 +1581,7 @@ test('REQ-6 keeps bot controls out of top when away is false and shows threshold
     pendientes: () => ({ ...snapshot([a]), bot: { away, thresholdMinutes: threshold, pending: [] } }),
     bot: input => {
       away = input.away ?? away
-      return { away, thresholdMinutes: threshold, pending: [], saved: true }
+      return { away, thresholdMinutes: threshold, pending: [] }
     }
   } }) })
   try {
@@ -1617,7 +1617,7 @@ test('REQ-6 shows Volví error above the queue even when collapsible is closed',
     pendientes: () => ({ ...snapshot([a]), bot: { away: true, thresholdMinutes: 10, pending: [] } }),
     bot: input => {
       if (failVolvi) throw new Error('Sin conexión con el bot.')
-      return { away: input.away ?? false, thresholdMinutes: 10, pending: [], saved: true }
+      return { away: input.away ?? false, thresholdMinutes: 10, pending: [] }
     }
   } }) })
   try {
@@ -1651,7 +1651,7 @@ test('REQ-7 uses singular title for one pending item, opens queued items only, a
       requests.push(input)
       if (failRetry) throw new Error('No se pudo reintentar.')
       currentBot = { ...currentBot, pending: currentBot.pending.filter(item => item.msgId !== input.retry) }
-      return { ...currentBot, saved: true }
+      return { ...currentBot }
     }
   } }) })
   try {
@@ -1692,13 +1692,14 @@ test('REQ-7 uses singular title for one pending item, opens queued items only, a
   }
 })
 
-test('REQ-8 shows restart tooltip and distinguishes saved, unconfirmed, and failed restart responses', async () => {
-  let mode: 'saved' | 'unconfirmed' | 'error' = 'saved'
+test('REQ-8 shows restart tooltip and distinguishes saved, timeout, and failed restart responses', async () => {
+  let mode: 'saved' | 'timeout' | 'error' = 'saved'
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ ...snapshot([a]), bot: { away: false, thresholdMinutes: 0, pending: [] } }),
     bot: () => {
+      if (mode === 'timeout') throw hostError('timeout', 'El plugin aún no pudo confirmar el cambio del bot.')
       if (mode === 'error') throw new Error('Error al reiniciar.')
-      return { away: false, thresholdMinutes: 0, pending: [], saved: mode === 'saved' }
+      return { away: false, thresholdMinutes: 0, pending: [] }
     }
   } }) })
   try {
@@ -1714,15 +1715,17 @@ test('REQ-8 shows restart tooltip and distinguishes saved, unconfirmed, and fail
     await ui.press(restartButton)
     assert.equal(ui.find({ type: 'Callout', text: /^Reinicio pedido:/ })?.props.tone, 'success')
 
-    mode = 'unconfirmed'
+    mode = 'timeout'
     await ui.press(restartButton)
-    assert.equal(ui.find({ type: 'Callout', text: /No se pudo confirmar el pedido/ })?.props.tone, 'warning')
+    const timeoutCallout = ui.find({ type: 'Callout', text: /El plugin aún no pudo confirmar el cambio del bot\./ })
+    assert.equal(timeoutCallout?.props.tone, 'danger')
+    assert.equal(timeoutCallout?.props.title, 'No se pudo completar la acción del bot')
     assert.equal(ui.find({ type: 'Callout', text: /^Reinicio pedido:/ }), null)
 
     mode = 'error'
     await ui.press(restartButton)
     assert.equal(ui.find({ type: 'Callout', text: /Error al reiniciar\./ })?.props.tone, 'danger')
-    assert.equal(ui.find({ type: 'Callout', text: /No se pudo confirmar/ }), null)
+    assert.equal(ui.find({ type: 'Callout', text: /El plugin aún no pudo confirmar/ }), null)
   } finally {
     ui.unmount()
   }

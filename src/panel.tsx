@@ -42,8 +42,7 @@ const forms = atom<Record<string, ReplyForm>>({})
 const botBusy = atom(false)
 type BotErrorState = { message: string; place: 'top' | 'collapsible' }
 const botError = atom<BotErrorState | null>(null)
-type BotRestartNotice = { tone: 'success' | 'warning'; text: string }
-const botRestartNotice = atom<BotRestartNotice | null>(null)
+const botRestartNotice = atom<string | null>(null)
 
 function entryProjectId(id: string): string | undefined {
   try {
@@ -306,12 +305,10 @@ async function controlBot(input: PluginRequests['bot']['input'], place: 'top' | 
   set(botError, null)
   if (input.newChat) set(botRestartNotice, null)
   try {
-    const { saved, ...bot } = await plugin.request('bot', input)
+    const bot = await plugin.request('bot', input)
     update(view, snapshot => snapshot && { ...snapshot, bot })
     if (input.newChat) {
-      set(botRestartNotice, saved
-        ? { tone: 'success', text: 'Reinicio pedido: el bot empezará un chat nuevo cuando ninguna pregunta espere su ítem.' }
-        : { tone: 'warning', text: 'No se pudo confirmar el pedido de reinicio del chat del bot.' })
+      set(botRestartNotice, 'Reinicio pedido: el bot empezará un chat nuevo cuando ninguna pregunta espere su ítem.')
     }
   } catch (cause) {
     set(botError, {
@@ -381,7 +378,7 @@ function BotSettings({ bot }: { bot: BotStatus }) {
           tooltip="El bot empieza un chat nuevo para renovar su contexto cuando ninguna pregunta espera su ítem; las abiertas del chat anterior se siguen respondiendo."
           onPress={() => controlBot({ newChat: true }, 'collapsible')}>Reiniciar chat del bot</Button>
       </Row>
-      {restart && <Callout tone={restart.tone}><Text>{restart.text}</Text></Callout>}
+      {restart && <Callout tone="success"><Text>{restart}</Text></Callout>}
       {err?.place === 'collapsible' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{err.message}</Text></Callout>}
     </Stack>}
   </Collapsible>

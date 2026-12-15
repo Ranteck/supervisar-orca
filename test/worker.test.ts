@@ -1156,7 +1156,7 @@ for (const blocked of ['initial read', 'refresh', 'refresh failure', 'restart re
       mock.timers.tick(1)
       await flush()
       if (slowRefresh) {
-        assert.deepEqual(response, { away: true, thresholdMinutes: 0, pending: [], saved: true })
+        assert.deepEqual(response, { away: true, thresholdMinutes: 0, pending: [] })
         assert.equal(host.data().storage[restart ? 'bot:restart' : 'bot:away'], restart ? 'manual' : true)
         blockedWork.resolve()
         if (blocked === 'refresh failure') await assert.rejects(() => worker.request('pendientes'))
@@ -1311,7 +1311,7 @@ test('bot logs each panel outcome once with the id of the refresh it starts', as
     await worker.request('bot', { away: false })
     await assert.rejects(() => worker.request('bot', { unexpected: 'private input' }), { code: 'invalid_params' })
     failProjectList = true
-    assert.deepEqual(await worker.request('bot', { away: true }), { away: true, thresholdMinutes: 0, pending: [], saved: true })
+    assert.deepEqual(await worker.request('bot', { away: true }), { away: true, thresholdMinutes: 0, pending: [] })
     assert.equal(host.data().storage['bot:away'], true)
 
     const events = worker.logs.map(line => JSON.parse(line))
@@ -1356,7 +1356,7 @@ test('a successful bot response returns the saved away when the relay could not 
     const request = events.findLast(row => row.event === 'panel.bot')
     assert.equal(request.outcome, 'success')
     assert.ok(events.some(row => row.event === 'bot.refresh' && row.id === request.id && row.outcome === 'error'))
-    assert.deepEqual(status, { away: true, thresholdMinutes: 0, pending: [], saved: true })
+    assert.deepEqual(status, { away: true, thresholdMinutes: 0, pending: [] })
   } finally {
     await worker.deactivate()
   }
@@ -1384,7 +1384,7 @@ test('a saved bot change is degraded when shutdown prevents refresh', async () =
     await saving.promise
     await main.deactivate()
     releaseSave.resolve()
-    assert.deepEqual(await request, { away: true, thresholdMinutes: 0, pending: [], saved: true })
+    assert.deepEqual(await request, { away: true, thresholdMinutes: 0, pending: [] })
     assert.equal(host.data().storage['bot:away'], true)
     const events = worker.logs.map(line => JSON.parse(line))
     const panel = events.findLast(row => row.event === 'panel.bot')
@@ -1417,7 +1417,7 @@ test('a saved restart returns the last confirmed away when storage cannot read i
   try {
     assert.equal((await worker.request('bot')).away, true)
     failAwayRead = true
-    assert.deepEqual(await worker.request('bot', { newChat: true }), { away: true, thresholdMinutes: 0, pending: [], saved: true })
+    assert.deepEqual(await worker.request('bot', { newChat: true }), { away: true, thresholdMinutes: 0, pending: [] })
     assert.equal(host.data().storage['bot:restart'], 'manual')
     await waitForBotRefresh(worker)
     const events = worker.logs.map(line => JSON.parse(line))
@@ -3176,14 +3176,14 @@ test('bot thresholdMinutes appears on the first pendientes read and keeps the la
       settings = { botThresholdMinutes: -1 }
       failProjectList = true
       const degraded = await worker.request('bot', { away: true })
-      assert.deepEqual(degraded, { away: true, thresholdMinutes: configured ?? 0, pending: [], saved: true })
+      assert.deepEqual(degraded, { away: true, thresholdMinutes: configured ?? 0, pending: [] })
     } finally {
       await worker.deactivate()
     }
   }
 })
 
-test('bot reports saved true when persisted even if refresh fails, and false when not saving or failing to save', async () => {
+test('bot persists changes even if refresh fails, returns status without saved field, and rejects storage failures', async () => {
   let failStorageSet = false
   const env = setupPanelEnv(undefined, false, true)
   env.botResponses({ 'page:': { result: { items: [] } }, chats: chatList('home'), 'new-chat': sendOk, send: sendOk })
@@ -3199,20 +3199,22 @@ test('bot reports saved true when persisted even if refresh fails, and false whe
   try {
     await readAfterBotRefresh(worker)
     const readOnly = await worker.request('bot')
-    assert.equal(readOnly.saved, false)
+    assert.equal('saved' in readOnly, false)
+    assert.deepEqual(readOnly, { away: false, thresholdMinutes: 0, pending: [] })
     const noOp = await worker.request('bot', {})
-    assert.equal(noOp.saved, false)
+    assert.equal('saved' in noOp, false)
+    assert.deepEqual(noOp, { away: false, thresholdMinutes: 0, pending: [] })
 
     const savedAway = await worker.request('bot', { away: true })
-    assert.equal(savedAway.saved, true)
+    assert.equal('saved' in savedAway, false)
     assert.equal(savedAway.away, true)
 
     env.failProjectList(true)
     const degradedRestart = await worker.request('bot', { newChat: true })
-    assert.equal(degradedRestart.saved, true)
+    assert.equal('saved' in degradedRestart, false)
     assert.equal(env.host.data().storage['bot:restart'], 'manual')
     const degradedRetry = await worker.request('bot', { retry: 'msg_alpha' })
-    assert.equal(degradedRetry.saved, true)
+    assert.equal('saved' in degradedRetry, false)
 
     env.failProjectList(false)
     failStorageSet = true
@@ -3221,7 +3223,9 @@ test('bot reports saved true when persisted even if refresh fails, and false whe
       (err: unknown) => err instanceof Error && 'code' in err && err.code === 'unavailable'
     )
     assert.equal(env.host.data().storage['bot:away'], true)
-    assert.equal((await worker.request('bot')).saved, false)
+    const afterFailure = await worker.request('bot')
+    assert.equal('saved' in afterFailure, false)
+    assert.equal(afterFailure.away, true)
   } finally {
     await worker.deactivate()
     env.cleanup()

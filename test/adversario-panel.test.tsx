@@ -887,7 +887,7 @@ test('REQ-6 to REQ-8: Switch and restart errors stay inside collapsible while Vo
         bot: input => {
           if (failBot) throw new Error('Error del bot.')
           if (input.away !== undefined) botState = { ...botState, away: input.away }
-          return { ...botState, saved: true }
+          return { ...botState }
         }
       }
     })

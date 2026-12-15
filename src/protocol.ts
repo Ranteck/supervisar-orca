@@ -84,7 +84,7 @@ export type BotStatus = {
 
 declare module 'orca' {
   interface PluginRequests {
-    bot: { input: { away?: boolean; retry?: string; newChat?: true }; output: BotStatus & { saved: boolean } }
+    bot: { input: { away?: boolean; retry?: string; newChat?: true }; output: BotStatus }
     pendientes: { input: { refresh?: boolean }; output: Snapshot }
     responder: { input: ReplyInput; output: { ok: true } | { ok: false; uncertain: true; message: string } }
     'ir-a-pestana': { input: { terminal: string }; output: { focused: boolean } }
