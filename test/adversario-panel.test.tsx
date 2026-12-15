@@ -331,7 +331,7 @@ test('REQ-11: partial, statusTruncated (complete: false), and error reads preser
   }
 })
 
-test('REQ-11: complete read persists closed notice across reload until dismissed, and own send in progress or failed keeps detail open', async () => {
+test('REQ-11: complete read persists closed notice across reload until dismissed, including after a confirmed failed send', async () => {
   const q1 = makeQuestion('msg_1', { orchestrator: 'orq-demo', question: '¿Seguimos?' })
   let live = [q1]
   const host = mockHost({
@@ -346,13 +346,14 @@ test('REQ-11: complete read persists closed notice across reload until dismissed
     await ui.press({ type: 'ListItem', text: /¿Seguimos\?/ })
     await ui.type(inputSel, 'Borrador guardado')
 
-    // Confirmed failed own send followed by complete read removing q1 -> keeps detail open with error and draft.
+    // Confirmed failed own send followed by complete read removing q1 -> returns to list with warning citing draft.
     await ui.press(sendSel)
     assert.ok(ui.find({ type: 'Callout', text: /Error confirmado\./ }))
     live = []
     await ui.post('pendientes.changed', { ok: true })
-    assert.ok(ui.find({ type: 'Heading', text: '¿Seguimos?' }))
-    assert.equal(ui.valueOf(inputSel), 'Borrador guardado')
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    assert.ok(ui.find({ type: 'Callout', text: /La pregunta de orq-demo se cerró en otro lado\. Tu borrador no se envió: «Borrador guardado»/ }))
+    assert.equal((ui.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_1'])], 'Borrador guardado')
   } finally {
     ui.unmount()
   }
@@ -379,6 +380,102 @@ test('REQ-11: complete read persists closed notice across reload until dismissed
     assert.equal((reopened.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_1'])], undefined)
   } finally {
     reopened.unmount()
+  }
+})
+
+test('REQ-11: reopening panel after selected question closed while unmounted shows notice with or without draft', async () => {
+  const q1 = makeQuestion('msg_1', { question: '¿Primera?' })
+  const q2 = makeQuestion('msg_2', { question: '¿Segunda?', created_at: '2026-12-10T11:00:00Z' })
+  let live = [q1, q2]
+  const host = mockHost({
+    requests: {
+      pendientes: () => makeSnapshot([makeProject('alpha', { questions: live })])
+    }
+  })
+
+  // With draft.
+  const uiDraft = await mount(panel, { host })
+  let persistedDraft
+  try {
+    await uiDraft.press({ type: 'ListItem', text: /¿Primera\?/ })
+    await uiDraft.type(inputSel, 'Mi borrador')
+    persistedDraft = uiDraft.persisted
+  } finally {
+    uiDraft.unmount()
+  }
+  live = [q2]
+  const reopenedDraft = await mount(panel, { host, persisted: persistedDraft })
+  try {
+    const notice = reopenedDraft.find({ type: 'Callout', text: /Una pregunta que tenías abierta se cerró en otro lado\. Tu borrador no se envió: «Mi borrador»/ })
+    assert.equal(notice?.props.tone, 'warning')
+    assert.equal(reopenedDraft.persisted.plugin.selected, null)
+    assert.equal((reopenedDraft.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_1'])], 'Mi borrador')
+    await reopenedDraft.press({ type: 'Button', text: 'Cerrar' })
+    assert.equal(reopenedDraft.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal((reopenedDraft.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_1'])], undefined)
+  } finally {
+    reopenedDraft.unmount()
+  }
+
+  // Without draft.
+  live = [q1, q2]
+  const uiNoDraft = await mount(panel, { host })
+  let persistedNoDraft
+  try {
+    await uiNoDraft.press({ type: 'ListItem', text: /¿Primera\?/ })
+    persistedNoDraft = uiNoDraft.persisted
+  } finally {
+    uiNoDraft.unmount()
+  }
+  live = [q2]
+  const reopenedNoDraft = await mount(panel, { host, persisted: persistedNoDraft })
+  try {
+    const notice = reopenedNoDraft.find({ type: 'Callout', text: 'Una pregunta que tenías abierta se cerró en otro lado. Cerrar' })
+    assert.equal(notice?.props.tone, 'warning')
+    assert.equal(notice?.text.includes('Tu borrador'), false)
+  } finally {
+    reopenedNoDraft.unmount()
+  }
+})
+
+test('REQ-11: complete read omitting the open question project keeps selection and detail open', async () => {
+  const q1 = makeQuestion('msg_1', { orchestrator: 'orq-alpha', question: '¿Seguimos en alpha?' })
+  const q2 = makeQuestion('msg_2', { orchestrator: 'orq-beta', question: '¿Seguimos en beta?', created_at: '2026-12-10T11:00:00Z' })
+  let projects = [
+    makeProject('alpha', { questions: [q1] }),
+    makeProject('beta', { questions: [q2] })
+  ]
+  const ui = await mount(panel, {
+    host: mockHost({
+      requests: {
+        pendientes: () => makeSnapshot(projects, { complete: true })
+      }
+    })
+  })
+  try {
+    await ui.press({ type: 'ListItem', text: /¿Seguimos en alpha\?/ })
+    await ui.type(inputSel, 'Borrador en proyecto faltante')
+
+    // Project alpha skipped by fuentes.ts (e.g. missing-directory), complete remains true.
+    projects = [makeProject('beta', { questions: [q2] })]
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Heading', text: '¿Seguimos en alpha?' }))
+    assert.equal(ui.valueOf(inputSel), 'Borrador en proyecto faltante')
+    assert.equal(ui.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal((ui.persisted.plugin.selected as { id: string }).id, JSON.stringify(['alpha', 'msg_1']))
+
+    // When alpha returns with the question, detail and draft are still intact.
+    projects = [makeProject('alpha', { questions: [q1] }), makeProject('beta', { questions: [q2] })]
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Heading', text: '¿Seguimos en alpha?' }))
+    assert.equal(ui.valueOf(inputSel), 'Borrador en proyecto faltante')
+
+    // Once alpha returns without q1, closed notice appears.
+    projects = [makeProject('alpha', { questions: [] }), makeProject('beta', { questions: [q2] })]
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Callout', text: /La pregunta de orq-alpha se cerró en otro lado\. Tu borrador no se envió: «Borrador en proyecto faltante»/ }))
+  } finally {
+    ui.unmount()
   }
 })
 
@@ -746,6 +843,37 @@ test('REQ-13: matches uppercase labels case-insensitively and moves ambiguous/un
   }
 })
 
+test('REQ-13: shows full conflict answer text with origin below option when answer adds text beyond label or option text', async () => {
+  const conflict: Conflict = {
+    ...baseQuestion,
+    msg_id: 'msg_c_extra',
+    options: ['a) CSV', 'b) JSON', 'c) TSV'],
+    answers: [
+      { text: 'a) CSV', origin: 'supervisor', label: 'a' },
+      { text: 'b, pero solo si el build pasa', origin: 'other', label: 'b' },
+      { text: 'b) JSON', origin: 'tab', label: 'b' },
+      { text: 'TSV', origin: 'supervisor', label: 'c' }
+    ]
+  }
+  const ui = await mount(panel, {
+    host: mockHost({
+      requests: {
+        pendientes: () => makeSnapshot([makeProject('alpha', { questions: [], conflicts: [conflict] })])
+      }
+    })
+  })
+  try {
+    await ui.press({ type: 'ListItem', text: /¿Aprobamos/ })
+    assert.ok(ui.find({ type: 'Text', text: 'Elegida por Supervisor' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Elegida por Pestaña' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Elegida por Otro canal: «b, pero solo si el build pasa»' }))
+    assert.equal(ui.find({ type: 'Text', text: 'Elegida por Pestaña y Otro canal' }), null)
+    assert.equal(ui.findAll({ type: 'Text', text: /^Elegida por / }).length, 4)
+  } finally {
+    ui.unmount()
+  }
+})
+
 // --- REQ-6 to REQ-8 ---
 
 test('REQ-6 to REQ-8: Switch and restart errors stay inside collapsible while Volví errors stay at top, and Switch stays unchecked on failure', async () => {
@@ -782,6 +910,54 @@ test('REQ-6 to REQ-8: Switch and restart errors stay inside collapsible while Vo
     await ui.press(backOnlineBtn)
     assert.ok(ui.find({ type: 'Callout', text: /Error del bot\./ }))
   } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-6: failing Switch or restart reopens Bot del celular when collapsed while request was in flight', { timeout: 3000 }, async () => {
+  let rejectBot!: (err: Error) => void
+  const botGate = () => new Promise<never>((_resolve, reject) => { rejectBot = reject })
+  const ui = await mount(panel, {
+    host: mockHost({
+      requests: {
+        pendientes: () => makeSnapshot([makeProject('alpha', { questions: [baseQuestion] })], {
+          bot: { away: false, thresholdMinutes: 10, pending: [] }
+        }),
+        bot: botGate
+      }
+    })
+  })
+  let pending: Promise<void> | undefined
+  let collapse: Promise<void> | undefined
+  try {
+    await ui.toggle(botCollapsible)
+    pending = ui.toggle(awaySwitch)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    collapse = ui.toggle(botCollapsible)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(ui.find(botCollapsible)?.props.open, false)
+
+    rejectBot(hostError('conflict', 'El plugin está leyendo; probá de nuevo en unos segundos.'))
+    await Promise.all([pending, collapse])
+    assert.equal(ui.find(botCollapsible)?.props.open, true)
+    assert.ok(ui.find({ type: 'Callout', text: /El plugin está leyendo/ }))
+
+    await ui.toggle(botCollapsible)
+    assert.equal(ui.find(botCollapsible)?.props.open, false)
+    await ui.toggle(botCollapsible)
+    pending = ui.press(restartBotBtn)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    collapse = ui.toggle(botCollapsible)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(ui.find(botCollapsible)?.props.open, false)
+
+    rejectBot(hostError('action_failed', 'No se pudo reiniciar.'))
+    await Promise.all([pending, collapse])
+    assert.equal(ui.find(botCollapsible)?.props.open, true)
+    assert.ok(ui.find({ type: 'Callout', text: /No se pudo reiniciar\./ }))
+  } finally {
+    rejectBot?.(new Error('cleanup'))
+    await Promise.allSettled([pending, collapse])
     ui.unmount()
   }
 })

@@ -45,6 +45,15 @@ const botError = atom<BotErrorState | null>(null)
 type BotRestartNotice = { tone: 'success' | 'warning'; text: string }
 const botRestartNotice = atom<BotRestartNotice | null>(null)
 
+function entryProjectId(id: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(id)
+    return Array.isArray(parsed) && typeof parsed[0] === 'string' ? parsed[0] : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function currentSelectedId() {
   const selection = read(selected)
   const age = typeof selection?.at === 'number' ? Date.now() - selection.at : NaN
@@ -66,18 +75,19 @@ async function refresh(signal: AbortSignal, requested = false) {
         const form = read(forms)[selectedId]
         const lastEntry = read(openEntry)
         const prevEntry = lastEntry?.id === selectedId ? lastEntry : undefined
+        const projectId = entryProjectId(selectedId)
+        const projectPresent = projectId === undefined || snapshot.projects.some(project => project.id === projectId)
         const ownSend = Boolean(
-          form?.sending || form?.error ||
+          form?.sending || form?.uncertain ||
           (prevEntry && read(sent).includes(sentKey(selectedId, prevEntry.conflict)))
         )
-        if (snapshot.complete && !ownSend) {
-          if (prevEntry) {
-            const draft = read(drafts)[selectedId] ?? ''
-            const text = draft
-              ? `La pregunta de ${prevEntry.item.orchestrator} se cerró en otro lado. Tu borrador no se envió: «${draft}»`
-              : `La pregunta de ${prevEntry.item.orchestrator} se cerró en otro lado.`
-            update(closedNotices, previous => [...previous.filter(item => item.id !== selectedId), { id: selectedId, text }])
-          }
+        if (snapshot.complete && projectPresent && !ownSend) {
+          const draft = read(drafts)[selectedId] ?? ''
+          const head = prevEntry
+            ? `La pregunta de ${prevEntry.item.orchestrator} se cerró en otro lado.`
+            : 'Una pregunta que tenías abierta se cerró en otro lado.'
+          const text = draft ? `${head} Tu borrador no se envió: «${draft}»` : head
+          update(closedNotices, previous => [...previous.filter(item => item.id !== selectedId), { id: selectedId, text }])
           update(forms, previous => {
             if (!(selectedId in previous)) return previous
             const next = { ...previous }
@@ -290,7 +300,7 @@ const botReasons: Record<Reason, string> = {
   fallo_envio: 'Falló el envío.'
 }
 
-async function controlBot(input: PluginRequests['bot']['input'], place: 'top' | 'collapsible' = 'collapsible') {
+async function controlBot(input: PluginRequests['bot']['input'], place: 'top' | 'collapsible') {
   if (read(botBusy)) return
   set(botBusy, true)
   set(botError, null)
@@ -308,6 +318,7 @@ async function controlBot(input: PluginRequests['bot']['input'], place: 'top' | 
       message: cause instanceof Error ? cause.message : 'No se pudo actualizar el bot.',
       place
     })
+    if (place === 'collapsible') set(botOpen, true)
   } finally {
     set(botBusy, false)
   }
@@ -402,6 +413,12 @@ function optionLabel(option: string) {
   return sep === -1 ? null : option.slice(0, sep).trim().toLowerCase()
 }
 
+function isPlainOptionAnswer(text: string, option: string, label: string) {
+  const trimmed = text.trim()
+  const value = option.slice(option.indexOf(')') + 1).trim()
+  return trimmed.toLowerCase() === label || trimmed.toLowerCase() === option.trim().toLowerCase() || trimmed === value
+}
+
 function formatOriginList(origins: string[]) {
   return origins.length === 1 ? origins[0] : `${origins.slice(0, -1).join(', ')} y ${origins[origins.length - 1]}`
 }
@@ -491,10 +508,14 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
       {item.options.length ? <Field label={`Elegí una: se envía a ${item.orchestrator} al instante`}>
         <Stack gap="xs" align="stretch">{item.options.map((option, i) => {
           const label = optionLabels[i]
-          const chosenOrigins = conflict && label !== null
-            ? [...new Set(conflict.answers.filter(a => a.label?.toLowerCase() === label).map(a => originLabel[a.origin]))]
+          const matchedAnswers = conflict && label !== null
+            ? conflict.answers.filter(a => a.label?.toLowerCase() === label)
             : []
-          const chosenBy = chosenOrigins.length ? 'Elegida por ' + formatOriginList(chosenOrigins) : ''
+          const plainOrigins = [...new Set(matchedAnswers
+            .filter(a => isPlainOptionAnswer(a.text, option, label!))
+            .map(a => originLabel[a.origin]))]
+          const chosenBy = plainOrigins.length ? 'Elegida por ' + formatOriginList(plainOrigins) : ''
+          const detailedAnswers = matchedAnswers.filter(a => !isPlainOptionAnswer(a.text, option, label!))
           const sendingThis = sending && source === i
           return <Stack key={`${id}:${i}`} gap="none" align="stretch">
             <Button variant="outline"
@@ -503,9 +524,12 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
               onPress={() => send(option, i)}>
               {sendingThis ? 'Enviando…' : option}
             </Button>
-            {(i === item.recommended || chosenBy) && !sendingThis && <Row gap="xs" align="center" wrap>
+            {(i === item.recommended || chosenBy || detailedAnswers.length > 0) && !sendingThis && <Row gap="xs" align="center" wrap>
               {i === item.recommended && <Text muted size="sm">Recomendada</Text>}
               {chosenBy && <Text size="sm" tone="warning">{chosenBy}</Text>}
+              {detailedAnswers.map((a, idx) =>
+                <Text key={idx} size="sm" tone="warning">{`Elegida por ${originLabel[a.origin]}: «${a.text.trim()}»`}</Text>
+              )}
             </Row>}
           </Stack>
         })}</Stack>
