@@ -1,4 +1,4 @@
-import { atom, Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Heading, IconButton, Input,
+import { atom, Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Field, Heading, IconButton, Input,
   KeyValue, List, ListItem, Markdown, plugin, read, RelativeTime, Row, Separator, set, Spinner, Stack,
   Text, Toolbar, update } from 'orca'
 import type { PanelContext, PluginRequests } from 'orca'
@@ -25,22 +25,58 @@ const selected = atom<{ id: string; at: number } | null>('selected', null, { per
 const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
 const notice = atom<string | null>(null)
+type ClosedNotice = { id: string; text: string }
+const closedNotices = atom<ClosedNotice[]>('closedNotices', [], { persist: 'plugin' })
+const openEntry = atom<Entry | null>(null)
+const autoAdvancedAt = atom(0)
 // Keys from sentKey: a reply to a question does not hide a later conflict on the same msg_id.
 const sent = atom<string[]>([])
 const drafts = atom<Record<string, string>>('drafts', {}, { persist: 'plugin' })
 type ReplyForm = {
-  sending?: boolean; action?: ReplyInput['action']; error?: string; errorTitle?: string
-  submittedEntry?: Entry
+  sending?: boolean; action?: ReplyInput['action']; source?: 'draft' | number
+  error?: string; errorTitle?: string; uncertain?: boolean; submittedEntry?: Entry
 }
 const forms = atom<Record<string, ReplyForm>>({})
 const botBusy = atom(false)
 const botError = atom('')
+
+function currentSelectedId() {
+  const selection = read(selected)
+  const age = typeof selection?.at === 'number' ? Date.now() - selection.at : NaN
+  return selection && typeof selection.id === 'string' && age >= 0 && age < 30 * 60_000
+    ? selection.id : null
+}
 
 async function refresh(signal: AbortSignal, requested = false) {
   set(loading, true)
   try {
     const snapshot = await plugin.request('pendientes', { refresh: requested }, { signal })
     if (!signal.aborted) {
+      const selectedId = currentSelectedId()
+      const entries = groupEntries(snapshot.projects, read(sent)).flatMap(group => group.entries)
+      const liveEntry = selectedId === null ? undefined : entries.find(entry => entry.id === selectedId)
+      if (liveEntry) {
+        set(openEntry, liveEntry)
+      } else if (selectedId !== null) {
+        const form = read(forms)[selectedId]
+        const lastEntry = read(openEntry)
+        const prevEntry = lastEntry?.id === selectedId ? lastEntry : undefined
+        const ownSend = Boolean(
+          form?.sending || form?.error ||
+          (prevEntry && read(sent).includes(sentKey(selectedId, prevEntry.conflict)))
+        )
+        if (snapshot.complete && !ownSend) {
+          if (prevEntry) {
+            const draft = read(drafts)[selectedId] ?? ''
+            const text = draft
+              ? `La pregunta de ${prevEntry.item.orchestrator} se cerró en otro lado. Tu borrador no se envió: «${draft}»`
+              : `La pregunta de ${prevEntry.item.orchestrator} se cerró en otro lado.`
+            update(closedNotices, previous => [...previous.filter(item => item.id !== selectedId), { id: selectedId, text }])
+          }
+          set(selected, null)
+          set(openEntry, null)
+        }
+      }
       set(view, snapshot)
       set(error, '')
       set(readAt, Date.now())
@@ -75,11 +111,28 @@ export function setup({ signal, subscriptions }: PanelContext) {
 }
 
 // Changing questions ends the previous notice and any pending "Ya resuelta" confirmation.
-function go(id: string | null) {
+function go(id: string | null, auto = false) {
   set(notice, null)
   set(confirming, null)
+  set(autoAdvancedAt, auto ? Date.now() : 0)
   set(selected, id === null ? null : { id, at: Date.now() })
-  if (id !== null) set(lastOpened, id)
+  if (id === null) {
+    set(openEntry, null)
+  } else {
+    set(lastOpened, id)
+    const entries = groupEntries(read(view)?.projects ?? [], read(sent)).flatMap(group => group.entries)
+    set(openEntry, entries.find(entry => entry.id === id) ?? null)
+  }
+}
+
+function dismissClosedNotice(id: string) {
+  update(closedNotices, previous => previous.filter(item => item.id !== id))
+  update(drafts, previous => {
+    if (!(id in previous)) return previous
+    const next = { ...previous }
+    delete next[id]
+    return next
+  })
 }
 
 function changeForm(id: string, patch: ReplyForm) {
@@ -92,23 +145,26 @@ function changeDraft(id: string, value: string) {
   update(drafts, previous => ({ ...previous, [id]: cleanDraft(value) }))
 }
 
-async function respond(entry: Entry, input: ReplyInput) {
+async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | number) {
   const { id } = entry
   if (read(forms)[id]?.sending || read(sent).includes(sentKey(id, entry.conflict))) return
   set(confirming, null)
-  changeForm(id, { sending: true, action: input.action, error: '', submittedEntry: entry })
+  changeForm(id, { sending: true, action: input.action, source, error: '', uncertain: false, submittedEntry: entry })
   try {
     const result = await plugin.request('responder', input)
     if (!result.ok) {
       changeForm(id, {
         sending: false,
+        source: undefined,
         error: result.message,
-        errorTitle: 'No se pudo confirmar el envío'
+        errorTitle: 'Puede que haya llegado',
+        uncertain: true
       })
       return
     }
     const entries = groupEntries(read(view)?.projects ?? [], read(sent), entry).flatMap(group => group.entries)
     const index = entries.findIndex(item => item.id === id)
+    const nextEntry = index === -1 ? undefined : entries[index + 1]
     update(sent, previous => [...previous, sentKey(id, entry.conflict)])
     update(drafts, previous => {
       const next = { ...previous }
@@ -120,32 +176,53 @@ async function respond(entry: Entry, input: ReplyInput) {
       delete next[id]
       return next
     })
-    go(index === -1 ? null : entries[index + 1]?.id ?? null)
-    set(notice, input.action === 'reply'
+    go(nextEntry?.id ?? null, Boolean(nextEntry))
+    const baseNotice = input.action === 'reply'
       ? `Enviado a ${entry.item.orchestrator}: «${input.body}»`
-      : `Marcada como resuelta: «${title(entry.item.question)}»`)
+      : `Marcada como resuelta: «${title(entry.item.question, 90)}»`
+    set(notice, nextEntry
+      ? `${baseNotice}. Ahora: ${title(nextEntry.item.question, 90)} · ${index + 1} de ${entries.length - 1}`
+      : baseNotice)
   } catch (cause) {
+    const isTimeout = input.action === 'reply' && cause instanceof Error &&
+      'code' in cause && (cause as { code?: unknown }).code === 'timeout'
     changeForm(id, {
       sending: false,
+      source: undefined,
       error: cause instanceof Error ? cause.message : 'No se pudo enviar la respuesta.',
-      errorTitle: input.action === 'reply' ? 'No se envió' : 'No se pudo marcar como resuelta'
+      errorTitle: isTimeout
+        ? 'Puede que haya llegado'
+        : input.action === 'reply' ? 'No se envió' : 'No se pudo marcar como resuelta',
+      uncertain: isTimeout
     })
   }
 }
 
 function cleanDraft(value: string) {
-  return value.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '').slice(0, 500)
+  return value.replace(/ *[\x00-\x1f\x7f-\x9f\u2028\u2029]+ */g, ' ').slice(0, 500)
 }
 
-/** Up to the first sentence end or line break, at most 90 characters cut at a word. */
-function title(question: string) {
-  const text = question.trim()
+function cutTitle(text: string, max: number): { heading: string; consumed: number } {
   const end = text.search(/\n|(?<=[\s\S]{14})(?:\.(?= [\p{Lu}¿¡]|$)|[?!](?=\s|$))/u)
-  const head = (end === -1 ? text : text.slice(0, text[end] === '\n' ? end : end + 1)).trim()
-  if (head.length <= 90) return head
-  const cut = head.slice(0, 89)
-  const space = cut.lastIndexOf(' ')
-  return (space > 0 ? cut.slice(0, space) : cut).trimEnd() + '…'
+  const headEnd = end === -1 ? text.length : (text[end] === '\n' ? end : end + 1)
+  const head = text.slice(0, headEnd).trimEnd()
+  if (head.length <= max) return { heading: head, consumed: headEnd }
+  const slice = head.slice(0, max - 1)
+  const space = slice.lastIndexOf(' ')
+  const prefix = (space > 0 ? slice.slice(0, space) : slice).trimEnd()
+  return { heading: prefix + '…', consumed: prefix.length }
+}
+
+/** Up to the first sentence end or line break, at most `max` characters cut at a word. */
+function title(question: string, max = 90) {
+  return cutTitle(question.trim(), max).heading
+}
+
+function splitQuestion(question: string, max = 200): { heading: string; rest: string } {
+  const text = question.trim()
+  if (!text.includes('\n') && text.length <= max) return { heading: text, rest: '' }
+  const { heading, consumed } = cutTitle(text, max)
+  return { heading, rest: text.slice(consumed).trim() }
 }
 
 const isOld = (at: number) => Date.now() - at > DAY
@@ -153,6 +230,19 @@ const isOld = (at: number) => Date.now() - at > DAY
 function Notice() {
   const text = read(notice)
   return text ? <Callout tone="success"><Text>{text}</Text></Callout> : null
+}
+
+function ClosedNotices() {
+  return <>{read(closedNotices).map(item =>
+    <Callout key={item.id} tone="warning">
+      <Stack gap="xs">
+        <Text>{item.text}</Text>
+        <Row justify="end">
+          <Button size="sm" variant="ghost" onPress={() => dismissClosedNotice(item.id)}>Cerrar</Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )}</>
 }
 
 const botStates: Record<BotStatus['pending'][number]['state'], { label: string; detail: string }> = {
@@ -235,20 +325,38 @@ function QuestionRow({ entry }: { entry: Entry }) {
 
 const PATH = /^(?:[\w.@~-]+\/)+[\w.@~-]+$|^\/(?:[\w.@~-]+\/)*[\w.@~-]+$/
 
+function optionLabel(option: string) {
+  const sep = option.indexOf(')')
+  return sep === -1 ? null : option.slice(0, sep).trim().toLowerCase()
+}
+
+function formatOriginList(origins: string[]) {
+  return origins.length === 1 ? origins[0] : `${origins.slice(0, -1).join(', ')} y ${origins[origins.length - 1]}`
+}
+
+function TabButton({ terminal, disabled, onPress }: { terminal: string | null; disabled: boolean; onPress: () => void }) {
+  return <Row gap="xs" align="center">
+    <Button size="sm" icon="terminal" variant="ghost" disabled={disabled || terminal === null}
+      onPress={onPress}>Ir a la pestaña</Button>
+    {terminal === null && <Text muted size="sm">Pestaña cerrada</Text>}
+  </Row>
+}
+
 function Detail({ entries, index }: { entries: Entry[]; index: number }) {
   const entry = entries[index]
   const { id, project, item, conflict } = entry
   const draft = read(drafts)[id] ?? ''
-  const { error = '', errorTitle = '', sending = false, action } = read(forms)[id] ?? {}
+  const { error = '', errorTitle = '', sending = false, action, source, uncertain = false } = read(forms)[id] ?? {}
   const next = entries[index + 1]?.id ?? null
-  const send = (body: string) => {
-    if (!sending && body.trim()) return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body })
+  const send = (body: string, sendSource: 'draft' | number) => {
+    if (Date.now() - read(autoAdvancedAt) < 1000) return
+    if (!sending && body.trim()) return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, sendSource)
   }
   const terminal = item.terminal
   async function focus() {
     if (terminal === null) return
-    const failed = (message: string) => changeForm(id, { error: message, errorTitle: 'No se pudo ir a la pestaña' })
-    changeForm(id, { error: '' })
+    const failed = (message: string) => changeForm(id, { error: message, errorTitle: 'No se pudo ir a la pestaña', uncertain: false })
+    changeForm(id, { error: '', uncertain: false })
     try {
       const result = await plugin.request('ir-a-pestana', { terminal })
       if (!result.focused) failed('No se pudo enfocar la pestaña.')
@@ -256,15 +364,18 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
       failed(cause instanceof Error ? cause.message : 'No se pudo enfocar la pestaña.')
     }
   }
-  const heading = title(item.question)
-  const more = heading !== item.question.trim()
+  const { heading, rest } = splitQuestion(item.question, 200)
   const context = item.context.trim()
   const isPath = PATH.test(context)
   const at = Date.parse(item.created_at)
+  const optionLabels = item.options.map(optionLabel)
+  const matchedLabels = new Set(optionLabels.filter((label): label is string => label !== null))
+  const unmatchedAnswers = conflict
+    ? conflict.answers.filter(answer => answer.label === null || !matchedLabels.has(answer.label.toLowerCase()))
+    : []
 
   return <Box height="100%">
     <Box grow scroll="y" gap="sm">
-      <Notice />
       <Toolbar label="Navegación">
         <Button variant="ghost" disabled={sending} onPress={() => go(null)}>← Pendientes</Button>
         <Text>{index + 1} / {entries.length}</Text>
@@ -280,16 +391,17 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
           <RelativeTime at={at} format="long" muted={!isOld(at)} tone={isOld(at) ? 'warning' : undefined} />
         </Text>
         {conflict && <Badge tone="danger">Conflicto</Badge>}
-        <Button size="sm" icon="terminal" variant="ghost" disabled={sending || terminal === null}
-          onPress={focus}>Ir a la pestaña</Button>
+        <TabButton terminal={terminal} disabled={sending} onPress={focus} />
       </Row>
       <Separator />
-      {(more || (context && !isPath)) && <Card>
-        <Stack gap="sm">
-          {more && <Markdown content={item.question} />}
-          {context && !isPath && <Markdown content={context} />}
-        </Stack>
-      </Card>}
+      {(rest || (context && !isPath)) && <Box maxHeight={240} scroll="y">
+        <Card>
+          <Stack gap="sm">
+            {rest && <Markdown content={rest} />}
+            {context && !isPath && <Markdown content={context} />}
+          </Stack>
+        </Card>
+      </Box>}
       {isPath && <KeyValue items={[{ label: 'Contexto', value: context, code: true }]} />}
       {conflict && <Stack gap="sm">
         <Callout tone="warning" title="Respondieron distinto">
@@ -298,45 +410,66 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
             : le llega al orquestador como definitiva. Si ya está resuelto, "Ya resuelta" lo saca de acá sin avisarle.
           </Text>
         </Callout>
-        <KeyValue items={conflict.answers.map(answer => ({
+        {unmatchedAnswers.length > 0 && <KeyValue items={unmatchedAnswers.map(answer => ({
           label: originLabel[answer.origin],
           value: answer.text
-        }))} />
+        }))} />}
       </Stack>}
-      {item.options.length ? <Stack gap="xs">
-        <Text muted size="sm">Opciones · tocá una para enviarla</Text>
-        <Box border radius="md">
-          <List label="Opciones">{item.options.map((option, i) =>
-            <ListItem key={i} icon={i === item.recommended ? 'star' : undefined}
-              disabled={sending} onPress={() => send(option)}>
-              <Box direction="row" grow justify="between" align="center" gap="xs">
-                <Text>{option}</Text>
+      <Notice />
+      {item.options.length ? <Field label="Opciones: elegir una la envía">
+        <Stack gap="xs">
+          <Text>Elegí una: se envía a {item.orchestrator} al instante</Text>
+          <Stack gap="xs" align="stretch">{item.options.map((option, i) => {
+            const label = optionLabels[i]
+            const chosenOrigins = conflict && label !== null
+              ? [...new Set(conflict.answers.filter(a => a.label?.toLowerCase() === label).map(a => originLabel[a.origin]))]
+              : []
+            const chosenBy = chosenOrigins.length ? 'Elegida por ' + formatOriginList(chosenOrigins) : ''
+            const sendingThis = sending && source === i
+            return <Stack key={`${id}:${i}`} gap="none" align="stretch">
+              <Button variant="outline"
+                icon={i === item.recommended ? 'star' : undefined}
+                disabled={sending && !sendingThis}
+                onPress={() => send(option, i)}>
+                {sendingThis ? 'Enviando…' : option}
+              </Button>
+              {(i === item.recommended || chosenBy) && !sendingThis && <Row gap="xs" align="center" wrap>
                 {i === item.recommended && <Text muted size="sm">Recomendada</Text>}
-              </Box>
-            </ListItem>
-          )}</List>
-        </Box>
-      </Stack> : item.options_text && <Text>{item.options_text}</Text>}
+                {chosenBy && <Text size="sm" tone="warning">{chosenBy}</Text>}
+              </Row>}
+            </Stack>
+          })}</Stack>
+        </Stack>
+      </Field> : item.options_text && <Text>{item.options_text}</Text>}
     </Box>
     <Box shrink={false} gap="xs">
-      {error && <Callout tone="danger" title={errorTitle}><Text>{error}</Text></Callout>}
+      {error && <Callout tone={uncertain ? 'warning' : 'danger'} title={errorTitle}>
+        <Stack gap="xs">
+          <Text>{error}</Text>
+          {uncertain && <TabButton terminal={terminal} disabled={sending} onPress={focus} />}
+        </Stack>
+      </Callout>}
       <Stack gap="xs">
         <Separator />
         <Box direction="row" align="center" gap="xs">
           <Box grow minWidth={0}>
             <Input key={id} label="Respuesta" labelHidden placeholder={item.options.length ? 'O escribí otra respuesta' : 'Escribí tu respuesta'}
               value={draft} maxLength={500} disabled={sending}
-              onChange={value => changeDraft(id, value)} onSubmit={value => send(cleanDraft(value))} />
+              onChange={value => changeDraft(id, value)} onSubmit={value => send(cleanDraft(value), 'draft')} />
           </Box>
-          <Button size="sm" disabled={sending || !draft.trim()} onPress={() => send(cleanDraft(draft))}>
-            {sending && action === 'reply' ? 'Enviando…' : 'Enviar'}
+          <Button size="sm" disabled={sending || !draft.trim()} onPress={() => send(cleanDraft(draft), 'draft')}>
+            {sending && action === 'reply' && source === 'draft' ? 'Enviando…' : 'Enviar'}
           </Button>
         </Box>
+        {draft.length >= 450 && <Text muted size="sm">{`${draft.length}/500`}</Text>}
+        {read(confirming) === id && <Callout tone="warning">
+          <Text>{item.orchestrator} no recibe nada. Si todavía espera, sigue bloqueado y la pregunta deja de aparecer acá.</Text>
+        </Callout>}
         <Row justify="end" gap="xs">
           {read(confirming) === id ? <>
             <Button size="sm" tone="danger" disabled={sending}
               onPress={() => respond(entry, { project: project.id, msg_id: item.msg_id, action: 'resuelta' })}>
-              Confirmar
+              Sacar sin avisar
             </Button>
             <Button size="sm" variant="ghost" disabled={sending} onPress={() => set(confirming, null)}>Cancelar</Button>
           </> : <Button size="sm" variant="ghost" disabled={sending}
@@ -378,16 +511,13 @@ export default function Panel() {
   const groups = groupEntries(projects, read(sent))
   const entries = groups.flatMap(group => group.entries)
   const fallen = projects.flatMap(project => project.caidos.map((item: PanelFallen) => ({ project, item })))
-  const selection = read(selected)
-  const age = typeof selection?.at === 'number' ? Date.now() - selection.at : NaN
-  const selectedId = selection && typeof selection.id === 'string' && age >= 0 && age < 30 * 60_000
-    ? selection.id : null
+  const selectedId = currentSelectedId()
   const index = entries.findIndex(entry => entry.id === selectedId)
   if (index !== -1) return <Detail entries={entries} index={index} />
   const form = selectedId === null ? undefined : read(forms)[selectedId]
-  if (form?.submittedEntry && (form.sending || form.error)) {
-    return <Detail entries={[form.submittedEntry]} index={0} />
-  }
+  const retained = selectedId === null ? undefined
+    : (form?.submittedEntry ?? (read(openEntry)?.id === selectedId ? read(openEntry) ?? undefined : undefined))
+  if (retained) return <Detail entries={[retained]} index={0} />
   const count = entries.length
   const failed = projects.filter(project => project.error)
   const partial = Boolean(snapshot?.incomplete) || failed.length > 0
@@ -395,6 +525,7 @@ export default function Panel() {
 
   return <Stack gap="md">
     <Notice />
+    <ClosedNotices />
     <Stack gap="xs">
       <Row justify="between" align="center">
         <Heading level={1}>
