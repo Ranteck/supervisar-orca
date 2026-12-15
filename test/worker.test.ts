@@ -3393,3 +3393,54 @@ test('conflict answers carry label computed by estado answer_label and null for 
     env.cleanup()
   }
 })
+
+test('botRelay.refresh finally does not overwrite thresholdMinutes updated by syncSettings while refresh is in flight', async () => {
+  const entered = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  const relay = botRelay(
+    {
+      host: {
+        call: async (method: string) => {
+          if (method === 'storage.get') {
+            entered.resolve()
+            await gate.promise
+            return { value: null }
+          }
+          if (method === 'storage.keys') return { keys: [] }
+          throw new Error('unexpected host call: ' + method)
+        }
+      },
+      log: () => {},
+      panels: { post: () => {} }
+    } as unknown as OrcaWorkerApi,
+    new Set(),
+    async () => ({ ok: true }),
+    () => { throw new Error('unexpected readState') },
+    new Set()
+  )
+  try {
+    relay.syncSettings({ botThresholdMinutes: 5 })
+    assert.equal(relay.status().thresholdMinutes, 5)
+
+    const refreshing = relay.refresh({
+      view: { projects: [], incomplete: false, complete: true },
+      settings: { botThresholdMinutes: 5 },
+      watched: [],
+      workspaceId: undefined,
+      unreadable: new Set(),
+      projects: [],
+      mail: [],
+      complete: true
+    }, 'run_threshold_race')
+
+    await entered.promise
+    relay.syncSettings({ botThresholdMinutes: 20 })
+    assert.equal(relay.status().thresholdMinutes, 20)
+
+    gate.resolve()
+    await refreshing
+    assert.equal(relay.status().thresholdMinutes, 20)
+  } finally {
+    gate.resolve()
+  }
+})

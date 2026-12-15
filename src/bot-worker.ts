@@ -135,7 +135,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     let failure: ReturnType<typeof issue> | undefined
     let deadline: number | undefined
     let away = status.away
-    let thresholdMinutes = status.thresholdMinutes
     let loaded = false
     poll ||= source.view.projects.some(project => project.questions.length > 0)
     const log = (event: string, data: Record<string, unknown>) => orca.log(JSON.stringify({ event, id, ...data }))
@@ -192,7 +191,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const parsed = validSettings(source.settings)
       if (!parsed) throw new SourceError(operation, 'invalid_bot_settings', 'La configuración del bot no es válida.')
       const { name, threshold } = parsed
-      thresholdMinutes = threshold
       const thresholdMs = threshold * minute
       const { workspaceId, view, unreadable } = source
       const projects = new Map(view.projects.filter(project => !unreadable.has(project.id)).map(project => [project.id, project]))
@@ -543,7 +541,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const savedPending = loaded ? [...marks.values()].flatMap(pendingMark) : status.pending
       const pending = new Map(savedPending.map(row => [row.msgId, row]))
       for (const [msgId, row] of transient) pending.set(msgId, row)
-      status = { away, thresholdMinutes, pending: [...pending.values()] }
+      status = { ...status, away, pending: [...pending.values()] }
       const storageIssue = invalidStorage.length
         ? { operation: 'interpretar storage del bot', code: 'invalid_storage', keys: invalidStorage } : undefined
       log('bot.refresh', {
