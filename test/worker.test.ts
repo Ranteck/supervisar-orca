@@ -1318,7 +1318,13 @@ test('bot logs each panel outcome once with the id of the refresh it starts', as
     ])
     assert.equal(requests[2].code, 'invalid_input')
     assert.equal(requests[3].operation, 'actualizar estado del bot')
+    assert.equal(requests[3].code, 'refresh_failed')
+    assert.equal(requests[3].timeout_ms, undefined)
+    const refresh = events.find(row => row.event === 'panel.refresh' && row.id === requests[3].id)
+    assert.equal(refresh.outcome, 'error')
+    assert.equal(refresh.code, 'snapshot_failed')
     assert.equal(worker.logs.some(line => line.includes('private input')), false)
+    assert.equal(worker.logs.some(line => line.includes('fixture: project list unavailable')), false)
   } finally {
     await worker.deactivate()
   }

@@ -439,7 +439,12 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
             return
           }
           clearTimeout(timer)
-          await read(change.retry, id)
+          try {
+            await read(change.retry, id)
+          } catch (cause) {
+            // panel.refresh already recorded the underlying failure with this id.
+            throw new PanelError('action_failed', 'No se pudo actualizar el bot.', 'refresh_failed', refreshOperation, cause)
+          }
           await waitForRead()
         })()
         if (confirmedAway === undefined) await Promise.all([refresh, readAway()])
