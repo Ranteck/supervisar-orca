@@ -303,7 +303,7 @@ test('renders a compact list and opens details for questions and conflicts', asy
     assert.ok(ui.find({ type: 'Text', text: 'alpha' }))
     assert.equal(ui.findAll({ type: 'ListItem' }).length, 3)
     assert.equal(ui.find(firstRow)?.props.title, undefined)
-    assert.ok(ui.find({ type: 'Text', text: /^¿Importamos los datos\?/ })?.props.truncate)
+    assert.equal(ui.find({ type: 'Text', text: '¿Importamos los datos?' })?.props.truncate, undefined)
     assert.ok(ui.findAll({ type: 'RelativeTime' }).some(node =>
       node.props.format === 'duration' && node.props.tone === 'warning'))
     assert.ok(ui.find({ type: 'Badge', text: 'Conflicto' }))
@@ -386,7 +386,7 @@ test('F1 rows put the question first and the orchestrator without orq- in muted 
     assert.equal(who?.props.muted, true)
     assert.equal(who?.props.size, 'sm')
     assert.equal(who?.props.truncate, true)
-    assert.ok(ui.findAll({ type: 'Box' }).some(node => node.props.maxWidth === '35%'))
+    assert.equal(ui.find({ type: 'Text', text: '¿Cuándo hacemos backup?' })?.props.truncate, undefined)
   } finally {
     ui.unmount()
   }
@@ -864,7 +864,9 @@ for (const action of ['Enviar', 'Ya resuelta']) {
   })
 }
 
-const awayButton = button('Fuera de la PC')
+const botCollapsible = { type: 'Collapsible', label: 'Bot del celular' }
+const awaySwitch = { type: 'Switch', label: 'Fuera de la PC' }
+const backOnlineButton = button('Volví')
 const restartButton = button('Reiniciar chat del bot')
 const retryBotButton = button('Reintentar')
 
@@ -878,14 +880,22 @@ test('shows away mode from the worker and sends both toggle values from the list
     }
   } }) })
   try {
-    assert.ok(ui.find({ text: 'Apagado' }))
-    await ui.press(awayButton)
-    assert.ok(ui.find({ text: 'Encendido' }))
-    await ui.press(awayButton)
-    assert.ok(ui.find({ text: 'Apagado' }))
+    assert.equal(ui.find(backOnlineButton), null)
+    assert.equal(ui.find(awaySwitch), null)
+    assert.equal(ui.find(botCollapsible)?.props.open, false)
+    await ui.toggle(botCollapsible)
+    assert.equal(ui.valueOf(awaySwitch), false)
+    assert.ok(ui.find({ text: 'Al celular: al instante' }))
+    await ui.toggle(awaySwitch)
+    assert.equal(ui.valueOf(awaySwitch), true)
+    assert.ok(ui.find({ text: 'Fuera de la PC: las preguntas van al celular' }))
+    await ui.press(backOnlineButton)
+    assert.equal(ui.find(backOnlineButton), null)
+    assert.equal(ui.valueOf(awaySwitch), false)
     assert.deepEqual(requests, [{ away: true }, { away: false }])
     await ui.press(row(a))
-    assert.equal(ui.find(awayButton), null)
+    assert.equal(ui.find(backOnlineButton), null)
+    assert.equal(ui.find(botCollapsible), null)
     assert.equal(ui.find(restartButton), null)
   } finally { ui.unmount() }
 })
@@ -901,12 +911,14 @@ test('requests a Home restart without changing away mode and shows request error
     }
   } }) })
   try {
+    await ui.toggle(botCollapsible)
     await ui.press(restartButton)
     assert.ok(ui.find({ text: 'No se pudo actualizar el bot.' }))
-    assert.ok(ui.find({ text: 'Encendido' }))
+    assert.ok(ui.find({ text: 'Fuera de la PC: las preguntas van al celular' }))
     await ui.press(restartButton)
     assert.equal(ui.find({ text: 'No se pudo actualizar el bot.' }), null)
-    assert.ok(ui.find({ text: 'Encendido' }))
+    assert.ok(ui.find({ text: /^Reinicio pedido:/ }))
+    assert.ok(ui.find({ text: 'Fuera de la PC: las preguntas van al celular' }))
     assert.deepEqual(requests, [{ newChat: true }, { newChat: true }])
   } finally { ui.unmount() }
 })
@@ -927,8 +939,12 @@ test('shows all pending bot states and only retries an unconfirmed forward', asy
     }
   } }) })
   try {
+    const warning = ui.findAll({ type: 'Callout' }).find(node => node.props.title === 'El bot necesita que revises 4 preguntas')
+    assert.equal(warning?.props.tone, 'warning')
+    const botList = ui.find({ type: 'List', label: 'Pendientes del bot' })
+    assert.ok(botList)
     for (const label of ['Envío sin confirmar', 'Respuesta sin confirmar', 'Elección rechazada', 'Ítem en otro chat']) {
-      assert.ok(ui.find({ type: 'Callout', label }), label)
+      assert.ok(ui.find({ text: label }), label)
     }
     assert.ok(ui.find({ text: 'Falló el envío.' }))
     assert.ok(ui.find({ text: 'La respuesta tiene más de una línea o caracteres de control.' }))
@@ -937,7 +953,8 @@ test('shows all pending bot states and only retries an unconfirmed forward', asy
     await ui.press(retryBotButton)
     assert.deepEqual(requests, [{ retry: 'msg_a' }])
     assert.equal(ui.find(retryBotButton), null)
-    assert.ok(ui.find({ type: 'Callout', label: 'Respuesta sin confirmar' }))
+    assert.ok(ui.findAll({ type: 'Callout' }).some(node => node.props.title === 'El bot necesita que revises 3 preguntas'))
+    assert.ok(ui.find({ text: 'Respuesta sin confirmar' }))
   } finally { ui.unmount() }
 })
 
@@ -963,7 +980,9 @@ test('review 5: the panel applies bot status even if its change event arrives du
     gate.resolve(initial)
     await Promise.all([projectsChanged, botChanged])
     assert.equal(reads, 3)
-    assert.ok(ui.find({ text: 'Encendido' }))
+    assert.ok(ui.find({ text: 'Fuera de la PC: las preguntas van al celular' }))
+    await ui.toggle(botCollapsible)
+    assert.equal(ui.valueOf(awaySwitch), true)
   } finally {
     gate.resolve(initial)
     ui.unmount()
@@ -1511,6 +1530,241 @@ test('REQ-15 shows Pestaña cerrada next to disabled Ir a la pestaña when termi
     assert.ok(closedText)
     assert.equal(closedText.props.muted, true)
     assert.equal(closedText.props.size, 'sm')
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-4 renders two-line rows with up to 90 characters without truncate and metadata below', async () => {
+  const long90 = '¿Querés que migremos ahora el esquema de usuarios y pedidos a la tabla nueva antes de desplegar la aplicación?'
+  const oldTime = new Date(Date.now() - 25 * 3_600_000).toISOString()
+  const conflict = {
+    ...first,
+    msg_id: 'msg_long_90',
+    question: long90,
+    orchestrator: 'orq-demo',
+    created_at: oldTime,
+    answers: [{ text: 'sí', origin: 'supervisor' as const, label: null }]
+  }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', conflicts: [conflict] }] })
+  } }) })
+  try {
+    const rowNode = ui.find({ type: 'ListItem', text: /¿Querés que migremos/ })
+    assert.ok(rowNode)
+    const rowTitle = ui.find({ type: 'Text', text: /^¿Querés que migremos.*…$/ })
+    assert.ok(rowTitle)
+    assert.ok(rowTitle.text.length <= 90)
+    assert.equal(rowTitle.props.truncate, undefined)
+    const who = ui.find({ type: 'Text', text: 'demo' })
+    assert.equal(who?.props.muted, true)
+    assert.equal(who?.props.size, 'sm')
+    assert.equal(who?.props.truncate, true)
+    assert.equal(ui.find({ type: 'Badge', text: 'Conflicto' })?.props.tone, 'danger')
+    const rel = ui.findAll({ type: 'RelativeTime' }).find(node => node.props.format === 'duration')
+    assert.equal(rel?.props.tone, 'warning')
+    const tree = ui.tree() as { children: unknown[] }
+    const listItem = JSON.stringify(tree).indexOf(rowTitle.text)
+    const metaPos = JSON.stringify(tree).indexOf('"demo"')
+    assert.ok(listItem !== -1 && metaPos > listItem)
+    await ui.press(rowNode)
+    assert.ok(ui.find({ type: 'Heading', text: long90 }))
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-6 keeps bot controls out of top when away is false and shows threshold text in collapsible', async () => {
+  let threshold = 0
+  let away = false
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a]), bot: { away, thresholdMinutes: threshold, pending: [] } }),
+    bot: input => {
+      away = input.away ?? away
+      return { away, thresholdMinutes: threshold, pending: [], saved: true }
+    }
+  } }) })
+  try {
+    const tree = ui.tree() as { children: { type: string }[] }
+    const headingIdx = tree.children.findIndex(node => node.type === 'Stack')
+    const listGroupIdx = tree.children.findIndex((node, idx) => idx > headingIdx && node.type === 'Stack')
+    const between = tree.children.slice(headingIdx + 1, listGroupIdx).filter(node => typeof node !== 'string')
+    assert.deepEqual(between, [])
+    const collIdx = tree.children.findIndex(node => node.type === 'Collapsible')
+    assert.ok(collIdx > listGroupIdx)
+    assert.equal(ui.find(botCollapsible)?.props.open, false)
+    assert.equal(ui.find(awaySwitch), null)
+
+    await ui.toggle(botCollapsible)
+    assert.ok(ui.find(awaySwitch))
+    assert.ok(ui.find({ text: 'Al celular: al instante' }))
+
+    threshold = 10
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ text: 'Al celular: las que esperan más de 10 min' }))
+
+    await ui.toggle(awaySwitch)
+    assert.ok(ui.find({ text: 'Al celular: al instante' }))
+    assert.ok(ui.find({ text: 'Fuera de la PC: las preguntas van al celular' }))
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-6 shows Volví error above the queue even when collapsible is closed', async () => {
+  let failVolvi = true
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a]), bot: { away: true, thresholdMinutes: 10, pending: [] } }),
+    bot: input => {
+      if (failVolvi) throw new Error('Sin conexión con el bot.')
+      return { away: input.away ?? false, thresholdMinutes: 10, pending: [], saved: true }
+    }
+  } }) })
+  try {
+    assert.equal(ui.find(botCollapsible)?.props.open, false)
+    assert.equal(ui.find(backOnlineButton)?.props.size, 'sm')
+    await ui.press(backOnlineButton)
+    const errCallout = ui.find({ type: 'Callout', text: /Sin conexión con el bot\./ })
+    assert.equal(errCallout?.props.tone, 'danger')
+    assert.ok(ui.find(backOnlineButton))
+
+    failVolvi = false
+    await ui.press(backOnlineButton)
+    assert.equal(ui.find({ type: 'Callout', text: /Sin conexión con el bot\./ }), null)
+    assert.equal(ui.find(backOnlineButton), null)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-7 uses singular title for one pending item, opens queued items only, and keeps retry outside ListItem', async () => {
+  const bot: BotStatus = { away: false, thresholdMinutes: 0, pending: [
+    { msgId: 'msg_a', state: 'envio_sin_confirmar' },
+    { msgId: 'msg_gone', state: 'rechazada', reason: 'opcion_invalida' }
+  ] }
+  let currentBot = bot
+  let failRetry = false
+  const requests: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a]), bot: currentBot }),
+    bot: input => {
+      requests.push(input)
+      if (failRetry) throw new Error('No se pudo reintentar.')
+      currentBot = { ...currentBot, pending: currentBot.pending.filter(item => item.msgId !== input.retry) }
+      return { ...currentBot, saved: true }
+    }
+  } }) })
+  try {
+    const botList = ui.find({ type: 'List', label: 'Pendientes del bot' })
+    assert.ok(botList)
+    assert.equal(ui.findAll(retryBotButton).length, 1)
+    const hasButtonInsideListItem = (node: unknown): boolean => {
+      if (!node || typeof node !== 'object') return false
+      const item = node as { type?: string; children?: unknown[] }
+      if (item.type === 'ListItem') return JSON.stringify(item).includes('"Button"')
+      return Array.isArray(item.children) && item.children.some(hasButtonInsideListItem)
+    }
+    assert.equal(hasButtonInsideListItem(ui.tree()), false)
+    assert.deepEqual(ui.warnings, [])
+    assert.deepEqual(ui.errors, [])
+    const goneItem = ui.find({ type: 'ListItem', text: /Elección rechazada/ })
+    assert.ok(goneItem)
+    assert.equal(goneItem.props.onPress, undefined)
+    await assert.rejects(() => ui.press(goneItem))
+    assert.ok(ui.find({ text: 'La elección no coincide con una opción válida.' }))
+
+    const queuedItem = ui.find({ type: 'ListItem', text: /Envío sin confirmar/ })
+    assert.ok(queuedItem)
+    assert.ok(queuedItem.props.onPress)
+    await ui.press(queuedItem)
+    assert.ok(ui.find(heading(a)))
+    await ui.press(button('← Pendientes'))
+
+    failRetry = true
+    await ui.press(retryBotButton)
+    assert.equal(ui.find({ type: 'Callout', text: /No se pudo reintentar\./ })?.props.tone, 'danger')
+    failRetry = false
+    await ui.press(retryBotButton)
+    assert.deepEqual(requests, [{ retry: 'msg_a' }, { retry: 'msg_a' }])
+    assert.ok(ui.findAll({ type: 'Callout' }).some(node => node.props.title === 'El bot necesita que revises 1 pregunta'))
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-8 shows restart tooltip and distinguishes saved, unconfirmed, and failed restart responses', async () => {
+  let mode: 'saved' | 'unconfirmed' | 'error' = 'saved'
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a]), bot: { away: false, thresholdMinutes: 0, pending: [] } }),
+    bot: () => {
+      if (mode === 'error') throw new Error('Error al reiniciar.')
+      return { away: false, thresholdMinutes: 0, pending: [], saved: mode === 'saved' }
+    }
+  } }) })
+  try {
+    await ui.toggle(botCollapsible)
+    const btn = ui.find(restartButton)
+    assert.ok(btn)
+    const tip = String(btn.props.tooltip ?? '')
+    assert.match(tip, /chat nuevo/i)
+    assert.match(tip, /contexto/i)
+    assert.match(tip, /ninguna pregunta espera/i)
+    assert.match(tip, /chat anterior.*siguen respondiendo/i)
+
+    await ui.press(restartButton)
+    assert.equal(ui.find({ type: 'Callout', text: /^Reinicio pedido:/ })?.props.tone, 'success')
+
+    mode = 'unconfirmed'
+    await ui.press(restartButton)
+    assert.equal(ui.find({ type: 'Callout', text: /No se pudo confirmar el pedido/ })?.props.tone, 'warning')
+    assert.equal(ui.find({ type: 'Callout', text: /^Reinicio pedido:/ }), null)
+
+    mode = 'error'
+    await ui.press(restartButton)
+    assert.equal(ui.find({ type: 'Callout', text: /Error al reiniciar\./ })?.props.tone, 'danger')
+    assert.equal(ui.find({ type: 'Callout', text: /No se pudo confirmar/ }), null)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-12 orders project groups by oldest question and updates next item and i / n after reply', async () => {
+  const q1 = { ...first, msg_id: 'msg_1', orchestrator: 'orq-alpha', question: 'Primera alpha', created_at: '2026-12-08T12:00:00Z', options: ['a) Sí'], recommended: null, context: '' }
+  const q3 = { ...q1, msg_id: 'msg_3', question: 'Segunda alpha', created_at: '2026-12-08T14:00:00Z' }
+  const q2 = { ...q1, msg_id: 'msg_2', orchestrator: 'orq-beta', question: 'Única beta', created_at: '2026-12-08T13:00:00Z' }
+  const pAlpha = { ...empty, id: 'alpha', name: 'alpha', questions: [q3, q1] }
+  const pBeta = { ...empty, id: 'beta', name: 'beta', questions: [q2] }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [pBeta, pAlpha] }),
+    responder: () => ({ ok: true })
+  } }) })
+  try {
+    assert.deepEqual(ui.findAll({ type: 'ListItem' }).map(node => node.text.split(' ')[0]), ['Primera', 'Segunda', 'Única'])
+    await ui.press({ type: 'ListItem', text: /Primera alpha/ })
+    assert.ok(ui.find({ text: '1 / 3' }))
+    await ui.press({ type: 'Button', text: 'a) Sí' })
+    assert.ok(ui.find({ type: 'Heading', text: 'Única beta' }))
+    assert.ok(ui.find({ text: '1 / 2' }))
+    assert.ok(ui.find({ type: 'Callout', text: 'Enviado a orq-alpha: «a) Sí». Ahora: Única beta · 1 de 2' }))
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-12 puts the last project first when it holds the oldest question', async () => {
+  const newer = { ...first, msg_id: 'msg_new', question: 'Más nueva', created_at: '2026-12-08T15:00:00Z', context: '' }
+  const older = { ...first, msg_id: 'msg_old', question: 'Más vieja', created_at: '2026-12-08T10:00:00Z', context: '' }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [
+      { ...empty, id: 'alpha', name: 'alpha', questions: [newer] },
+      { ...empty, id: 'beta', name: 'beta', questions: [older] }
+    ] })
+  } }) })
+  try {
+    assert.deepEqual(ui.findAll({ type: 'List' }).map(node => node.label), ['beta', 'alpha'])
+    assert.deepEqual(ui.findAll({ type: 'ListItem' }).map(node => node.text.split(' ')[0]), ['Más', 'Más'])
+    await ui.press({ type: 'ListItem', text: /Más vieja/ })
+    assert.ok(ui.find({ text: '1 / 2' }))
   } finally {
     ui.unmount()
   }

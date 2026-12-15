@@ -1,6 +1,6 @@
 import { atom, Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Field, Heading, IconButton, Input,
   KeyValue, List, ListItem, Markdown, plugin, read, RelativeTime, Row, Separator, set, Spinner, Stack,
-  Text, Toolbar, update } from 'orca'
+  Switch, Text, Toolbar, update } from 'orca'
 import type { PanelContext, PluginRequests } from 'orca'
 import type { BotStatus, Conflict, ProjectView, Question, Reason, ReplyInput, Snapshot } from './protocol'
 
@@ -20,6 +20,7 @@ const loading = atom(false)
 const error = atom('')
 const readAt = atom<number | null>(null)
 const fallenOpen = atom(false)
+const botOpen = atom(false)
 // Named and persisted so a remounted panel keeps the open question; panel.check.ts seeds it.
 const selected = atom<{ id: string; at: number } | null>('selected', null, { persist: 'plugin' })
 const lastOpened = atom<string | null>(null)
@@ -38,7 +39,10 @@ type ReplyForm = {
 }
 const forms = atom<Record<string, ReplyForm>>({})
 const botBusy = atom(false)
-const botError = atom('')
+type BotErrorState = { message: string; place: 'top' | 'collapsible' }
+const botError = atom<BotErrorState | null>(null)
+type BotRestartNotice = { tone: 'success' | 'warning'; text: string }
+const botRestartNotice = atom<BotRestartNotice | null>(null)
 
 function currentSelectedId() {
   const selection = read(selected)
@@ -162,9 +166,11 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       })
       return
     }
-    const entries = groupEntries(read(view)?.projects ?? [], read(sent), entry).flatMap(group => group.entries)
-    const index = entries.findIndex(item => item.id === id)
-    const nextEntry = index === -1 ? undefined : entries[index + 1]
+    const nextResolved = [...read(sent), sentKey(id, entry.conflict)]
+    const entries = groupEntries(read(view)?.projects ?? [], nextResolved).flatMap(group => group.entries)
+    const oldEntries = groupEntries(read(view)?.projects ?? [], read(sent), entry).flatMap(group => group.entries)
+    const index = oldEntries.findIndex(item => item.id === id)
+    const nextEntry = index === -1 ? undefined : entries[index]
     update(sent, previous => [...previous, sentKey(id, entry.conflict)])
     update(drafts, previous => {
       const next = { ...previous }
@@ -181,7 +187,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       ? `Enviado a ${entry.item.orchestrator}: «${input.body}»`
       : `Marcada como resuelta: «${title(entry.item.question, 90)}»`
     set(notice, nextEntry
-      ? `${baseNotice}. Ahora: ${title(nextEntry.item.question, 90)} · ${index + 1} de ${entries.length - 1}`
+      ? `${baseNotice}. Ahora: ${title(nextEntry.item.question, 90)} · ${index + 1} de ${entries.length}`
       : baseNotice)
   } catch (cause) {
     const isTimeout = input.action === 'reply' && cause instanceof Error &&
@@ -263,61 +269,106 @@ const botReasons: Record<Reason, string> = {
   fallo_envio: 'Falló el envío.'
 }
 
-async function controlBot(input: PluginRequests['bot']['input']) {
+async function controlBot(input: PluginRequests['bot']['input'], place: 'top' | 'collapsible' = 'collapsible') {
   if (read(botBusy)) return
   set(botBusy, true)
-  set(botError, '')
+  set(botError, null)
+  if (input.newChat) set(botRestartNotice, null)
   try {
-    const { saved: _saved, ...bot } = await plugin.request('bot', input)
+    const { saved, ...bot } = await plugin.request('bot', input)
     update(view, snapshot => snapshot && { ...snapshot, bot })
+    if (input.newChat) {
+      set(botRestartNotice, saved
+        ? { tone: 'success', text: 'Reinicio pedido: el bot empezará un chat nuevo cuando ninguna pregunta espere su ítem.' }
+        : { tone: 'warning', text: 'No se pudo confirmar el pedido de reinicio del chat del bot.' })
+    }
   } catch (cause) {
-    set(botError, cause instanceof Error ? cause.message : 'No se pudo actualizar el bot.')
+    set(botError, {
+      message: cause instanceof Error ? cause.message : 'No se pudo actualizar el bot.',
+      place
+    })
   } finally {
     set(botBusy, false)
   }
 }
 
-function BotControls({ bot, entries }: { bot: BotStatus; entries: Entry[] }) {
+function BotPending({ pending, entries }: { pending: BotStatus['pending']; entries: Entry[] }) {
+  if (pending.length === 0) return null
   const busy = read(botBusy)
-  const error = read(botError)
-  return <Stack gap="xs">
-    <Row gap="xs" align="center" wrap>
-      <Button size="sm" disabled={busy} onPress={() => controlBot({ away: !bot.away })}>Fuera de la PC</Button>
-      <Text muted size="sm">{bot.away ? 'Encendido' : 'Apagado'}</Text>
-      <Button size="sm" variant="ghost" disabled={busy}
-        onPress={() => controlBot({ newChat: true })}>Reiniciar chat del bot</Button>
-    </Row>
-    {error && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{error}</Text></Callout>}
-    {bot.pending.map(({ msgId, state, reason }) => {
-      const entry = entries.find(({ item }) => item.msg_id === msgId)
-      const { label, detail } = botStates[state]
-      return <Callout key={msgId} tone="warning" title={label}>
-        <Stack gap="xs">
-          <Text>{entry ? title(entry.item.question) : msgId}</Text>
-          <Text muted size="sm">{reason ? botReasons[reason] : detail}</Text>
-          {state === 'envio_sin_confirmar' && <Row>
-            <Button size="sm" disabled={busy} onPress={() => controlBot({ retry: msgId })}>Reintentar</Button>
-          </Row>}
-        </Stack>
-      </Callout>
-    })}
-  </Stack>
+  const retryItems = pending.filter(item => item.state === 'envio_sin_confirmar')
+  const titleText = pending.length === 1
+    ? 'El bot necesita que revises 1 pregunta'
+    : `El bot necesita que revises ${pending.length} preguntas`
+  return <Callout tone="warning" title={titleText}>
+    <Stack gap="xs">
+      <List label="Pendientes del bot">
+        {pending.map(({ msgId, state, reason }) => {
+          const entry = entries.find(({ item }) => item.msg_id === msgId)
+          const { label, detail } = botStates[state]
+          return <ListItem key={msgId} onPress={entry ? () => go(entry.id) : undefined}>
+            <Stack gap="none">
+              <Row gap="xs" align="center" wrap>
+                <Text weight="medium">{entry ? title(entry.item.question) : msgId}</Text>
+                <Badge tone="warning">{label}</Badge>
+              </Row>
+              <Text muted size="sm">{reason ? botReasons[reason] : detail}</Text>
+            </Stack>
+          </ListItem>
+        })}
+      </List>
+      {retryItems.map(({ msgId }) => {
+        const entry = entries.find(({ item }) => item.msg_id === msgId)
+        return <Row key={msgId} gap="xs" align="center" justify={retryItems.length > 1 ? 'between' : 'start'}>
+          {retryItems.length > 1 && <Text muted size="sm" truncate>{entry ? title(entry.item.question) : msgId}</Text>}
+          <Button size="sm" disabled={busy} onPress={() => controlBot({ retry: msgId }, 'top')}>Reintentar</Button>
+        </Row>
+      })}
+    </Stack>
+  </Callout>
+}
+
+function BotSettings({ bot }: { bot: BotStatus }) {
+  const busy = read(botBusy)
+  const err = read(botError)
+  const restart = read(botRestartNotice)
+  const open = read(botOpen)
+  const forwarding = bot.away || bot.thresholdMinutes <= 0
+    ? 'Al celular: al instante'
+    : `Al celular: las que esperan más de ${bot.thresholdMinutes} min`
+  return <Collapsible title="Bot del celular" open={open} onChange={next => {
+    set(notice, null)
+    if (!next) set(botRestartNotice, null)
+    set(botOpen, next)
+  }}>
+    {open && <Stack gap="xs">
+      <Switch label="Fuera de la PC" checked={bot.away} disabled={busy}
+        onChange={away => controlBot({ away }, 'collapsible')} />
+      <Text muted size="sm">{forwarding}</Text>
+      <Row>
+        <Button size="sm" variant="ghost" disabled={busy}
+          tooltip="El bot empieza un chat nuevo para renovar su contexto cuando ninguna pregunta espera su ítem; las abiertas del chat anterior se siguen respondiendo."
+          onPress={() => controlBot({ newChat: true }, 'collapsible')}>Reiniciar chat del bot</Button>
+      </Row>
+      {restart && <Callout tone={restart.tone}><Text>{restart.text}</Text></Callout>}
+      {err?.place === 'collapsible' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{err.message}</Text></Callout>}
+    </Stack>}
+  </Collapsible>
 }
 
 function QuestionRow({ entry }: { entry: Entry }) {
   const { item, conflict, id } = entry
   const at = Date.parse(item.created_at)
   return <ListItem current={read(lastOpened) === id} onPress={() => go(id)}>
-    <Box direction="row" align="center" gap="xs" grow minWidth={0}>
-      <Box grow minWidth={0}>
-        <Text truncate>{item.question.replace(/\s+/g, ' ').trim()}</Text>
-      </Box>
-      <Box shrink={false} maxWidth="35%">
-        <Text muted size="sm" truncate>{item.orchestrator.replace(/^orq-/, '')}</Text>
-      </Box>
-      {conflict && <Box shrink={false}><Badge tone="danger">Conflicto</Badge></Box>}
-      <Box shrink={false}>
-        <RelativeTime at={at} format="duration" tone={isOld(at) ? 'warning' : undefined} />
+    <Box gap="xs" grow minWidth={0}>
+      <Text>{title(item.question, 90)}</Text>
+      <Box direction="row" align="center" gap="xs" minWidth={0}>
+        <Box grow minWidth={0}>
+          <Text muted size="sm" truncate>{item.orchestrator.replace(/^orq-/, '')}</Text>
+        </Box>
+        {conflict && <Box shrink={false}><Badge tone="danger">Conflicto</Badge></Box>}
+        <Box shrink={false}>
+          <RelativeTime at={at} format="duration" tone={isOld(at) ? 'warning' : undefined} />
+        </Box>
       </Box>
     </Box>
   </ListItem>
@@ -487,7 +538,7 @@ function sentKey(id: string, conflict: Conflict | undefined) {
 }
 
 function groupEntries(projects: ProjectView[], resolved: string[], submitted?: Entry) {
-  return projects.map(project => {
+  const groups = projects.map(project => {
     const questions = [...project.questions, ...project.conflicts]
     // The worker may remove the submitted question before acknowledging the reply.
     if (submitted?.project.id === project.id && !questions.some(item => item.msg_id === submitted.item.msg_id)) {
@@ -499,6 +550,11 @@ function groupEntries(projects: ProjectView[], resolved: string[], submitted?: E
       return resolved.includes(sentKey(id, conflict)) ? [] : [{ id, project, item, conflict }]
     })
     return { project, entries }
+  })
+  return groups.sort((a, b) => {
+    const atA = a.entries[0] ? (Date.parse(a.entries[0].item.created_at) || 0) : Infinity
+    const atB = b.entries[0] ? (Date.parse(b.entries[0].item.created_at) || 0) : Infinity
+    return atA - atB
   })
 }
 
@@ -546,7 +602,12 @@ export default function Panel() {
         {failed.map(project => <Text key={project.id}>{project.name} · {project.error}</Text>)}
       </Stack>
     </Callout>}
-    {snapshot?.bot && <BotControls bot={snapshot.bot} entries={entries} />}
+    {snapshot?.bot?.away && <Row gap="xs" align="center" justify="between" wrap>
+      <Text size="sm">Fuera de la PC: las preguntas van al celular</Text>
+      <Button size="sm" disabled={read(botBusy)} onPress={() => controlBot({ away: false }, 'top')}>Volví</Button>
+    </Row>}
+    {read(botError)?.place === 'top' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{read(botError)!.message}</Text></Callout>}
+    {snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} />}
     {snapshot && count === 0 && !partial && !read(error) &&
       <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />}
     {groups.filter(group => group.entries.length > 0).map(({ project, entries }) =>
@@ -567,5 +628,6 @@ export default function Panel() {
         </Stack>
       )}
     </Collapsible>}
+    {snapshot?.bot && <BotSettings bot={snapshot.bot} />}
   </Stack>
 }
