@@ -203,7 +203,7 @@ def bare_or_parenthesized_options(raw_options, recommendation):
 
 
 def question_fields(body):
-    match = re.search(r"(?:^| · )\s*resumen\s*:", body)
+    match = re.search(r"(?:^| · |\r?\n)\s*resumen\s*:", body)
     if match:
         summary = body[match.end():].strip()
         body = body[:match.start()]
