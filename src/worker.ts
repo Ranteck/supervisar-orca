@@ -440,7 +440,8 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
         })()
         if (confirmedAway === undefined) await Promise.all([refresh, readAway()])
         else await refresh
-        return bot.status()
+        const status = bot.status()
+        return { ...status, away: confirmedAway ?? status.away }
       })()
       // read() already reports a late refresh failure with this request's id.
       const status = await Promise.race([work, elapsed])

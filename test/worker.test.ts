@@ -1324,6 +1324,33 @@ test('bot logs each panel outcome once with the id of the refresh it starts', as
   }
 })
 
+test('a successful bot response returns the saved away when the relay could not reread it', async () => {
+  const host = mockHost({ capabilities, results: {
+    'project.list': { projects: [], truncated: false },
+    'workspace.list': { workspaces: [], truncated: false }
+  } })
+  const worker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default({
+    ...orca,
+    host: { ...orca.host, async call(method, params, options) {
+      if (method === 'storage.get' && params && 'key' in params && params.key === 'bot:away') {
+        throw Object.assign(new Error('fixture: could not read away'), { code: 'unavailable' })
+      }
+      return orca.host.call(method, params, options)
+    } }
+  }) }, { host })
+  try {
+    const status = await worker.request('bot', { away: true })
+    assert.equal(host.data().storage['bot:away'], true)
+    const events = worker.logs.map(line => JSON.parse(line))
+    const request = events.findLast(row => row.event === 'panel.bot')
+    assert.equal(request.outcome, 'success')
+    assert.ok(events.some(row => row.event === 'bot.refresh' && row.id === request.id && row.outcome === 'error'))
+    assert.deepEqual(status, { away: true, pending: [] })
+  } finally {
+    await worker.deactivate()
+  }
+})
+
 test('a saved restart returns the last confirmed away when storage cannot read it again', async () => {
   let failAwayRead = false
   const host = mockHost({ capabilities, storage: { 'bot:away': true }, results: {
