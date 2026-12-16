@@ -464,6 +464,27 @@ def is_archived(intent, path, data, root):
     return False
 
 
+def debt(root):
+    # Parser propio a propósito: `supervisar` se instala sin `ai-native-sdlc`, que trae el de `deuda`.
+    path = root / "intent/deuda.md"
+    if not path.is_file():
+        return None
+    rows, invalid = [], []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if cells[0] in ("Prioridad", "---"):
+            continue
+        if len(cells) != 8 or not cells[0].isdigit():
+            invalid.append(number)
+            continue
+        rows.append(dict(priority=int(cells[0]), item=cells[1], origin=cells[6], intent=cells[7]))
+    pending = sorted((row for row in rows if row.pop("intent") == "—"),
+                     key=lambda row: -row["priority"])
+    return dict(open=len(pending), top=pending[:3], invalid=invalid)
+
+
 def snapshot():
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
     root = common.parent
@@ -611,6 +632,7 @@ def snapshot():
     report["questions"], report["conflicts"], report["closed_questions"] = questions(
         messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name, supervisor_handle
     )
+    report["debt"] = debt(root)
     return report, unreadable, invalid
 
 
@@ -669,6 +691,13 @@ def markdown(report):
     section("Terminadas sin archivar", [
         f"- `{feature}` · la archiva su orquestador" for feature in report["unarchived_features"]
     ])
+    debt = report["debt"]
+    if debt:
+        section("Deuda técnica", [
+            f"- {debt['open']} ítems sin intent",
+            *[f"- {row['priority']} · {row['item']} · {row['origin']}" for row in debt["top"]],
+            *[f"- fila {number} de intent/deuda.md ilegible" for number in debt["invalid"]],
+        ])
     return "\n".join(lines)
 
 
@@ -699,7 +728,8 @@ def main():
         logging.error(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else markdown(report))
-    degraded = bool(unreadable or invalid)
+    unreadable_debt = (report["debt"] or {}).get("invalid", [])
+    degraded = bool(unreadable or invalid or unreadable_debt)
     event.update(outcome="degraded" if degraded else "success",
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
                  conflicts=len(report["conflicts"]), caidos=len(report["caidos"]), unreadable_notices=unreadable)
@@ -707,6 +737,8 @@ def main():
         event.update(operation="orca terminal read", code="unreadable_notice")
     if invalid:
         event["invalid_registrations"] = invalid
+    if unreadable_debt:
+        event.update(operation="leer deuda", code="invalid_debt_row", invalid_debt_rows=unreadable_debt)
     logging.log(logging.WARNING if degraded else logging.INFO,
                 json.dumps(event, separators=(",", ":")))
     return 0
