@@ -12,6 +12,7 @@ import re
 import shlex
 import subprocess
 import sys
+import unicodedata
 
 
 class ReadError(Exception):
@@ -466,17 +467,27 @@ def is_archived(intent, path, data, root):
 
 def debt(root):
     # Parser propio a propósito: `supervisar` se instala sin `ai-native-sdlc`, que trae el de `deuda`.
+    # Misma regla de lectura que `deuda`: la tabla es el bloque contiguo de líneas con `|` desde `Prioridad`.
     path = root / "intent/deuda.md"
     if not path.is_file():
         return None
-    rows, invalid = [], []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return dict(open=0, top=[], invalid=[], unreadable=True)
+    rows, invalid, seen, in_table = [], [], set(), False
+    for number, line in enumerate(lines, 1):
         if not line.strip().startswith("|"):
+            if in_table:
+                break
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if cells[0] == "Prioridad" or all(
+        if cells[0] == "Prioridad":
+            in_table = True
+            continue
+        if not in_table or all(
                 (core := cell.removeprefix(":").removesuffix(":")) and not core.strip("-") for cell in cells):
-            continue  # encabezado y separador (con alineación `:---:`)
+            continue  # fuera de la tabla, o separador (con alineación `:---:`)
         try:
             if len(cells) != 8:
                 raise ValueError
@@ -487,6 +498,11 @@ def debt(root):
         except ValueError:
             invalid.append(number)
             continue
+        key = " ".join(unicodedata.normalize("NFKC", cells[1]).split()).casefold()
+        if key in seen:
+            invalid.append(number)  # repetida: `deuda` se niega a escribir sobre ella
+            continue
+        seen.add(key)
         rows.append(dict(priority=(impact + risk) * (6 - effort), item=cells[1], origin=cells[6], intent=cells[7]))
     pending = sorted((row for row in rows if row.pop("intent") in ("—", "")),
                      key=lambda row: -row["priority"])
@@ -705,6 +721,7 @@ def markdown(report):
             f"- {debt['open']} ítems sin intent",
             *[f"- {row['priority']} · {row['item']} · {row['origin']}" for row in debt["top"]],
             *[f"- fila {number} de intent/deuda.md ilegible" for number in debt["invalid"]],
+            *(["- intent/deuda.md ilegible: no se pudo leer el archivo"] if debt.get("unreadable") else []),
         ])
     return "\n".join(lines)
 
@@ -736,8 +753,9 @@ def main():
         logging.error(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else markdown(report))
-    unreadable_debt = (report["debt"] or {}).get("invalid", [])
-    degraded = bool(unreadable or invalid or unreadable_debt)
+    debt = report["debt"] or {}
+    unreadable_debt = debt.get("invalid", [])
+    degraded = bool(unreadable or invalid or unreadable_debt or debt.get("unreadable"))
     event.update(outcome="degraded" if degraded else "success",
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
                  conflicts=len(report["conflicts"]), caidos=len(report["caidos"]), unreadable_notices=unreadable)
@@ -746,7 +764,13 @@ def main():
     if invalid:
         event["invalid_registrations"] = invalid
     if unreadable_debt:
-        event.update(operation="leer deuda", code="invalid_debt_row", invalid_debt_rows=unreadable_debt)
+        event.setdefault("operation", "leer deuda")  # no pisa el de un aviso ilegible ya puesto
+        event.setdefault("code", "invalid_debt_row")
+        event.update(invalid_debt_rows=unreadable_debt, debt_code="invalid_debt_row")
+    if debt.get("unreadable"):
+        event.setdefault("operation", "leer deuda")
+        event.setdefault("code", "unreadable_debt_file")
+        event["debt_code"] = "unreadable_debt_file"
     logging.log(logging.WARNING if degraded else logging.INFO,
                 json.dumps(event, separators=(",", ":")))
     return 0
