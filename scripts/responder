@@ -21,13 +21,28 @@ LOGGER = logging.getLogger("supervisar.responder")
 class ResponderError(Exception):
     """Error controlado con operación y código para el log estructurado."""
 
-    def __init__(self, operation, code, message, *, returncode=None, orca_code=None, orca_request_id=None):
+    def __init__(
+        self,
+        operation,
+        code,
+        message,
+        *,
+        returncode=None,
+        orca_code=None,
+        orca_request_id=None,
+        level=logging.ERROR,
+        outcome="error",
+        exit_code=1,
+    ):
         super().__init__(message)
         self.operation = operation
         self.code = code
         self.returncode = returncode
         self.orca_code = orca_code
         self.orca_request_id = orca_request_id
+        self.level = level
+        self.outcome = outcome
+        self.exit_code = exit_code
 
 
 @dataclass(frozen=True)
@@ -116,6 +131,15 @@ def _enviar_reply(solicitud: _SolicitudValidada):
     run_kwargs = {"input": solicitud.stdin_bytes} if solicitud.stdin_bytes is not None else {"stdin": subprocess.DEVNULL}
     try:
         proc = subprocess.run(cmd, capture_output=True, timeout=30, **run_kwargs)
+    except subprocess.TimeoutExpired as error:
+        raise ResponderError(
+            "orca orchestration reply",
+            "orca_timeout",
+            "tiempo agotado; no se sabe si la respuesta salió",
+            level=logging.WARNING,
+            outcome="unknown",
+            exit_code=3,
+        ) from error
     except (OSError, subprocess.SubprocessError) as error:
         raise ResponderError("orca orchestration reply", type(error).__name__, "no se pudo ejecutar orca") from error
 
@@ -195,8 +219,8 @@ def main(argv=None):
             extra["orca_code"] = error.orca_code
         if error.orca_request_id is not None:
             extra["orca_request_id"] = error.orca_request_id
-        _log(logging.ERROR, unit_id, error.operation, "error", error.code, **extra)
-        return 1
+        _log(error.level, unit_id, error.operation, error.outcome, error.code, **extra)
+        return error.exit_code
 
     log_base = {"canal": solicitud.canal, "msg_id": solicitud.msg_id}
     if orca_request_id is not None:

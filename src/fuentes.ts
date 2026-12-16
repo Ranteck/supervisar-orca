@@ -912,7 +912,7 @@ export async function sendWake(
 export async function sendPanelResponse(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
   action: 'reply' | 'resuelta', msgId: string, body: string | undefined, supervisorRun: string | undefined,
-  onDelivered: () => void, origin: 'panel' | 'bot' = 'panel', projectPath = ''
+  onDelivered: () => void, origin: 'panel' | 'bot', projectPath: string
 ): Promise<SourceError | undefined> {
   const operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
   let delivered = false

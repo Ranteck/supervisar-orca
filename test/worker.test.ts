@@ -2524,7 +2524,7 @@ test('review 3.2: treats unknown non-orca_command_failed reply error as respuest
   await assert.rejects(
     () => fuentes.sendPanelResponse(
       { host: { call: () => { throw new Error('unexpected host call') } }, log: () => {}, panels: { post: () => {} } } as unknown as OrcaWorkerApi,
-      'local-folder', new Set(), 'resuelta', 'msg_alpha', undefined, undefined, () => {}
+      'local-folder', new Set(), 'resuelta', 'msg_alpha', undefined, undefined, () => {}, 'panel', '/tmp/alpha'
     ),
     (err: unknown) => err instanceof fuentes.SourceError && err.code === 'missing_supervisor_run' && err.beforeTerminal === true && err.uncertainDelivery === false
   )
@@ -2744,7 +2744,7 @@ test('review 4.2: treats definite host error during terminal.read after terminal
         log: () => {},
         panels: { post: () => {} }
       } as unknown as OrcaWorkerApi,
-      'local-folder', new Set(), 'reply', 'msg_alpha', 'a) CSV', undefined, () => {}
+      'local-folder', new Set(), 'reply', 'msg_alpha', 'a) CSV', undefined, () => {}, 'panel', '/tmp/alpha'
     ),
     (err: unknown) => err instanceof fuentes.SourceError && err.code === 'terminal_host_error' &&
       err.beforeTerminal === false && err.uncertainDelivery === true

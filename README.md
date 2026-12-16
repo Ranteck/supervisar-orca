@@ -59,7 +59,7 @@ con el run y el resultado. Si falla el despertar, registra el fallo y avisa ense
 | `storage:own` | Recordar las causas ya notificadas mientras sigan presentes y guardar los episodios de la condición g hasta notificar su resultado. |
 | `settings:own` | Leer el umbral y el modo de prueba. |
 
-La lectura de estado agrupa los proyectos Git locales en una terminal temporal, en el primer workspace local que devuelve Orca. Cada consulta usa su propio directorio de trabajo. El comando comprueba `supervisar/run` en el directorio común de cada repo y ejecuta `estado --json` en los registrados. Cuando el vigía tiene proyectos que observar, consulta el correo en otra terminal temporal. El panel muestra las preguntas y los conflictos que devuelve `estado`. Un error de estado o una salida que no entra en el búfer aparece en el proyecto afectado. El worker conserva la última vista en memoria durante la ventana de refresco.
+La lectura de estado agrupa los proyectos Git locales en una terminal temporal, en el primer workspace local que devuelve Orca. Cada consulta usa su propio directorio de trabajo. El comando comprueba `supervisar/run` en el directorio común de cada repo y ejecuta `estado --json` en los registrados. Cuando el vigía tiene proyectos que observar, consulta el correo en otra terminal temporal. El panel muestra las preguntas y los conflictos que devuelve `estado`. Un error de estado o una salida que no entra en el búfer aparece en el proyecto afectado. El worker conserva la última vista en memoria durante la ventana de refresco. Al responder desde el panel o el bot, el worker corre `scripts/responder`, que manda el reply y anota el canal en `supervisar/respuestas.jsonl` del directorio común de git.
 
 ## Pruebas
 
