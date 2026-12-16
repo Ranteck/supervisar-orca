@@ -10,7 +10,7 @@ El panel consulta al abrirse, al pulsar **Actualizar** (⟳) o después de un ca
 
 ## Instalación de desarrollo
 
-Requiere Orca 1.4.260 o posterior, Git y Python 3. El plugin incluye `scripts/estado` y `scripts/avisos`.
+Requiere Orca 1.4.260 o posterior, Git y Python 3. El plugin incluye `scripts/estado`, `scripts/avisos` y `scripts/responder`.
 
 Desde este directorio:
 

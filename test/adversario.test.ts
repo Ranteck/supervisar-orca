@@ -6,6 +6,7 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../src/worker.ts'
 import { readAfterBotRefresh, waitForBotRefresh } from './bot-refresh.fixture.ts'
 import { botBrief, optionButton, ownerChoice, replyBodyError } from '../src/bot.ts'
+import * as fuentes from '../src/fuentes.ts'
 import type { BotEvent, BotItem, Question } from '../src/protocol.ts'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 
@@ -48,7 +49,7 @@ function runFixtureCommand(command: string, cwd: string, bin: string, extra: Rec
 }
 
 const botCliFixture = `#!/usr/bin/env python3
-import json, os, pathlib, sys
+import json, os, pathlib, sys, uuid
 
 args = sys.argv[1:]
 body = sys.stdin.read() if "--body-file" in args else None
@@ -60,7 +61,10 @@ if args[:2] == ["orchestration", "reply"]:
     if body_index is not None and args[body_index + 1].startswith("--"):
         sys.exit(1)
     pathlib.Path(os.environ["ORCA_LOG"]).open("a").write(json.dumps(args) + "\\n")
-    sys.exit(int(os.environ.get("ORCA_EXIT", "0")))
+    exit_code = int(os.environ.get("ORCA_EXIT", "0"))
+    if exit_code == 0:
+        print(json.dumps({"ok": True, "result": {"messageId": "msg_" + uuid.uuid4().hex[:12]}}))
+    sys.exit(exit_code)
 elif args[:3] == ["bot", "item", "list"]:
     key = "page:" + (args[args.index("--cursor") + 1] if "--cursor" in args else "")
 elif args[:3] == ["bot", "item", "show"]:
@@ -328,7 +332,7 @@ test('a single corrupt bot:sent mark does not paralyze valid choices or new forw
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     const view = await readAfterBotRefresh(worker)
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', '  El lunes  ']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', '  El lunes  ', '--json']])
     assert.equal(commands(env, 'handoff').length, 1)
     assert.ok(view.bot)
     assert.equal(view.bot.pending.some(row => row.msgId === 'msg_corrupt'), false)
@@ -565,8 +569,8 @@ test('panel responder racing while bot.refresh reads items neither duplicates re
 
     assert.equal(forwards(env).length, 0)
     assert.deepEqual(env.readCommands(), [
-      ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV'],
-      ['orchestration', 'reply', '--id', 'msg_beta', '--body', 'Hoy']
+      ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json'],
+      ['orchestration', 'reply', '--id', 'msg_beta', '--body', 'Hoy', '--json']
     ])
     assert.equal(notes(env).length, 1)
     assert.match(notes(env)[0].body ?? '', /'respondida'/)
@@ -596,7 +600,7 @@ test('worker restart reconciles enviando with item and respondiendo against conf
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
     const view = await readAfterBotRefresh(worker)
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json']])
     assert.equal(forwards(env).length, 0)
     assert.ok(view.bot?.pending.some(row => row.msgId === 'msg_beta' && row.state === 'respuesta_sin_confirmar' && row.reason === 'conflicto'))
   } finally {
@@ -645,7 +649,7 @@ test('truncated show page aborts cleanly and the next valid cycle delivers the c
 
     env.botResponses({ 'item:9': { result: item } })
     await worker.request('bot', { away: false })
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json']])
   } finally {
     await worker.deactivate()
     env.cleanup()
@@ -681,7 +685,7 @@ test('multi-cycle: awaiting item blocks rotation at 12, then rotates and routes 
     await worker.request('bot', { away: false })
     assert.equal(commands(env, 'new-chat').length, 1)
     assert.deepEqual(forwards(env).map(call => call.args.slice(6, 10)), [['--chat', 'home_2', '--subject', 'msg_beta']])
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json']])
 
     // msg_beta's choice arrives on home_2 and returns to msg_beta without touching msg_alpha again.
     const itemBeta = mockItem(betaQuestion, 'home_2', 10, 'Mañana', 'done', 'beta')
@@ -694,11 +698,97 @@ test('multi-cycle: awaiting item blocks rotation at 12, then rotates and routes 
     })
     await worker.request('bot', { away: false })
     assert.deepEqual(env.readCommands(), [
-      ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV'],
-      ['orchestration', 'reply', '--id', 'msg_beta', '--body', 'Mañana']
+      ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json'],
+      ['orchestration', 'reply', '--id', 'msg_beta', '--body', 'Mañana', '--json']
     ])
   } finally {
     await worker.deactivate()
     env.cleanup()
+  }
+})
+
+test('REQ-2: unwritable respuestas.jsonl still delivers panel reply and reports ok', async () => {
+  const env = setupEnv()
+  const regPath = join(env.root, 'alpha/.git/supervisar/respuestas.jsonl')
+  writeFileSync(regPath, '')
+  chmodSync(regPath, 0o444)
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await worker.request('pendientes')
+    assert.deepEqual(
+      await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
+      { ok: true }
+    )
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json']])
+    assert.equal(readFileSync(regPath, 'utf8'), '')
+    const log = worker.logs.map(line => JSON.parse(line)).find(entry => entry.event === 'panel.responder')
+    assert.equal(log?.outcome, 'success')
+    assert.equal(log?.operation, 'orca orchestration reply')
+  } finally {
+    chmodSync(regPath, 0o644)
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('REQ-2: reply text with quotes, newlines, $(), and leading dash reaches orca unchanged and records canal', async () => {
+  const env = setupEnv()
+  const multiline = "-$(echo boom) 'uno' \"dos\"\nlínea dos"
+  const singleLine = "-$(echo boom) 'uno' \"dos\" `id`"
+  const botText = "-$(echo bot) 'tres' \"cuatro\""
+  const freeAlpha = { ...alphaQuestion, options: [], options_text: '', recommended: null }
+  env.sourceState({ ...fixture.alpha, questions: [freeAlpha] }, 'alpha')
+  let workerOrca!: OrcaWorkerApi
+  const base = fixtureWorker(env.root)
+  const worker = await mountWorker({
+    ...base,
+    default: (orca: OrcaWorkerApi) => {
+      workerOrca = orca
+      return base.default(orca)
+    }
+  }, { host: env.host })
+  try {
+    await fuentes.sendPanelResponse(
+      workerOrca,
+      'local-folder', new Set(), 'reply', 'msg_direct', multiline, undefined, () => {}, 'panel', join(env.root, 'alpha')
+    )
+    await worker.request('pendientes')
+    assert.deepEqual(
+      await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: singleLine }),
+      { ok: true }
+    )
+    assert.deepEqual(env.readCommands(), [
+      ['orchestration', 'reply', '--id', 'msg_direct', '--body=' + multiline, '--json'],
+      ['orchestration', 'reply', '--id', 'msg_alpha', '--body=' + singleLine, '--json']
+    ])
+    const regLines = readFileSync(join(env.root, 'alpha/.git/supervisar/respuestas.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    assert.equal(regLines.length, 2)
+    assert.deepEqual(regLines.map(row => row.canal), ['panel', 'panel'])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+
+  const botEnv = setupEnv({
+    storage: {
+      'bot:chat': { id: 'home', count: 1 },
+      'bot:sent:msg_alpha': markFor(freeAlpha, { item: 9 })
+    }
+  })
+  botEnv.sourceState({ ...fixture.alpha, questions: [freeAlpha] }, 'alpha')
+  const item = mockItem(freeAlpha, 'home', 9, botText)
+  botEnv.botResponses({ 'page:': page(item), 'item:9': { result: item } })
+  const botWorker = await mountWorker(fixtureWorker(botEnv.root), { host: botEnv.host })
+  try {
+    await readAfterBotRefresh(botWorker)
+    assert.deepEqual(botEnv.readCommands(), [
+      ['orchestration', 'reply', '--id', 'msg_alpha', '--body=' + botText, '--json']
+    ])
+    const botReg = readFileSync(join(botEnv.root, 'alpha/.git/supervisar/respuestas.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    assert.equal(botReg.length, 1)
+    assert.equal(botReg[0].canal, 'bot')
+  } finally {
+    await botWorker.deactivate()
+    botEnv.cleanup()
   }
 })

@@ -279,7 +279,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       sending.add(msgId)
       locked = true
       operation = 'leer estado'
-      const { report, closedQuestion, workspaceId } = await readState(project, msgId)
+      const { report, closedQuestion, workspaceId, projectPath } = await readState(project, msgId)
       operation = 'verificar pregunta abierta'
       const isOpen = report.questions.some(item => item.msg_id === msgId)
       const conflict = isOpen ? undefined : report.conflicts.find(item => item.msg_id === msgId)
@@ -305,7 +305,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
         if (conflict) settled.add(msgId)
         else answered.add(msgId)
         if (recent && 'view' in recent) recent = { ...recent, view: filterSnapshot(recent.view, answered, settled) }
-      })
+      }, origin, projectPath)
       if (cleanupWarning) warnings.push({ level: 'warn', operation: cleanupWarning.operation, code: cleanupWarning.code })
       if (origin === 'panel') orca.panels.post('pendientes.changed', { ok: true })
       if (recent && 'view' in recent) {

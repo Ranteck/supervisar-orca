@@ -23,6 +23,7 @@ def frame(marker, data):
 `
 
 const bundledEstadoPath = fileURLToPath(new URL('../scripts/estado', import.meta.url))
+const bundledResponderPath = fileURLToPath(new URL('../scripts/responder', import.meta.url))
 
 const readEstado = pythonFrame + `import importlib.machinery, importlib.util, pathlib, stat, subprocess, sys
 script, label_script, batch, roots, watch, reply_to = sys.argv[1:]
@@ -911,7 +912,7 @@ export async function sendWake(
 export async function sendPanelResponse(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
   action: 'reply' | 'resuelta', msgId: string, body: string | undefined, supervisorRun: string | undefined,
-  onDelivered: () => void
+  onDelivered: () => void, origin: 'panel' | 'bot' = 'panel', projectPath = ''
 ): Promise<SourceError | undefined> {
   const operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
   let delivered = false
@@ -925,7 +926,7 @@ export async function sendPanelResponse(
     }
     const replyBody = body ?? ''
     const args = action === 'reply'
-      ? ['orca', 'orchestration', 'reply', '--id', msgId,
+      ? ['python3', bundledResponderPath, '--id', msgId, '--canal', origin, '--proyecto', projectPath,
           ...(replyBody.startsWith('-') ? ['--body=' + replyBody] : ['--body', replyBody])]
       : ['orca', 'orchestration', 'send', '--to', 'run:' + supervisorRun, '--subject', 'decisión: ' + msgId, '--body', 'ya resuelta (panel)']
     exitCode = await runOrcaCommand(
@@ -1052,7 +1053,7 @@ export async function readProjectState(orca: OrcaWorkerApi, projectId: string, m
   if (outcome instanceof SourceError) throw outcome
   try {
     const data = record(outcome.value)
-    return { report: parseReport(data), closedQuestion: parseClosedQuestion(data.closed_question), workspaceId: workspace.id }
+    return { report: parseReport(data), closedQuestion: parseClosedQuestion(data.closed_question), workspaceId: workspace.id, projectPath: project.path }
   } catch (cause) {
     throw new SourceError('interpretar estado', 'invalid_report', 'estado devolvió un informe inválido.', cause)
   }
