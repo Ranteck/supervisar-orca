@@ -12,6 +12,7 @@ import re
 import shlex
 import subprocess
 import sys
+import unicodedata
 
 
 class ReadError(Exception):
@@ -464,6 +465,50 @@ def is_archived(intent, path, data, root):
     return False
 
 
+def debt(root):
+    # Parser propio a propósito: `supervisar` se instala sin `ai-native-sdlc`, que trae el de `deuda`.
+    # Misma regla de lectura que `deuda`: la tabla es el bloque contiguo de líneas con `|` desde `Prioridad`.
+    path = root / "intent/deuda.md"
+    if not path.is_file():
+        return None
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return dict(open=0, top=[], invalid=[], unreadable=True)
+    rows, invalid, seen, in_table = [], [], set(), False
+    for number, line in enumerate(lines, 1):
+        if not line.strip().startswith("|"):
+            if in_table:
+                break
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if cells[0] == "Prioridad":
+            in_table = True
+            continue
+        if not in_table or all(
+                (core := cell.removeprefix(":").removesuffix(":")) and not core.strip("-") for cell in cells):
+            continue  # fuera de la tabla, o separador (con alineación `:---:`)
+        try:
+            if len(cells) != 8:
+                raise ValueError
+            int(cells[0])  # la prioridad escrita debe ser un número aunque se recalcule
+            impact, risk, effort = (int(cell) for cell in cells[3:6])
+            if not all(1 <= value <= 5 for value in (impact, risk, effort)):
+                raise ValueError
+        except ValueError:
+            invalid.append(number)
+            continue
+        key = " ".join(unicodedata.normalize("NFKC", cells[1]).split()).casefold()
+        if key in seen:
+            invalid.append(number)  # repetida: `deuda` se niega a escribir sobre ella
+            continue
+        seen.add(key)
+        rows.append(dict(priority=(impact + risk) * (6 - effort), item=cells[1], origin=cells[6], intent=cells[7]))
+    pending = sorted((row for row in rows if row.pop("intent") in ("—", "")),
+                     key=lambda row: -row["priority"])
+    return dict(open=len(pending), top=pending[:3], invalid=invalid)
+
+
 def snapshot():
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
     root = common.parent
@@ -611,6 +656,7 @@ def snapshot():
     report["questions"], report["conflicts"], report["closed_questions"] = questions(
         messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name, supervisor_handle
     )
+    report["debt"] = debt(root)
     return report, unreadable, invalid
 
 
@@ -669,6 +715,14 @@ def markdown(report):
     section("Terminadas sin archivar", [
         f"- `{feature}` · la archiva su orquestador" for feature in report["unarchived_features"]
     ])
+    debt = report["debt"]
+    if debt:
+        section("Deuda técnica", [
+            f"- {debt['open']} ítems sin intent",
+            *[f"- {row['priority']} · {row['item']} · {row['origin']}" for row in debt["top"]],
+            *[f"- fila {number} de intent/deuda.md ilegible" for number in debt["invalid"]],
+            *(["- intent/deuda.md ilegible: no se pudo leer el archivo"] if debt.get("unreadable") else []),
+        ])
     return "\n".join(lines)
 
 
@@ -699,7 +753,9 @@ def main():
         logging.error(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else markdown(report))
-    degraded = bool(unreadable or invalid)
+    debt = report["debt"] or {}
+    unreadable_debt = debt.get("invalid", [])
+    degraded = bool(unreadable or invalid or unreadable_debt or debt.get("unreadable"))
     event.update(outcome="degraded" if degraded else "success",
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
                  conflicts=len(report["conflicts"]), caidos=len(report["caidos"]), unreadable_notices=unreadable)
@@ -707,6 +763,14 @@ def main():
         event.update(operation="orca terminal read", code="unreadable_notice")
     if invalid:
         event["invalid_registrations"] = invalid
+    if unreadable_debt:
+        event.setdefault("operation", "leer deuda")  # no pisa el de un aviso ilegible ya puesto
+        event.setdefault("code", "invalid_debt_row")
+        event.update(invalid_debt_rows=unreadable_debt, debt_code="invalid_debt_row")
+    if debt.get("unreadable"):
+        event.setdefault("operation", "leer deuda")
+        event.setdefault("code", "unreadable_debt_file")
+        event["debt_code"] = "unreadable_debt_file"
     logging.log(logging.WARNING if degraded else logging.INFO,
                 json.dumps(event, separators=(",", ":")))
     return 0
