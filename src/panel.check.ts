@@ -73,6 +73,7 @@ const lista = snapshot(alpha, beta)
 
 export default defineCheck({
   lista: { requests: { pendientes: lista } },
+  'un-proyecto-plegado': { requests: { pendientes: lista }, persisted: { plugin: { foldedProjects: ['beta'] } } },
   detalle: { requests: { pendientes: lista }, ...selecting('alpha', 'msg_largo') },
   'detalle-ruta': { requests: { pendientes: lista }, ...selecting('alpha', 'msg_ruta') },
   conflicto: { requests: { pendientes: lista }, ...selecting('alpha', 'msg_conflicto') },

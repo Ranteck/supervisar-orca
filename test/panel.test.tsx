@@ -39,6 +39,232 @@ type Found = { props: Readonly<Record<string, unknown>> } | null
 const hasItems = (nodes: Found[], items: unknown) =>
   nodes.some(node => JSON.stringify(node?.props.items) === JSON.stringify(items))
 
+const alphaGroup = { type: 'Collapsible', label: 'alpha · 2' }
+const betaGroup = { type: 'Collapsible', label: 'beta · 1' }
+const projectSnapshot = () => ({ projects: [alpha, beta], incomplete: false, complete: true })
+const foldedAlpha = { plugin: { foldedProjects: ['alpha'] } }
+const projectHost = () => mockHost({ requests: { pendientes: projectSnapshot } })
+
+test('a project header hides its questions and conflicts and restores both on the next tap', async () => {
+  const ui = await mount(panel, { host: projectHost() })
+  const conflictRow = { type: 'ListItem', text: /¿Mostramos el aviso\?/ }
+  try {
+    await ui.toggle(alphaGroup)
+    assert.equal(ui.find(alphaGroup)?.props.open, false)
+    assert.equal(ui.find(firstRow), null)
+    assert.equal(ui.find(conflictRow), null)
+    assert.ok(ui.find(secondRow))
+    await ui.toggle(alphaGroup)
+    assert.ok(ui.find(firstRow))
+    assert.ok(ui.find(conflictRow))
+    assert.ok(ui.find(secondRow))
+  } finally { ui.unmount() }
+})
+
+test('all project groups start expanded with no saved fold state', async () => {
+  const ui = await mount(panel, { host: projectHost() })
+  try {
+    assert.equal(ui.find(alphaGroup)?.props.open, true)
+    assert.equal(ui.find(betaGroup)?.props.open, true)
+    assert.ok(ui.find(firstRow))
+    assert.ok(ui.find(secondRow))
+  } finally { ui.unmount() }
+})
+
+test('remount restores the project folded by the user and leaves the other project expanded', async () => {
+  const host = projectHost()
+  const ui = await mount(panel, { host })
+  let persisted
+  try {
+    await ui.toggle(alphaGroup)
+    persisted = ui.persisted
+  } finally { ui.unmount() }
+  const reopened = await mount(panel, { host, persisted })
+  try {
+    assert.equal(reopened.find(alphaGroup)?.props.open, false)
+    assert.equal(reopened.find(firstRow), null)
+    assert.ok(reopened.find(secondRow))
+    await reopened.toggle(alphaGroup)
+    assert.deepEqual(reopened.persisted.plugin.foldedProjects, [])
+  } finally { reopened.unmount() }
+})
+
+test('a fresh read increases the count of a folded project without expanding it', async () => {
+  const incoming = { ...first, msg_id: 'msg_new', question: '¿Actualizamos el índice?' }
+  let projects = [alpha, beta]
+  const ui = await mount(panel, {
+    host: mockHost({ requests: { pendientes: () => ({ ...projectSnapshot(), projects }) } }),
+    persisted: foldedAlpha
+  })
+  try {
+    projects = [{ ...alpha, questions: [...alpha.questions, incoming] }, beta]
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 3' })?.props.open, false)
+    assert.equal(ui.find({ type: 'ListItem', text: /¿Actualizamos el índice\?/ }), null)
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+  } finally { ui.unmount() }
+})
+
+test('the title counts only questions and conflicts in expanded projects', async () => {
+  const ui = await mount(panel, { host: projectHost(), persisted: foldedAlpha })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+    await ui.toggle(alphaGroup)
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 3' }))
+  } finally { ui.unmount() }
+})
+
+test('all projects folded shows the pending heading and project count without the empty state', async () => {
+  const ui = await mount(panel, {
+    host: mockHost({ requests: { pendientes: () => ({ ...projectSnapshot(), projects: [alpha] }) } }),
+    persisted: foldedAlpha
+  })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    assert.equal(ui.find(alphaGroup)?.props.open, false)
+    assert.equal(ui.find({ type: 'EmptyState' }), null)
+  } finally { ui.unmount() }
+})
+
+test('reply advances and numbers only expanded questions, then dismissing the last returns to the list', async () => {
+  const start = { ...first, msg_id: 'msg_start', question: '¿Empezamos el backup?', created_at: '2026-12-08T12:00:00Z' }
+  const finish = { ...second, created_at: '2026-12-08T14:00:00Z' }
+  const ui = await mount(panel, {
+    host: mockHost({ requests: {
+      pendientes: () => ({ ...projectSnapshot(), projects: [alpha, { ...beta, questions: [start, finish] }] }),
+      responder: () => ({ ok: true })
+    } }),
+    persisted: foldedAlpha
+  })
+  try {
+    await ui.press({ type: 'ListItem', text: /¿Empezamos el backup\?/ })
+    await ui.press({ type: 'ListItem', text: 'a) CSV' })
+    assert.ok(ui.find({ type: 'Heading', text: finish.question }))
+    assert.ok(ui.find({ type: 'Callout', text: / · 1 de 1$/ }))
+    assert.ok(ui.find({ type: 'Text', text: '1 / 1' }))
+    await ui.press({ type: 'Button', text: 'Ya resuelta' })
+    await ui.press({ type: 'Button', text: 'Sacar sin avisar' })
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    assert.equal(ui.find(alphaGroup)?.props.open, false)
+  } finally { ui.unmount() }
+})
+
+test('folding and expanding project groups sends no requests to the worker', async () => {
+  const host = projectHost()
+  const ui = await mount(panel, { host })
+  try {
+    const calls = [...host.calls]
+    await ui.toggle(alphaGroup)
+    await ui.toggle(alphaGroup)
+    assert.deepEqual(host.calls, calls)
+  } finally { ui.unmount() }
+})
+
+test('a saved selection in a folded project still opens its question', async () => {
+  const ui = await mount(panel, {
+    host: projectHost(),
+    persisted: { plugin: {
+      ...foldedAlpha.plugin, selected: { id: JSON.stringify([alpha.id, first.msg_id]), at: Date.now() }
+    } }
+  })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: firstTitle }))
+    await ui.press({ type: 'Button', text: '← Pendientes' })
+    assert.equal(ui.find(alphaGroup)?.props.open, false)
+    assert.equal(ui.find(firstRow), null)
+  } finally { ui.unmount() }
+})
+
+test('a bot notice can open a question in a folded project', async () => {
+  const ui = await mount(panel, {
+    host: mockHost({ requests: { pendientes: () => ({
+      ...projectSnapshot(),
+      bot: { away: true, thresholdMinutes: 0, pending: [{ msgId: first.msg_id, state: 'sin_chat' }] }
+    }) } }),
+    persisted: foldedAlpha
+  })
+  try {
+    assert.equal(ui.findAll(firstRow).length, 1, 'Only the bot notice shows the folded question')
+    await ui.press(firstRow)
+    assert.ok(ui.find({ type: 'Heading', text: firstTitle }))
+  } finally { ui.unmount() }
+})
+
+test('REQ-7: replying to the last question of a project skips folded groups and numbers only the expanded queue', async () => {
+  const last = { ...first, msg_id: 'msg_last', question: '¿Terminamos la importación?', created_at: '2026-12-08T13:15:00Z' }
+  const followUp = { ...first, msg_id: 'msg_gamma', question: '¿Revisamos el informe?', created_at: '2026-12-08T14:00:00Z' }
+  const gamma = { ...empty, id: 'gamma', name: 'gamma', questions: [followUp] }
+  for (const foldedAt of ['2026-12-08T13:30:00Z', '2026-12-08T12:00:00Z']) {
+    const projects = [
+      { ...alpha, questions: [first, last], conflicts: [] },
+      { ...beta, questions: [{ ...second, created_at: foldedAt }] },
+      gamma
+    ]
+    const ui = await mount(panel, {
+      host: mockHost({ requests: {
+        pendientes: () => ({ ...projectSnapshot(), projects }),
+        responder: () => ({ ok: true })
+      } }),
+      persisted: { plugin: { foldedProjects: [beta.id] } }
+    })
+    try {
+      assert.equal(ui.find(betaGroup)?.props.open, false)
+      await ui.press({ type: 'ListItem', text: /¿Terminamos la importación\?/ })
+      await ui.press({ type: 'ListItem', text: 'a) CSV' })
+      assert.ok(ui.find({ type: 'Heading', text: followUp.question }), `Expected gamma with beta created at ${foldedAt}`)
+      assert.ok(ui.find({ type: 'Callout', text: / · 2 de 2$/ }))
+    } finally { ui.unmount() }
+  }
+})
+
+test('REQ-7: replying from the bot notice returns to the list when every project is folded', async () => {
+  const ui = await mount(panel, {
+    host: mockHost({ requests: {
+      pendientes: () => ({
+        ...projectSnapshot(), projects: [alpha],
+        bot: { away: true, thresholdMinutes: 0, pending: [{ msgId: first.msg_id, state: 'sin_chat' }] }
+      }),
+      responder: () => ({ ok: true })
+    } }),
+    persisted: foldedAlpha
+  })
+  try {
+    await ui.press(firstRow)
+    assert.ok(ui.find({ type: 'Heading', text: firstTitle }))
+    assert.equal(ui.find({ type: 'Text', text: /^\d+ \/ \d+$/ }), null)
+    assert.equal(ui.find(previous), null)
+    assert.equal(ui.find(nextButton), null)
+    await ui.press({ type: 'ListItem', text: 'a) CSV' })
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 1' })?.props.open, false)
+    assert.equal(ui.find({ type: 'Callout', text: /^Listo Enviado a orq-importar: «a\) CSV»$/ })?.props.tone, 'success')
+  } finally { ui.unmount() }
+})
+
+test('REQ-7: a saved folded question has no queue navigation and resolving it starts at the first expanded question', async () => {
+  const ui = await mount(panel, {
+    host: mockHost({ requests: {
+      pendientes: () => ({ ...projectSnapshot(), projects: [alpha, {
+        ...beta, questions: [{ ...second, created_at: '2026-12-08T12:00:00Z' }]
+      }] }),
+      responder: () => ({ ok: true })
+    } }),
+    persisted: { plugin: {
+      ...foldedAlpha.plugin, selected: { id: JSON.stringify([alpha.id, first.msg_id]), at: Date.now() }
+    } }
+  })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: firstTitle }))
+    assert.equal(ui.find({ type: 'Text', text: /^\d+ \/ \d+$/ }), null)
+    assert.equal(ui.find(previous), null)
+    assert.equal(ui.find(nextButton), null)
+    await ui.press({ type: 'Button', text: 'Ya resuelta' })
+    await ui.press({ type: 'Button', text: 'Sacar sin avisar' })
+    assert.ok(ui.find({ type: 'Heading', text: second.question }))
+    assert.ok(ui.find({ type: 'Callout', text: / · 1 de 1$/ }))
+  } finally { ui.unmount() }
+})
+
 test('counts questions and conflicts across projects, leaves out empty groups and preserves listing errors', async () => {
   let projects = [alpha, beta, empty]
   const ui = await mount(panel, { host: mockHost({ requests: {
@@ -300,7 +526,7 @@ test('renders a compact list and opens details for questions and conflicts', asy
     pendientes: () => ({ projects: [alpha, beta], incomplete: false, complete: true })
   } }) })
   try {
-    assert.ok(ui.find({ type: 'Text', text: 'alpha' }))
+    assert.ok(ui.find(alphaGroup))
     assert.equal(ui.findAll({ type: 'ListItem' }).length, 3)
     assert.equal(ui.find(firstRow)?.props.title, undefined)
     assert.equal(ui.find({ type: 'Text', text: '¿Importamos los datos? La pregunta completa incluye esta segunda línea.' })?.props.truncate, undefined)
@@ -568,8 +794,9 @@ test('F6 F7 F8 F12 F13 F16 F19 refresh chrome, read errors, fallen description, 
     assert.ok(ui.find({ type: 'Text', text: /^Actualizado/ }))
     assert.equal(ui.find({ type: 'RelativeTime' })?.props.muted, true)
     assert.ok(ui.find({ type: 'List', label: 'alpha' }))
-    assert.equal(ui.find({ type: 'Collapsible' })?.props.description, 'Su orquestador se cayó; no suman al número')
-    await ui.toggle({ type: 'Collapsible' })
+    const fallen = { type: 'Collapsible', label: 'Sin nadie esperando · 1' }
+    assert.equal(ui.find(fallen)?.props.description, 'Su orquestador se cayó; no suman al número')
+    await ui.toggle(fallen)
     const meta = ui.find({ type: 'Text', text: 'alpha · run_lost · session-1 · claude' })
     assert.equal(meta?.props.muted, true)
     assert.equal(meta?.props.size, 'sm')
@@ -1717,12 +1944,13 @@ test('REQ-6 keeps bot controls out of top when away is false and shows threshold
     }
   } }) })
   try {
-    const tree = ui.tree() as { children: { type: string }[] }
+    const tree = ui.tree() as { children: { type: string; props?: { title?: string } }[] }
     const headingIdx = tree.children.findIndex(node => node.type === 'Stack')
-    const listGroupIdx = tree.children.findIndex((node, idx) => idx > headingIdx && node.type === 'Stack')
+    const listGroupIdx = tree.children.findIndex(node => node.type === 'Collapsible' && node.props?.title === 'Demo · 1')
+    assert.ok(listGroupIdx > headingIdx)
     const between = tree.children.slice(headingIdx + 1, listGroupIdx).filter(node => typeof node !== 'string')
     assert.deepEqual(between, [])
-    const collIdx = tree.children.findIndex(node => node.type === 'Collapsible')
+    const collIdx = tree.children.findIndex(node => node.type === 'Collapsible' && node.props?.title === botCollapsible.label)
     assert.ok(collIdx > listGroupIdx)
     assert.equal(ui.find(botCollapsible)?.props.open, false)
     assert.equal(ui.find(awaySwitch), null)
@@ -2250,7 +2478,8 @@ test('REQ-6 shows Bot del celular description only when closed (threshold 0 and 
     assert.equal(switchBox.props.gap, 'xs')
     type BoxTree = { type: string; props?: Record<string, unknown>; children?: Array<BoxTree | string> }
     const tree = ui.tree() as BoxTree
-    const collNode = tree.children?.find((node): node is BoxTree => typeof node !== 'string' && node.type === 'Collapsible')
+    const collNode = tree.children?.find((node): node is BoxTree => typeof node !== 'string' &&
+      node.type === 'Collapsible' && node.props?.title === botCollapsible.label)
     const stackNode = collNode?.children?.[0] as BoxTree | undefined
     const switchFrame = stackNode?.children?.[0] as BoxTree | undefined
     assert.equal(switchFrame?.type, 'Box')
