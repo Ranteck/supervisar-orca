@@ -104,7 +104,8 @@ batch, handles = sys.argv[1:]
 registered = set(json.loads(handles))
 
 def mail_rows(command, key):
-    limit = 100 if key == "workers" else 10000
+    # shortcut: 30 000 mensajes globales; revisar ≈ agosto 2027 (~117 mensajes/día) o al fallar con «truncated» y reemplazar por cursor cuando Orca lo ofrezca.
+    limit = 100 if key == "workers" else 30000
     args = ["orca", *command, "--limit", str(limit), "--json"]
     rows, cursors, cursor_args = [], set(), []
     while True:

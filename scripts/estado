@@ -95,8 +95,8 @@ def order(row):
 
 
 def inbox():
-    # shortcut: 10 000 mensajes globales, subir el límite cuando el buzón llegue a ese volumen y falle con «truncated».
-    limit = 10_000
+    # shortcut: 30 000 mensajes globales; revisar ≈ agosto 2027 (~117 mensajes/día) o al fallar con «truncated» y reemplazar por cursor cuando Orca lo ofrezca.
+    limit = 30_000
     rows = orca_rows("orchestration", "inbox", "--limit", str(limit), "--full",
                      key="messages", limit=limit)
     for row in rows:
