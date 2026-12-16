@@ -84,11 +84,26 @@ async function refresh(signal: AbortSignal, requested = false) {
         // Close only after a complete read where the project was not skipped and no own send is active or uncertain.
         if (snapshot.complete && projectPresent && !ownSend) {
           const draft = read(drafts)[selectedId] ?? ''
-          const head = prevEntry
-            ? `La pregunta de ${prevEntry.item.orchestrator}.`
-            : 'Una pregunta que tenías abierta.'
-          const text = draft ? `${head} Tu borrador no se envió: «${draft}»` : head
-          update(closedNotices, previous => [...previous.filter(item => item.id !== selectedId), { id: selectedId, text }])
+          const subject = prevEntry
+            ? `La pregunta de ${prevEntry.item.orchestrator}`
+            : 'La pregunta que tenías abierta'
+          if (draft.trim()) {
+            const text = `${subject} ya no está en la cola. Tu borrador no se envió: «${draft}»`
+            update(closedNotices, previous => [...previous.filter(item => item.id !== selectedId), { id: selectedId, text }])
+          } else {
+            update(closedNotices, previous =>
+              previous.some(item => item.id === selectedId)
+                ? previous.filter(item => item.id !== selectedId)
+                : previous
+            )
+            update(drafts, previous => {
+              if (!(selectedId in previous)) return previous
+              const next = { ...previous }
+              delete next[selectedId]
+              return next
+            })
+            set(notice, `${subject} se cerró en otro lado.`)
+          }
           update(forms, previous => {
             if (!(selectedId in previous)) return previous
             const next = { ...previous }
@@ -480,6 +495,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
           onPress={() => go(next)} />
       </Toolbar>
       <Heading level={2}>{heading}</Heading>
+      {rest && <Markdown content={rest} />}
       <Row gap="xs" align="center" wrap>
         <Text muted size="sm">
           {project.name} · {item.orchestrator} ·{' '}
@@ -489,12 +505,9 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
         <TabButton terminal={terminal} disabled={sending} onPress={focus} />
       </Row>
       <Separator />
-      {(rest || (context && !isPath)) && <Box maxHeight={240} scroll="y" shrink={false}>
+      {context && !isPath && <Box maxHeight={240} scroll="y" shrink={false}>
         <Card>
-          <Stack gap="sm">
-            {rest && <Markdown content={rest} />}
-            {context && !isPath && <Markdown content={context} />}
-          </Stack>
+          <Markdown content={context} />
         </Card>
       </Box>}
       {isPath && <KeyValue items={[{ label: 'Contexto', value: context, code: true }]} />}

@@ -1312,26 +1312,44 @@ test('REQ-3 keeps long (>100 char) option text complete in ListItem with Recomen
   }
 })
 
-test('REQ-5 splits long or multiline questions without duplication and scrolls Card in Box at 240 px', async () => {
+test('REQ-5 splits long or multiline questions below Heading outside the 240 px context Box', async () => {
   const single180 = '¿Querés que migremos ahora el esquema de usuarios y pedidos a la tabla nueva antes de desplegar? Esto implica parar el worker cinco minutos mientras corre la copia de seguridad.'
   const long300 = ('palabra '.repeat(40)).trim().slice(0, 300)
   const noSpace300 = 'x'.repeat(300)
   const multiline = '¿Aplicamos el cambio?\n\n- **Paso 1**\n- Paso 2'
+  const longWithContext = {
+    ...second,
+    msg_id: 'msg_long_ctx',
+    question: '¿Confirmamos la migración del esquema?\n\nRevisá si conviene correrla ahora o después del cierre.',
+    context: 'Detalle extenso '.repeat(30),
+    options: []
+  }
+  const longWithPath = {
+    ...second,
+    msg_id: 'msg_long_path',
+    question: '¿Aprobamos el plan?\n\nRevisá el paso 2 antes de confirmar.',
+    context: 'intent/migracion/plan.md',
+    options: []
+  }
   const shortWithContext = { ...second, msg_id: 'msg_ctx', question: '¿Seguimos?', context: 'Detalle extenso '.repeat(30), options: [] }
   const items = [
     { ...second, msg_id: 'msg_180', question: single180, context: '' },
     { ...second, msg_id: 'msg_300', question: long300, context: '' },
     { ...second, msg_id: 'msg_ns', question: noSpace300, context: '' },
     { ...second, msg_id: 'msg_md', question: multiline, context: '' },
+    longWithContext,
+    longWithPath,
     shortWithContext
   ]
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: items }] })
   } }) })
+  const find240Box = () => ui.findAll({ type: 'Box' }).find(node => node.props.maxHeight === 240 && node.props.scroll === 'y')
   try {
     await ui.press({ type: 'ListItem', text: /migremos ahora/ })
     assert.equal(ui.find({ type: 'Heading' })?.text, single180)
     assert.equal(ui.find({ type: 'Card' }), null)
+    assert.equal(find240Box(), undefined)
     assert.equal(ui.find({ type: 'Markdown' }), null)
 
     await ui.press(nextButton)
@@ -1340,6 +1358,8 @@ test('REQ-5 splits long or multiline questions without duplication and scrolls C
     const prefix300 = h300.slice(0, -1)
     const md300 = ui.find({ type: 'Markdown' })?.props.content as string
     assert.equal(prefix300 + ' ' + md300, long300)
+    assert.equal(ui.find({ type: 'Card' }), null)
+    assert.equal(find240Box(), undefined)
 
     await ui.press(nextButton)
     const hNs = ui.find({ type: 'Heading' })?.text ?? ''
@@ -1347,14 +1367,41 @@ test('REQ-5 splits long or multiline questions without duplication and scrolls C
     assert.ok(hNs.endsWith('…'))
     const mdNs = ui.find({ type: 'Markdown' })?.props.content as string
     assert.equal(hNs.slice(0, -1) + mdNs, noSpace300)
+    assert.equal(ui.find({ type: 'Card' }), null)
+    assert.equal(find240Box(), undefined)
 
     await ui.press(nextButton)
     assert.equal(ui.find({ type: 'Heading' })?.text, '¿Aplicamos el cambio?')
     assert.equal(ui.find({ type: 'Markdown' })?.props.content, '- **Paso 1**\n- Paso 2')
+    assert.equal(ui.find({ type: 'Card' }), null)
+    assert.equal(find240Box(), undefined)
+
+    await ui.press(nextButton)
+    assert.equal(ui.find({ type: 'Heading' })?.text, '¿Confirmamos la migración del esquema?')
+    const tree = ui.tree() as { children: { children: { type: string; props?: Record<string, unknown> }[] }[] }
+    const scrollChildren = tree.children[0].children
+    const headingIndex = scrollChildren.findIndex(node => node.type === 'Heading')
+    const restIndex = scrollChildren.findIndex(node => node.type === 'Markdown' && node.props?.content === 'Revisá si conviene correrla ahora o después del cierre.')
+    const metaIndex = scrollChildren.findIndex(node => node.type === 'Row')
+    const sepIndex = scrollChildren.findIndex(node => node.type === 'Separator')
+    const contextIndex = scrollChildren.findIndex(node => node.type === 'Box' && node.props?.maxHeight === 240)
+    assert.ok(headingIndex !== -1 && restIndex === headingIndex + 1 && metaIndex > restIndex && sepIndex > metaIndex && contextIndex > sepIndex)
+    const longContextBox = find240Box()
+    assert.ok(longContextBox)
+    assert.equal(longContextBox.props.shrink, false)
+    assert.ok(JSON.stringify(longContextBox).includes(longWithContext.context.trim()))
+    assert.equal(JSON.stringify(longContextBox).includes('Revisá si conviene'), false)
+
+    await ui.press(nextButton)
+    assert.equal(ui.find({ type: 'Heading' })?.text, '¿Aprobamos el plan?')
+    assert.equal(ui.find({ type: 'Markdown' })?.props.content, 'Revisá el paso 2 antes de confirmar.')
+    assert.equal(ui.find({ type: 'Card' }), null)
+    assert.equal(find240Box(), undefined)
+    assert.ok(hasItems(ui.findAll({ type: 'KeyValue' }), [{ label: 'Contexto', value: 'intent/migracion/plan.md', code: true }]))
 
     await ui.press(nextButton)
     assert.equal(ui.find({ type: 'Heading' })?.text, '¿Seguimos?')
-    const scrollBox = ui.findAll({ type: 'Box' }).find(node => node.props.maxHeight === 240 && node.props.scroll === 'y')
+    const scrollBox = find240Box()
     assert.ok(scrollBox)
     assert.ok(ui.find({ type: 'Card' }))
     assert.equal(ui.findAll({ type: 'Markdown' }).length, 1)
@@ -1501,7 +1548,7 @@ test('REQ-11 persists closed-elsewhere warning with draft until dismissed and ke
     failRead = false
     current = { incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [b] }] }
     await ui.post('pendientes.changed', { ok: true })
-    const closedCallout = ui.find({ type: 'Callout', text: 'Se cerró en otro lado La pregunta de orq-msg_a. Tu borrador no se envió: «Mi borrador completo» Cerrar' })
+    const closedCallout = ui.find({ type: 'Callout', text: 'Se cerró en otro lado La pregunta de orq-msg_a ya no está en la cola. Tu borrador no se envió: «Mi borrador completo» Cerrar' })
     assert.equal(closedCallout?.props.tone, 'warning')
     assert.equal(closedCallout?.props.title, 'Se cerró en otro lado')
     persisted = ui.persisted
@@ -1546,9 +1593,13 @@ test('REQ-11 persists closed-elsewhere warning with draft until dismissed and ke
 
     live = []
     await uiOwn.post('pendientes.changed', { ok: true })
-    const noDraftCallout = uiOwn.find({ type: 'Callout', text: 'Se cerró en otro lado La pregunta de orq-msg_b. Cerrar' })
-    assert.equal(noDraftCallout?.props.tone, 'warning')
-    assert.equal(noDraftCallout?.props.title, 'Se cerró en otro lado')
+    assert.equal(uiOwn.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
+    assert.deepEqual(uiOwn.persisted.plugin.closedNotices ?? [], [])
+    const noDraftNotice = uiOwn.find({ type: 'Callout', text: 'Listo La pregunta de orq-msg_b se cerró en otro lado.' })
+    assert.equal(noDraftNotice?.props.tone, 'success')
+    assert.equal(noDraftNotice?.props.title, 'Listo')
+    await uiOwn.press({ type: 'IconButton', label: 'Actualizar' })
+    assert.equal(uiOwn.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
   } finally {
     releaseSend()
     await sendingOwn
@@ -1826,11 +1877,12 @@ test('REQ-12 orders project groups by oldest question and updates next item and 
   }
 })
 
-test('N1 sets shrink={false} on the 240 px context scroll Box so a short panel scrolls the detail instead of collapsing context', async () => {
+test('N1 sets shrink={false} on the 240 px context scroll Box without wrapping question rest inside it', async () => {
   const withContext = { ...second, msg_id: 'msg_n1_ctx', question: '¿Seguimos con el despliegue?', context: 'Detalle extenso '.repeat(30) }
   const multilineOnly = { ...second, msg_id: 'msg_n1_rest', question: '¿Aplicamos?\n\nPaso 1\nPaso 2', context: '' }
+  const longWithContext = { ...second, msg_id: 'msg_n1_both', question: '¿Aplicamos?\n\nPaso 1\nPaso 2', context: 'Detalle extenso '.repeat(30) }
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [withContext, multilineOnly] }] })
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [withContext, multilineOnly, longWithContext] }] })
   } }) })
   try {
     await ui.press({ type: 'ListItem', text: /¿Seguimos con el despliegue\?/ })
@@ -1840,8 +1892,15 @@ test('N1 sets shrink={false} on the 240 px context scroll Box so a short panel s
 
     await ui.press(nextButton)
     contextBox = ui.findAll({ type: 'Box' }).find(node => node.props.maxHeight === 240 && node.props.scroll === 'y')
+    assert.equal(contextBox, undefined)
+    assert.equal(ui.find({ type: 'Card' }), null)
+    assert.equal(ui.find({ type: 'Markdown' })?.props.content, 'Paso 1\nPaso 2')
+
+    await ui.press(nextButton)
+    contextBox = ui.findAll({ type: 'Box' }).find(node => node.props.maxHeight === 240 && node.props.scroll === 'y')
     assert.ok(contextBox)
     assert.equal(contextBox.props.shrink, false)
+    assert.equal(JSON.stringify(contextBox).includes('Paso 1'), false)
   } finally {
     ui.unmount()
   }
@@ -1922,9 +1981,10 @@ test('N7 sets descriptive Callout titles Listo, Se cerró en otro lado, and Saca
     assert.ok(noticeBody)
     assert.equal(/listo/i.test(noticeBody.text), false)
 
+    await ui.type(input, 'Borrador N7')
     questions = []
     await ui.post('pendientes.changed', { ok: true })
-    const closedBody = ui.find({ type: 'Text', text: 'La pregunta de orq-msg_b.' })
+    const closedBody = ui.find({ type: 'Text', text: 'La pregunta de orq-msg_b ya no está en la cola. Tu borrador no se envió: «Borrador N7»' })
     const closedCallout = ui.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado')
     assert.ok(closedCallout)
     assert.equal(closedCallout.props.tone, 'warning')

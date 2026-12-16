@@ -355,7 +355,7 @@ test('REQ-11: complete read persists closed notice across reload until dismissed
     live = []
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    assert.ok(ui.find({ type: 'Callout', text: /La pregunta de orq-demo\. Tu borrador no se envió: «Borrador guardado»/ }))
+    assert.ok(ui.find({ type: 'Callout', text: /La pregunta de orq-demo ya no está en la cola\. Tu borrador no se envió: «Borrador guardado»/ }))
     assert.equal(closedNoticeCallout(ui)?.props.title, 'Se cerró en otro lado')
     assert.equal((ui.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_1'])], 'Borrador guardado')
   } finally {
@@ -410,7 +410,7 @@ test('REQ-11: reopening panel after selected question closed while unmounted sho
   live = [q2]
   const reopenedDraft = await mount(panel, { host, persisted: persistedDraft })
   try {
-    const notice = reopenedDraft.find({ type: 'Callout', text: /Una pregunta que tenías abierta\. Tu borrador no se envió: «Mi borrador»/ })
+    const notice = reopenedDraft.find({ type: 'Callout', text: /La pregunta que tenías abierta ya no está en la cola\. Tu borrador no se envió: «Mi borrador»/ })
     assert.equal(notice?.props.tone, 'warning')
     assert.equal(notice?.props.title, 'Se cerró en otro lado')
     assert.equal(reopenedDraft.persisted.plugin.selected, null)
@@ -435,10 +435,14 @@ test('REQ-11: reopening panel after selected question closed while unmounted sho
   live = [q2]
   const reopenedNoDraft = await mount(panel, { host, persisted: persistedNoDraft })
   try {
-    const notice = reopenedNoDraft.find({ type: 'Callout', text: 'Se cerró en otro lado Una pregunta que tenías abierta. Cerrar' })
-    assert.equal(notice?.props.tone, 'warning')
-    assert.equal(notice?.props.title, 'Se cerró en otro lado')
-    assert.equal(notice?.text.includes('Tu borrador'), false)
+    assert.equal(closedNoticeCallout(reopenedNoDraft), null)
+    assert.deepEqual(reopenedNoDraft.persisted.plugin.closedNotices ?? [], [])
+    const notice = reopenedNoDraft.find({ type: 'Callout', text: 'Listo La pregunta que tenías abierta se cerró en otro lado.' })
+    assert.equal(notice?.props.tone, 'success')
+    assert.equal(notice?.props.title, 'Listo')
+    await reopenedNoDraft.press({ type: 'ListItem', text: /¿Segunda\?/ })
+    await reopenedNoDraft.press(backSel)
+    assert.equal(reopenedNoDraft.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
   } finally {
     reopenedNoDraft.unmount()
   }
@@ -479,7 +483,7 @@ test('REQ-11: complete read omitting the open question project keeps selection a
     // Once alpha returns without q1, closed notice appears.
     projects = [makeProject('alpha', { questions: [] }), makeProject('beta', { questions: [q2] })]
     await ui.post('pendientes.changed', { ok: true })
-    assert.ok(ui.find({ type: 'Callout', text: /La pregunta de orq-alpha\. Tu borrador no se envió: «Borrador en proyecto faltante»/ }))
+    assert.ok(ui.find({ type: 'Callout', text: /La pregunta de orq-alpha ya no está en la cola\. Tu borrador no se envió: «Borrador en proyecto faltante»/ }))
     assert.equal(closedNoticeCallout(ui)?.props.title, 'Se cerró en otro lado')
   } finally {
     ui.unmount()
@@ -514,7 +518,7 @@ test('REQ-11: failed Ir a la pestaña does not suppress closed-elsewhere detecti
       'Should return to the list when the question closes elsewhere after a failed tab focus'
     )
     assert.ok(
-      ui.find({ type: 'Callout', text: /La pregunta de orq-demo\. Tu borrador no se envió: «Mi borrador»/ }),
+      ui.find({ type: 'Callout', text: /La pregunta de orq-demo ya no está en la cola\. Tu borrador no se envió: «Mi borrador»/ }),
       'Should display the closed-elsewhere warning citing the draft'
     )
     assert.equal(closedNoticeCallout(ui)?.props.title, 'Se cerró en otro lado')
@@ -571,6 +575,43 @@ test('REQ-11: dismissing a stale closed-elsewhere warning after the question ret
       'Borrador nuevo para conflicto',
       'Dismissing an old closed notice must not delete the draft of a live returning question'
     )
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-11: closing the same question again without a draft removes its stale closedNotices warning and shows the common notice', async () => {
+  const q1 = makeQuestion('msg_1', { orchestrator: 'orq-demo', question: '¿Seguimos?' })
+  let project = makeProject('alpha', { questions: [q1] })
+
+  const ui = await mount(panel, {
+    host: mockHost({
+      requests: {
+        pendientes: () => makeSnapshot([project])
+      }
+    })
+  })
+  try {
+    await ui.press({ type: 'ListItem', text: /¿Seguimos\?/ })
+    await ui.type(inputSel, 'Borrador viejo')
+
+    project = makeProject('alpha', { questions: [] })
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(closedNoticeCallout(ui)?.props.title, 'Se cerró en otro lado')
+
+    project = makeProject('alpha', { questions: [q1] })
+    await ui.post('pendientes.changed', { ok: true })
+    await ui.press({ type: 'ListItem', text: /¿Seguimos\?/ })
+    await ui.type(inputSel, '', { replace: true })
+
+    project = makeProject('alpha', { questions: [] })
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(closedNoticeCallout(ui), null)
+    assert.deepEqual(ui.persisted.plugin.closedNotices, [])
+    assert.equal((ui.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_1'])], undefined)
+    const notice = ui.find({ type: 'Callout', text: 'Listo La pregunta de orq-demo se cerró en otro lado.' })
+    assert.equal(notice?.props.tone, 'success')
+    assert.equal(notice?.props.title, 'Listo')
   } finally {
     ui.unmount()
   }
