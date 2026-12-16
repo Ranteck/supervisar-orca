@@ -117,7 +117,7 @@ export default defineCheck({
       plugin: {
         closedNotices: [{
           id: entryId('alpha', 'msg_cerrada'),
-          text: 'La pregunta de orq-deploy se cerró en otro lado. Tu borrador no se envió: «Esperemos a que termine el build»'
+          text: 'La pregunta de orq-deploy. Tu borrador no se envió: «Esperemos a que termine el build»'
         }],
         drafts: {
           [entryId('alpha', 'msg_cerrada')]: 'Esperemos a que termine el build'

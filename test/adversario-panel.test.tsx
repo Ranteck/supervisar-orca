@@ -53,6 +53,8 @@ const restartBotBtn = { type: 'Button', text: 'Reiniciar chat del bot' }
 
 const hasLoneSurrogate = (text: string) => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(text)
 const controlChars = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/
+const closedNoticeCallout = (ui: Awaited<ReturnType<typeof mount>>) =>
+  ui.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado') ?? null
 
 // --- REQ-2 & REQ-9 ---
 
@@ -163,7 +165,7 @@ test('REQ-9: sending a draft matching an option text marks only footer Enviar as
     release()
     await pending
     assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_1', action: 'reply', body: 'a) Sí' }])
-    assert.ok(ui.find({ type: 'Callout', text: 'Enviado a orq-demo: «a) Sí»' }))
+    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-demo: «a) Sí»' }))
   } finally {
     release?.()
     await pending
@@ -209,7 +211,7 @@ test('REQ-2: manual navigation clears the 1 s guard and answering the last queue
     await ui.press({ type: 'ListItem', text: /^a\) Sí/ })
     assert.equal(replies.length, 3)
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    const notice = ui.find({ type: 'Callout', text: 'Enviado a orq-gamma: «a) Sí»' })
+    const notice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-gamma: «a) Sí»' })
     assert.equal(notice?.props.tone, 'success')
 
     // New question arrives; opening manually at the same timestamp sends immediately.
@@ -263,7 +265,7 @@ test('REQ-10: uncertain responder result preserves draft on option tap, survives
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: '¿Aprobamos el cambio?' }))
     assert.equal(ui.valueOf(inputSel), 'Borrador importante')
-    assert.equal(ui.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal(closedNoticeCallout(ui), null)
 
     // Timeout on Ya resuelta must NOT say "Puede que haya llegado" or erase draft.
     await ui.press(resolvedSel)
@@ -312,7 +314,7 @@ test('REQ-11: partial, statusTruncated (complete: false), and error reads preser
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: '¿Seguimos?' }))
     assert.equal(ui.valueOf(inputSel), 'Borrador en vuelo')
-    assert.equal(ui.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal(closedNoticeCallout(ui), null)
 
     // Read error: detail and draft must stay intact.
     fail = true
@@ -326,7 +328,7 @@ test('REQ-11: partial, statusTruncated (complete: false), and error reads preser
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: '¿Seguimos?' }))
     assert.equal(ui.valueOf(inputSel), 'Borrador en vuelo')
-    assert.equal(ui.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal(closedNoticeCallout(ui), null)
   } finally {
     ui.unmount()
   }
@@ -353,7 +355,8 @@ test('REQ-11: complete read persists closed notice across reload until dismissed
     live = []
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    assert.ok(ui.find({ type: 'Callout', text: /La pregunta de orq-demo se cerró en otro lado\. Tu borrador no se envió: «Borrador guardado»/ }))
+    assert.ok(ui.find({ type: 'Callout', text: /La pregunta de orq-demo\. Tu borrador no se envió: «Borrador guardado»/ }))
+    assert.equal(closedNoticeCallout(ui)?.props.title, 'Se cerró en otro lado')
     assert.equal((ui.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_1'])], 'Borrador guardado')
   } finally {
     ui.unmount()
@@ -377,7 +380,7 @@ test('REQ-11: complete read persists closed notice across reload until dismissed
   try {
     assert.ok(reopened.find({ type: 'Callout', text: /Tu borrador no se envió: «Borrador persistido»/ }))
     await reopened.press({ type: 'Button', text: 'Cerrar' })
-    assert.equal(reopened.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal(closedNoticeCallout(reopened), null)
     assert.equal((reopened.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_1'])], undefined)
   } finally {
     reopened.unmount()
@@ -407,12 +410,13 @@ test('REQ-11: reopening panel after selected question closed while unmounted sho
   live = [q2]
   const reopenedDraft = await mount(panel, { host, persisted: persistedDraft })
   try {
-    const notice = reopenedDraft.find({ type: 'Callout', text: /Una pregunta que tenías abierta se cerró en otro lado\. Tu borrador no se envió: «Mi borrador»/ })
+    const notice = reopenedDraft.find({ type: 'Callout', text: /Una pregunta que tenías abierta\. Tu borrador no se envió: «Mi borrador»/ })
     assert.equal(notice?.props.tone, 'warning')
+    assert.equal(notice?.props.title, 'Se cerró en otro lado')
     assert.equal(reopenedDraft.persisted.plugin.selected, null)
     assert.equal((reopenedDraft.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_1'])], 'Mi borrador')
     await reopenedDraft.press({ type: 'Button', text: 'Cerrar' })
-    assert.equal(reopenedDraft.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal(closedNoticeCallout(reopenedDraft), null)
     assert.equal((reopenedDraft.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_1'])], undefined)
   } finally {
     reopenedDraft.unmount()
@@ -431,8 +435,9 @@ test('REQ-11: reopening panel after selected question closed while unmounted sho
   live = [q2]
   const reopenedNoDraft = await mount(panel, { host, persisted: persistedNoDraft })
   try {
-    const notice = reopenedNoDraft.find({ type: 'Callout', text: 'Una pregunta que tenías abierta se cerró en otro lado. Cerrar' })
+    const notice = reopenedNoDraft.find({ type: 'Callout', text: 'Se cerró en otro lado Una pregunta que tenías abierta. Cerrar' })
     assert.equal(notice?.props.tone, 'warning')
+    assert.equal(notice?.props.title, 'Se cerró en otro lado')
     assert.equal(notice?.text.includes('Tu borrador'), false)
   } finally {
     reopenedNoDraft.unmount()
@@ -462,7 +467,7 @@ test('REQ-11: complete read omitting the open question project keeps selection a
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: '¿Seguimos en alpha?' }))
     assert.equal(ui.valueOf(inputSel), 'Borrador en proyecto faltante')
-    assert.equal(ui.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal(closedNoticeCallout(ui), null)
     assert.equal((ui.persisted.plugin.selected as { id: string }).id, JSON.stringify(['alpha', 'msg_1']))
 
     // When alpha returns with the question, detail and draft are still intact.
@@ -474,7 +479,8 @@ test('REQ-11: complete read omitting the open question project keeps selection a
     // Once alpha returns without q1, closed notice appears.
     projects = [makeProject('alpha', { questions: [] }), makeProject('beta', { questions: [q2] })]
     await ui.post('pendientes.changed', { ok: true })
-    assert.ok(ui.find({ type: 'Callout', text: /La pregunta de orq-alpha se cerró en otro lado\. Tu borrador no se envió: «Borrador en proyecto faltante»/ }))
+    assert.ok(ui.find({ type: 'Callout', text: /La pregunta de orq-alpha\. Tu borrador no se envió: «Borrador en proyecto faltante»/ }))
+    assert.equal(closedNoticeCallout(ui)?.props.title, 'Se cerró en otro lado')
   } finally {
     ui.unmount()
   }
@@ -508,9 +514,10 @@ test('REQ-11: failed Ir a la pestaña does not suppress closed-elsewhere detecti
       'Should return to the list when the question closes elsewhere after a failed tab focus'
     )
     assert.ok(
-      ui.find({ type: 'Callout', text: /La pregunta de orq-demo se cerró en otro lado\. Tu borrador no se envió: «Mi borrador»/ }),
+      ui.find({ type: 'Callout', text: /La pregunta de orq-demo\. Tu borrador no se envió: «Mi borrador»/ }),
       'Should display the closed-elsewhere warning citing the draft'
     )
+    assert.equal(closedNoticeCallout(ui)?.props.title, 'Se cerró en otro lado')
   } finally {
     ui.unmount()
   }

@@ -155,7 +155,7 @@ test('shows a failed option send and retries when touched again', async () => {
     await ui.press(option)
     assert.deepEqual(replies, [reply, reply])
     assert.equal(ui.find(failure), null)
-    assert.equal(ui.find({ type: 'Callout', text: 'Enviado a orq-importar: «b) JSON». Ahora: ¿Mostramos el aviso? · 1 de 1' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON». Ahora: orq-importar · 1 de 1' })?.props.tone, 'success')
   } finally {
     ui.unmount()
   }
@@ -303,7 +303,7 @@ test('renders a compact list and opens details for questions and conflicts', asy
     assert.ok(ui.find({ type: 'Text', text: 'alpha' }))
     assert.equal(ui.findAll({ type: 'ListItem' }).length, 3)
     assert.equal(ui.find(firstRow)?.props.title, undefined)
-    assert.equal(ui.find({ type: 'Text', text: '¿Importamos los datos?' })?.props.truncate, undefined)
+    assert.equal(ui.find({ type: 'Text', text: '¿Importamos los datos? La pregunta completa incluye esta segunda línea.' })?.props.truncate, undefined)
     assert.ok(ui.findAll({ type: 'RelativeTime' }).some(node =>
       node.props.format === 'duration' && node.props.tone === 'warning'))
     assert.ok(ui.find({ type: 'Badge', text: 'Conflicto' }))
@@ -470,7 +470,7 @@ test('F26 Ya resuelta asks for confirmation, can be cancelled, and changing ques
     await ui.press(resolved)
     assert.deepEqual(replies, [])
     assert.equal(ui.find(resolved), null)
-    const warning = ui.find({ type: 'Callout', text: 'orq-importar no recibe nada. Si todavía espera, sigue bloqueado y la pregunta deja de aparecer acá.' })
+    const warning = ui.find({ type: 'Callout', text: 'Sacar sin avisar orq-importar no recibe nada. Si todavía espera, sigue bloqueado y la pregunta deja de aparecer acá.' })
     assert.equal(warning?.props.tone, 'warning')
     assert.equal(ui.find(confirm)?.props.tone, 'danger')
     assert.equal(ui.find(cancel)?.props.variant, 'ghost')
@@ -500,7 +500,7 @@ test('F27 confirms a sent reply and a resolved question on the next screen until
   try {
     await ui.press(firstRow)
     await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
-    const sentNotice = ui.find({ type: 'Callout', text: 'Enviado a orq-importar: «b) JSON». Ahora: ¿Mostramos el aviso? · 1 de 2' })
+    const sentNotice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON». Ahora: orq-importar · 1 de 2' })
     assert.equal(sentNotice?.props.tone, 'success', 'Touching the option must show the success notice')
     assert.ok(ui.find({ type: 'Heading', text: '¿Mostramos el aviso?' }))
     await ui.press(nextButton)
@@ -508,7 +508,7 @@ test('F27 confirms a sent reply and a resolved question on the next screen until
     await ui.press({ type: 'Button', text: 'Ya resuelta' })
     await ui.press({ type: 'Button', text: 'Sacar sin avisar' })
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Marcada como resuelta: «¿Cuándo hacemos backup?»' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Marcada como resuelta: «¿Cuándo hacemos backup?»' })?.props.tone, 'success')
   } finally {
     ui.unmount()
   }
@@ -713,7 +713,7 @@ test('REQ-15 advances to the next live question when the original successor clos
     await sending
     await refreshing
     assert.deepEqual(calls, [{ project: 'demo', msg_id: 'msg_a', action: 'reply', body: 'Respuesta para A' }])
-    assert.ok(ui.find({ type: 'Callout', text: 'Enviado a orq-msg_a: «Respuesta para A». Ahora: Pregunta msg_c · 1 de 1' }))
+    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-msg_a: «Respuesta para A». Ahora: orq-msg_c · 1 de 1' }))
     assert.equal(Boolean(ui.find(heading(c))), true, 'Avanza a C que sigue abierta')
   } finally { finish(); await sending; ui.unmount() }
 })
@@ -786,7 +786,7 @@ test('F26 confirmation does not return when an incomplete refresh temporarily re
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find(heading(a)))
     assert.equal(ui.find(confirm), null)
-    assert.equal(ui.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal(ui.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
     reading = snapshot()
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find(heading(a)))
@@ -1164,7 +1164,7 @@ test('REQ-2 places the notice between metadata and options, shows destination an
   try {
     await ui.press({ type: 'ListItem', text: /Primera/ })
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
-    const sentText = 'Enviado a orq-demo: «a) Sí». Ahora: ¿Segunda pregunta? · 1 de 1'
+    const sentText = 'Listo Enviado a orq-demo: «a) Sí». Ahora: orq-beta · 1 de 1'
     const sentNotice = ui.find({ type: 'Callout', text: sentText })
     assert.equal(sentNotice?.props.tone, 'success')
     const tree = ui.tree() as { children: { children: { type: string; props?: Record<string, unknown> }[] }[] }
@@ -1177,7 +1177,7 @@ test('REQ-2 places the notice between metadata and options, shows destination an
     now += 1000
     await ui.press({ type: 'ListItem', text: 'b) No' })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Enviado a orq-beta: «b) No»' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-beta: «b) No»' })?.props.tone, 'success')
     assert.equal(replies.length, 2)
   } finally {
     Date.now = realNow
@@ -1491,18 +1491,19 @@ test('REQ-11 persists closed-elsewhere warning with draft until dismissed and ke
     current = { incomplete: true, complete: false, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [b] }] }
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find(heading(a)))
-    assert.equal(ui.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal(ui.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
 
     failRead = true
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find(heading(a)))
-    assert.equal(ui.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal(ui.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
 
     failRead = false
     current = { incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [b] }] }
     await ui.post('pendientes.changed', { ok: true })
-    const closedCallout = ui.find({ type: 'Callout', text: 'La pregunta de orq-msg_a se cerró en otro lado. Tu borrador no se envió: «Mi borrador completo» Cerrar' })
+    const closedCallout = ui.find({ type: 'Callout', text: 'Se cerró en otro lado La pregunta de orq-msg_a. Tu borrador no se envió: «Mi borrador completo» Cerrar' })
     assert.equal(closedCallout?.props.tone, 'warning')
+    assert.equal(closedCallout?.props.title, 'Se cerró en otro lado')
     persisted = ui.persisted
   } finally {
     ui.unmount()
@@ -1512,9 +1513,10 @@ test('REQ-11 persists closed-elsewhere warning with draft until dismissed and ke
   try {
     const callout = reopened.find({ type: 'Callout', text: /Tu borrador no se envió: «Mi borrador completo»/ })
     assert.equal(callout?.props.tone, 'warning')
+    assert.equal(callout?.props.title, 'Se cerró en otro lado')
     assert.equal((reopened.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_a'])], 'Mi borrador completo')
     await reopened.press(button('Cerrar'))
-    assert.equal(reopened.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal(reopened.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
     assert.equal((reopened.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_a'])], undefined)
   } finally {
     reopened.unmount()
@@ -1537,15 +1539,16 @@ test('REQ-11 persists closed-elsewhere warning with draft until dismissed and ke
     const refreshingOwn = uiOwn.post('pendientes.changed', { ok: true })
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.ok(uiOwn.find(heading(a)))
-    assert.equal(uiOwn.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal(uiOwn.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
     releaseSend()
     await Promise.all([sendingOwn, refreshingOwn])
-    assert.equal(uiOwn.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
+    assert.equal(uiOwn.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
 
     live = []
     await uiOwn.post('pendientes.changed', { ok: true })
-    const noDraftCallout = uiOwn.find({ type: 'Callout', text: 'La pregunta de orq-msg_b se cerró en otro lado. Cerrar' })
+    const noDraftCallout = uiOwn.find({ type: 'Callout', text: 'Se cerró en otro lado La pregunta de orq-msg_b. Cerrar' })
     assert.equal(noDraftCallout?.props.tone, 'warning')
+    assert.equal(noDraftCallout?.props.title, 'Se cerró en otro lado')
   } finally {
     releaseSend()
     await sendingOwn
@@ -1817,7 +1820,265 @@ test('REQ-12 orders project groups by oldest question and updates next item and 
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
     assert.ok(ui.find({ type: 'Heading', text: 'Única beta' }))
     assert.ok(ui.find({ text: '1 / 2' }))
-    assert.ok(ui.find({ type: 'Callout', text: 'Enviado a orq-alpha: «a) Sí». Ahora: Única beta · 1 de 2' }))
+    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-alpha: «a) Sí». Ahora: orq-beta · 1 de 2' }))
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('N1 sets shrink={false} on the 240 px context scroll Box so a short panel scrolls the detail instead of collapsing context', async () => {
+  const withContext = { ...second, msg_id: 'msg_n1_ctx', question: '¿Seguimos con el despliegue?', context: 'Detalle extenso '.repeat(30) }
+  const multilineOnly = { ...second, msg_id: 'msg_n1_rest', question: '¿Aplicamos?\n\nPaso 1\nPaso 2', context: '' }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [withContext, multilineOnly] }] })
+  } }) })
+  try {
+    await ui.press({ type: 'ListItem', text: /¿Seguimos con el despliegue\?/ })
+    let contextBox = ui.findAll({ type: 'Box' }).find(node => node.props.maxHeight === 240 && node.props.scroll === 'y')
+    assert.ok(contextBox)
+    assert.equal(contextBox.props.shrink, false)
+
+    await ui.press(nextButton)
+    contextBox = ui.findAll({ type: 'Box' }).find(node => node.props.maxHeight === 240 && node.props.scroll === 'y')
+    assert.ok(contextBox)
+    assert.equal(contextBox.props.shrink, false)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('N4 keys the scrollable detail Box by question id so each question opens with a fresh scroll container', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => snapshot([a, b]) } }) })
+  try {
+    await ui.press(row(a))
+    const detailScrollA = ui.findAll({ type: 'Box' }).find(node => node.props.grow === true && node.props.scroll === 'y')
+    assert.equal(detailScrollA?.key, JSON.stringify(['demo', 'msg_a']))
+
+    await ui.press(nextButton)
+    const detailScrollB = ui.findAll({ type: 'Box' }).find(node => node.props.grow === true && node.props.scroll === 'y')
+    assert.equal(detailScrollB?.key, JSON.stringify(['demo', 'msg_b']))
+    assert.notEqual(detailScrollB?.key, detailScrollA?.key)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('N5 labels Reintentar with the question title whenever the bot has multiple pending items, even with one retryable', async () => {
+  let pending: BotStatus['pending'] = [{ msgId: 'msg_a', state: 'envio_sin_confirmar' }]
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a, b]), bot: { away: false, thresholdMinutes: 0, pending } })
+  } }) })
+  try {
+    const findRetryRow = () => {
+      type TreeNode = { type?: string; props?: Record<string, unknown>; children?: (TreeNode | string)[] }
+      const rows: TreeNode[] = []
+      const walk = (node: unknown) => {
+        if (!node || typeof node !== 'object') return
+        const n = node as TreeNode
+        if (n.type === 'Row' && JSON.stringify(n).includes('"Reintentar"')) rows.push(n)
+        if (Array.isArray(n.children)) n.children.forEach(walk)
+      }
+      walk(ui.tree())
+      return rows[0] ?? null
+    }
+    const singleRow = findRetryRow()
+    assert.equal(singleRow?.props?.justify, 'start')
+    assert.equal(JSON.stringify(singleRow).includes('Pregunta msg_a'), false)
+
+    pending = [
+      { msgId: 'msg_a', state: 'envio_sin_confirmar' },
+      { msgId: 'msg_b', state: 'respuesta_sin_confirmar', reason: 'fallo_envio' }
+    ]
+    await ui.post('pendientes.changed', { ok: true })
+    const multiRow = findRetryRow()
+    assert.equal(multiRow?.props?.justify, 'between')
+    assert.ok(JSON.stringify(multiRow).includes('Pregunta msg_a'))
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('N7 sets descriptive Callout titles Listo, Se cerró en otro lado, and Sacar sin avisar without repeating them in body text', async () => {
+  let questions = [a, b]
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => snapshot(questions),
+    responder: () => ({ ok: true })
+  } }) })
+  try {
+    await ui.press(row(a))
+    await ui.press(button('Ya resuelta'))
+    const confirmBody = ui.find({ type: 'Text', text: /^orq-msg_a no recibe nada\./ })
+    const confirmCallout = ui.find({ type: 'Callout', text: /orq-msg_a no recibe nada\./ })
+    assert.equal(confirmCallout?.props.title, 'Sacar sin avisar')
+    assert.equal(confirmCallout?.props.tone, 'warning')
+    assert.ok(confirmBody)
+    assert.equal(/sacar sin avisar/i.test(confirmBody.text), false)
+
+    await ui.press(confirm)
+    const noticeBody = ui.find({ type: 'Text', text: /^Marcada como resuelta:/ })
+    const noticeCallout = ui.find({ type: 'Callout', text: /Marcada como resuelta:/ })
+    assert.equal(noticeCallout?.props.title, 'Listo')
+    assert.equal(noticeCallout?.props.tone, 'success')
+    assert.ok(noticeBody)
+    assert.equal(/listo/i.test(noticeBody.text), false)
+
+    questions = []
+    await ui.post('pendientes.changed', { ok: true })
+    const closedBody = ui.find({ type: 'Text', text: 'La pregunta de orq-msg_b.' })
+    const closedCallout = ui.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado')
+    assert.ok(closedCallout)
+    assert.equal(closedCallout.props.tone, 'warning')
+    assert.ok(closedBody)
+    assert.equal(/se cerró en otro lado/i.test(closedBody.text), false)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('N2 cuts list row titles at 90 chars on a word boundary with ellipsis without stopping at sentence ends, while keeping REQ-5 detail headings unchanged', async () => {
+  const affirmation = {
+    ...second,
+    msg_id: 'msg_n2_afirma',
+    orchestrator: 'orq-afirma',
+    question: 'El informe ya está en main (abc1234). Cuando vuelvas con los cambios revisados de la rama, ¿cómo te fue?',
+    created_at: '2026-12-08T13:00:00Z'
+  }
+  const longAffirmation = {
+    ...second,
+    msg_id: 'msg_n2_long',
+    orchestrator: 'orq-largo',
+    question: 'El informe ya está en main (abc1234). ' +
+      'Cuando vuelvas con los cambios revisados, necesito que verifiques todas las pruebas de integración pendientes en el entorno local antes de cerrar la rama, ¿cómo te fue?',
+    created_at: '2026-12-08T13:30:00Z'
+  }
+  const multiline = {
+    ...second,
+    msg_id: 'msg_n2_multi',
+    question: 'Terminé la limpieza de ramas viejas.\n¿Borro los tres worktrees y las dos ramas remotas?',
+    created_at: '2026-12-08T14:00:00Z'
+  }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [affirmation, longAffirmation, multiline] }] })
+  } }) })
+  try {
+    const expectedShortRow = 'El informe ya está en main (abc1234). Cuando vuelvas con los cambios revisados de la…'
+    const expectedLongRow = 'El informe ya está en main (abc1234). Cuando vuelvas con los cambios revisados, necesito…'
+    assert.ok(expectedShortRow.length <= 90)
+    assert.ok(expectedLongRow.length <= 90)
+    const afirmaText = ui.find({ type: 'Text', text: expectedShortRow })
+    assert.ok(afirmaText)
+    assert.equal(afirmaText.props.truncate, undefined)
+    assert.ok(ui.find({ type: 'Text', text: expectedLongRow }))
+    assert.ok(ui.find({ type: 'Text', text: 'Terminé la limpieza de ramas viejas. ¿Borro los tres worktrees y las dos ramas remotas?' }))
+
+    await ui.press({ type: 'ListItem', text: /afirma/ })
+    assert.equal(ui.find({ type: 'Heading' })?.text, affirmation.question)
+
+    await ui.press(nextButton)
+    assert.equal(ui.find({ type: 'Heading' })?.text, 'El informe ya está en main (abc1234).')
+    assert.equal(
+      ui.find({ type: 'Markdown' })?.props.content,
+      'Cuando vuelvas con los cambios revisados, necesito que verifiques todas las pruebas de integración pendientes en el entorno local antes de cerrar la rama, ¿cómo te fue?'
+    )
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('N6 shows Sacando… during Ya resuelta and Guardando… on Volví and forwarding text while botBusy', async () => {
+  let resolveResponder!: () => void
+  const responderGate = new Promise<void>(resolve => { resolveResponder = resolve })
+  let resolveBot!: () => void
+  const botGate = new Promise<void>(resolve => { resolveBot = resolve })
+  let away = true
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a, b]), bot: { away, thresholdMinutes: 0, pending: [] } }),
+    responder: async () => { await responderGate; return { ok: true } },
+    bot: async input => {
+      await botGate
+      away = input.away ?? away
+      return { away, thresholdMinutes: 0, pending: [] }
+    }
+  } }) })
+  let botPending: Promise<void> | undefined
+  let resolvePending: Promise<void> | undefined
+  try {
+    await ui.toggle(botCollapsible)
+    assert.ok(ui.find({ text: 'Al celular: al instante' }))
+    botPending = ui.press(backOnlineButton)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const savingButtons = ui.findAll({ type: 'Button', text: 'Guardando…' })
+    assert.equal(savingButtons.length, 1)
+    assert.equal(savingButtons[0].disabled, true)
+    assert.equal(ui.find(backOnlineButton), null)
+    assert.equal(ui.find({ type: 'Text', text: 'Guardando…' })?.props.muted, true)
+    assert.equal(ui.find({ text: 'Al celular: al instante' }), null)
+    resolveBot()
+    await botPending
+    assert.ok(ui.find({ text: 'Al celular: al instante' }))
+    assert.equal(ui.find({ type: 'Button', text: 'Guardando…' }), null)
+
+    await ui.press(row(a))
+    await ui.press(button('Ya resuelta'))
+    resolvePending = ui.press(confirm)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const sacando = ui.find({ type: 'Button', text: 'Sacando…' })
+    assert.ok(sacando)
+    assert.equal(sacando.disabled, true)
+    assert.equal(ui.find(button('Ya resuelta')), null)
+    assert.equal(ui.find(confirm), null)
+    resolveResponder()
+    await resolvePending
+    assert.ok(ui.find(heading(b)))
+  } finally {
+    resolveBot?.()
+    resolveResponder?.()
+    await Promise.allSettled([botPending, resolvePending])
+    ui.unmount()
+  }
+})
+
+test('N8 guides the user under Puede que haya llegado depending on whether the tab is open or closed', async () => {
+  let q = { ...first }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [q] }] }),
+    responder: () => ({ ok: false, uncertain: true, message: 'No hubo confirmación.' })
+  } }) })
+  try {
+    await ui.press(firstRow)
+    await ui.type(input, 'Mi respuesta')
+    await ui.press(button('Enviar'))
+    let callout = ui.find({ type: 'Callout', text: /No hubo confirmación\./ })
+    assert.equal(callout?.props.title, 'Puede que haya llegado')
+    assert.ok(callout?.text.includes('Fijate en la pestaña si llegó antes de volver a enviar.'))
+    assert.equal(callout?.text.includes('Actualizá antes de volver a enviar.'), false)
+
+    q = { ...first, terminal: null }
+    await ui.post('pendientes.changed', { ok: true })
+    await ui.press(button('Enviar'))
+    callout = ui.find({ type: 'Callout', text: /No hubo confirmación\./ })
+    assert.equal(callout?.props.title, 'Puede que haya llegado')
+    assert.ok(callout?.text.includes('Actualizá antes de volver a enviar.'))
+    assert.equal(callout?.text.includes('Fijate en la pestaña'), false)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('N11 names the next orchestrator and queue position in the sent notice without repeating the next question title', async () => {
+  const q1 = { ...first, msg_id: 'msg_n11_1', orchestrator: 'orq-alpha', question: '¿Primera pregunta?', options: ['a) Sí'], recommended: null, context: '' }
+  const q2 = { ...first, msg_id: 'msg_n11_2', orchestrator: 'orq-beta', question: '¿Segunda pregunta que no debe repetirse en el aviso?', created_at: '2026-12-08T14:00:00Z', options: ['a) No'], recommended: null, context: '' }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [q1, q2] }] }),
+    responder: () => ({ ok: true })
+  } }) })
+  try {
+    await ui.press({ type: 'ListItem', text: /¿Primera pregunta\?/ })
+    await ui.press({ type: 'ListItem', text: 'a) Sí' })
+    const sentNotice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-alpha: «a) Sí». Ahora: orq-beta · 1 de 1' })
+    assert.equal(sentNotice?.props.title, 'Listo')
+    assert.equal(sentNotice?.props.tone, 'success')
+    assert.equal(sentNotice?.text.includes(q2.question), false)
   } finally {
     ui.unmount()
   }
