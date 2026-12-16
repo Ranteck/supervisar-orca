@@ -21,6 +21,7 @@ const error = atom('')
 const readAt = atom<number | null>(null)
 const fallenOpen = atom(false)
 const botOpen = atom(false)
+const foldedProjects = atom<string[]>('foldedProjects', [], { persist: 'plugin' })
 // Named and persisted so a remounted panel keeps the open question; panel.check.ts seeds it.
 const selected = atom<{ id: string; at: number } | null>('selected', null, { persist: 'plugin' })
 const lastOpened = atom<string | null>(null)
@@ -208,9 +209,11 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       return
     }
     const nextResolved = [...read(sent), sentKey(id, entry.conflict)]
-    const entries = openEntries(read(view), nextResolved)
+    const folded = readFoldedProjects()
+    const entries = expandedEntries(openEntries(read(view), nextResolved), folded)
     const oldEntries = openEntries(read(view), read(sent), entry)
-    const index = oldEntries.findIndex(item => item.id === id)
+    const oldIndex = oldEntries.findIndex(item => item.id === id)
+    const index = oldIndex === -1 ? -1 : expandedEntries(oldEntries.slice(0, oldIndex), folded).length
     const nextEntry = index === -1 ? undefined : entries[index]
     update(sent, previous => [...previous, sentKey(id, entry.conflict)])
     update(closedNotices, previous =>
@@ -475,7 +478,7 @@ function TabButton({ terminal, disabled, onPress }: { terminal: string | null; d
   </Row>
 }
 
-function Detail({ entries, index }: { entries: Entry[]; index: number }) {
+function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; index: number; outsideQueue?: boolean }) {
   const entry = entries[index]
   const { id, project, item, conflict } = entry
   const draft = read(drafts)[id] ?? ''
@@ -512,11 +515,13 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
     <Box key={id} grow scroll="y" gap="sm">
       <Toolbar label="Navegación">
         <Button variant="ghost" disabled={sending} onPress={() => go(null)}>← Pendientes</Button>
-        <Text>{index + 1} / {entries.length}</Text>
-        <IconButton icon="collapse" label="Anterior" variant="ghost" disabled={sending || index === 0}
-          onPress={() => go(entries[index - 1].id)} />
-        <IconButton icon="expand" label="Siguiente" variant="ghost" disabled={sending || next === null}
-          onPress={() => go(next)} />
+        {!outsideQueue && <>
+          <Text>{index + 1} / {entries.length}</Text>
+          <IconButton icon="collapse" label="Anterior" variant="ghost" disabled={sending || index === 0}
+            onPress={() => go(entries[index - 1].id)} />
+          <IconButton icon="expand" label="Siguiente" variant="ghost" disabled={sending || next === null}
+            onPress={() => go(next)} />
+        </>}
       </Toolbar>
       <Heading level={2}>{heading}</Heading>
       {rest && <Markdown content={rest} />}
@@ -635,6 +640,20 @@ function openEntries(snapshot: Snapshot | null = read(view), resolved: string[] 
   return groupEntries(snapshot?.projects ?? [], resolved, submitted).flatMap(group => group.entries)
 }
 
+function readFoldedProjects() {
+  const saved: unknown = read(foldedProjects)
+  return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []
+}
+
+function expandedEntries(entries: Entry[], folded: string[]) {
+  return entries.filter(entry => !folded.includes(entry.project.id))
+}
+
+function setProjectExpanded(projectId: string, expanded: boolean) {
+  const folded = readFoldedProjects()
+  set(foldedProjects, expanded ? folded.filter(id => id !== projectId) : [...folded, projectId])
+}
+
 function groupEntries(projects: ProjectView[], resolved: string[], submitted?: Entry) {
   const groups = projects.map(project => {
     const questions = [...project.questions, ...project.conflicts]
@@ -661,15 +680,19 @@ export default function Panel() {
   const projects = snapshot?.projects ?? []
   const groups = groupEntries(projects, read(sent))
   const entries = groups.flatMap(group => group.entries)
+  const folded = readFoldedProjects()
+  const expanded = expandedEntries(entries, folded)
   const fallen = projects.flatMap(project => project.caidos.map((item: PanelFallen) => ({ project, item })))
   const selectedId = currentSelectedId()
-  const index = entries.findIndex(entry => entry.id === selectedId)
-  if (index !== -1) return <Detail entries={entries} index={index} />
+  const index = expanded.findIndex(entry => entry.id === selectedId)
+  if (index !== -1) return <Detail entries={expanded} index={index} />
+  const foldedEntry = entries.find(entry => entry.id === selectedId)
+  if (foldedEntry) return <Detail entries={[foldedEntry]} index={0} outsideQueue />
   const form = selectedId === null ? undefined : read(forms)[selectedId]
   const retained = selectedId === null ? undefined
     : (form?.submittedEntry ?? (read(openEntry)?.id === selectedId ? read(openEntry) ?? undefined : undefined))
-  if (retained) return <Detail entries={[retained]} index={0} />
-  const count = entries.length
+  if (retained) return <Detail entries={[retained]} index={0} outsideQueue={folded.includes(retained.project.id)} />
+  const count = expanded.length
   const failed = projects.filter(project => project.error)
   const partial = Boolean(snapshot?.incomplete) || failed.length > 0
   const at = read(readAt)
@@ -711,14 +734,15 @@ export default function Panel() {
     </Box>}
     {read(botError)?.place === 'top' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{read(botError)!.message}</Text></Callout>}
     {snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} />}
-    {snapshot && count === 0 && !partial && !read(error) &&
+    {snapshot && entries.length === 0 && !partial && !read(error) &&
       <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />}
-    {groups.filter(group => group.entries.length > 0).map(({ project, entries }) =>
-      <Stack key={project.id} gap="xs">
-        <Text muted weight="medium">{project.name}</Text>
-        <List label={project.name}>{entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}</List>
-      </Stack>
-    )}
+    {groups.filter(group => group.entries.length > 0).map(({ project, entries }) => {
+      const open = !folded.includes(project.id)
+      return <Collapsible key={project.id} title={`${project.name} · ${entries.length}`} open={open}
+        onChange={expanded => setProjectExpanded(project.id, expanded)}>
+        {open && <List label={project.name}>{entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}</List>}
+      </Collapsible>
+    })}
     {fallen.length > 0 && <Collapsible title={'Sin nadie esperando · ' + fallen.length}
       description="Su orquestador se cayó; no suman al número"
       open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>
