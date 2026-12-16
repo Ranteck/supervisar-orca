@@ -3482,3 +3482,93 @@ test('legacy bot:sent marks with trigger fuera or umbral are read without corrup
     }
   }
 })
+
+test('REQ-12: closed unconfirmed send marks stay retained for 24h without appearing in status().pending', async () => {
+  const closedReports: Array<{ label: string; report: unknown; expectedReason: string }> = [
+    { label: 'reply (answered)', report: closedAlpha, expectedReason: 'respondida' },
+    { label: 'resolved', report: { ...fixture.alpha, questions: [], closed_questions: { msg_alpha: { reason: 'resolved', answers: [] } } }, expectedReason: 'respondida' },
+    { label: 'superseded', report: { ...fixture.alpha, questions: [], closed_questions: { msg_alpha: { reason: 'superseded', answers: [] } } }, expectedReason: 'reemplazada' },
+    { label: 'conflict', report: { ...fixture.alpha, questions: [], conflicts: [{ ...alphaQuestion, answers: [{ text: 'a', origin: 'supervisor' }, { text: 'b', origin: 'tab' }] }] }, expectedReason: 'conflicto' }
+  ]
+
+  for (const state of ['envio_sin_confirmar', 'enviando'] as const) {
+    for (const { label, report, expectedReason } of closedReports) {
+      const origin = Date.now()
+      mock.timers.enable({ apis: ['Date'], now: origin })
+      const env = setupPanelEnv(undefined, false, true, {
+        storage: { [key]: markFor(alphaQuestion, { state }) }
+      })
+      sourceState(env, report)
+      env.botResponses({ 'page:': page() })
+      const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+      try {
+        const view = await readAfterBotRefresh(worker)
+        assert.deepEqual(view.bot?.pending, [], `${state} closed by ${label} should not appear in pending`)
+        const saved = env.host.data().storage[key] as { closedAt?: number; reason?: string; state?: string } | undefined
+        assert.equal(typeof saved?.closedAt, 'number')
+        assert.equal(saved?.reason, expectedReason)
+        assert.equal(saved?.state, 'envio_sin_confirmar')
+
+        mock.timers.tick(24 * hour)
+        assert.deepEqual((await refreshBotCycle(worker)).pending, [])
+        assert.equal(env.host.data().storage[key], undefined)
+      } finally {
+        await worker.deactivate()
+        mock.timers.reset()
+        env.cleanup()
+      }
+    }
+  }
+
+  // Gone/fallen project with envio_sin_confirmar also disappears from pending while retained for 24h.
+  const goneEnv = setupPanelEnv(undefined, false, true, {
+    storage: { [key]: markFor(alphaQuestion, { project: 'gone', state: 'envio_sin_confirmar' }) }
+  })
+  goneEnv.botResponses({ 'page:': page() })
+  const goneWorker = await mountWorker(fixtureWorker(goneEnv.root), { host: goneEnv.host })
+  try {
+    assert.deepEqual((await readAfterBotRefresh(goneWorker)).bot?.pending, [])
+    const saved = goneEnv.host.data().storage[key] as { closedAt?: number } | undefined
+    assert.equal(typeof saved?.closedAt, 'number')
+  } finally {
+    await goneWorker.deactivate()
+    goneEnv.cleanup()
+  }
+
+  // Closed respuesta_sin_confirmar, closed rechazada, and open envio_sin_confirmar remain in pending.
+  const gammaQuestion = { ...alphaQuestion, msg_id: 'msg_gamma' }
+  const preservedEnv = setupPanelEnv(undefined, false, true, {
+    beta: true,
+    storage: {
+      'bot:sent:msg_alpha': markFor(alphaQuestion, { item: 9, state: 'enviado', answer: 'respuesta_sin_confirmar', closedAt: Date.now(), reason: 'respondida' }),
+      'bot:sent:msg_beta': markFor(betaQuestion, { project: 'beta', state: 'envio_sin_confirmar' }),
+      'bot:sent:msg_gamma': markFor(gammaQuestion, { item: 11, state: 'enviado', answer: 'rechazada', choiceEventId: 'e3', noted: true, closedAt: Date.now(), reason: 'respondida' })
+    }
+  })
+  sourceState(preservedEnv, {
+    ...closedAlpha,
+    closed_questions: { ...closedAlpha.closed_questions, msg_gamma: { reason: 'answered', answers: ['b) JSON'] } }
+  })
+  preservedEnv.botResponses({
+    ...openHome,
+    'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV', 'needs_you') },
+    'item:11': { result: mockItem(gammaQuestion, 'home', 11, 'b) JSON', 'needs_you') },
+    send: sendOk
+  })
+  const preservedWorker = await mountWorker(fixtureWorker(preservedEnv.root), { host: preservedEnv.host })
+  try {
+    const view = await readAfterBotRefresh(preservedWorker)
+    const pending = [...(view.bot?.pending ?? [])].sort((a, b) => a.msgId.localeCompare(b.msgId))
+    assert.deepEqual(pending, [
+      { msgId: 'msg_alpha', state: 'respuesta_sin_confirmar', reason: 'respondida' },
+      { msgId: 'msg_beta', state: 'envio_sin_confirmar' },
+      { msgId: 'msg_gamma', state: 'rechazada', reason: 'respondida' }
+    ])
+    const retried = await preservedWorker.request('bot', { retry: 'msg_beta' })
+    assert.equal(retried.pending.some(row => row.msgId === 'msg_beta'), false)
+    assert.equal(commands(preservedEnv, 'handoff').some(call => call.args.includes('msg_beta')), true)
+  } finally {
+    await preservedWorker.deactivate()
+    preservedEnv.cleanup()
+  }
+})

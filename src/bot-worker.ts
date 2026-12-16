@@ -96,7 +96,8 @@ function issue(cause: unknown, operation: string) {
 
 function pendingMark(mark: Sent): BotStatus['pending'][number][] {
   const state = mark.answer === 'rechazada' || mark.answer === 'respuesta_sin_confirmar' ? mark.answer
-    : mark.state === 'envio_sin_confirmar' || mark.state === 'enviando' ? 'envio_sin_confirmar'
+    : (mark.state === 'envio_sin_confirmar' || mark.state === 'enviando') && mark.closedAt === undefined
+      ? 'envio_sin_confirmar'
       : mark.reason === 'opcion_invalida' && !mark.answer ? 'rechazada' : undefined
   return state ? [{ msgId: mark.msgId, state, ...(mark.reason && { reason: mark.reason }) }] : []
 }
