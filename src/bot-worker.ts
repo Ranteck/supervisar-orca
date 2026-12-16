@@ -28,26 +28,24 @@ function errnoCode(cause: unknown): string | undefined {
     ? cause.code : undefined
 }
 
-export async function readChannel(canalPath: string): Promise<{
-  channel: Channel | 'invalid'
-  defaulted: boolean
-  errorCode?: string
-}> {
+export async function readChannel(canalPath: string): Promise<
+  { channel: Channel; defaulted: boolean } | { channel: 'invalid'; errorCode: string }
+> {
   try {
     const info = await stat(canalPath)
     if (!info.isFile() || info.size > MAX_CANAL_BYTES) {
-      return { channel: 'invalid', defaulted: false, errorCode: 'invalid_channel_file' }
+      return { channel: 'invalid', errorCode: 'invalid_channel_file' }
     }
     const raw = await readFile(canalPath, 'utf8')
     const parsed = parseChannel(raw)
     if (parsed === 'invalid') {
-      return { channel: 'invalid', defaulted: false, errorCode: 'invalid_channel_content' }
+      return { channel: 'invalid', errorCode: 'invalid_channel_content' }
     }
     return { channel: parsed, defaulted: false }
   } catch (cause) {
     const code = errnoCode(cause)
     if (code === 'ENOENT') return { channel: 'panel', defaulted: true }
-    return { channel: 'invalid', defaulted: false, errorCode: code ?? 'channel_read_failed' }
+    return { channel: 'invalid', errorCode: code ?? 'channel_read_failed' }
   }
 }
 
@@ -175,6 +173,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     const retry = raw.retry === undefined ? undefined : identifier(raw.retry, /^msg_/)
     if (retry === undefined && raw.newChat !== true) return { refresh: false }
     const canal = await readChannel(canalPath)
+    if (canal.channel === 'invalid') {
+      throw new SourceError('leer canal', canal.errorCode, 'La elección de canal no es válida: pedile al supervisor que elija un canal (bot, telegram o panel).')
+    }
     if (canal.channel !== 'bot') {
       throw new SourceError('validar canal del bot', 'channel_not_bot', 'Solo podés hacer esto cuando el canal elegido es bot.')
     }
