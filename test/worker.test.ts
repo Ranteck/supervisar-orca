@@ -1561,6 +1561,23 @@ test('with open questions under panel, 60s polling forwards once after switching
   }
 })
 
+test('A7: with the bot chosen and no open Home, the channel status says the bot is not delivering until Home returns', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  env.botResponses({ 'page:': page(), chats: { error: 'not_found' } })
+  let worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await readAfterBotRefresh(worker)).channel, { kind: 'bot', delivering: false })
+    await worker.deactivate()
+
+    env.botResponses({ 'page:': page(), chats: chatList('home'), 'new-chat': sendOk, send: sendOk })
+    worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    assert.deepEqual((await readAfterBotRefresh(worker)).channel, { kind: 'bot' })
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
 test('two questions share the re-read Home and choices from distinct projects return to their own threads', async () => {
   const env = setupPanelEnv(undefined, false, true, { beta: true })
   env.botResponses({ ...openHome, 'after-restart': chatList('fresh') })

@@ -300,6 +300,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           return found
         } catch (cause) {
           homeFailure = issue(cause, 'orca bot chats')
+          if (lastChannel?.kind === 'bot') lastChannel = { kind: 'bot', delivering: false }
           return undefined
         }
       }

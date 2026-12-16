@@ -423,6 +423,11 @@ function ChannelWarning({ channel }: { channel: ChannelStatus }) {
       <Text>El servicio de Telegram lleva más de 3 min sin latido o no dejó latido. Las preguntas siguen disponibles acá.</Text>
     </Callout>
   }
+  if (channel.kind === 'bot' && channel.delivering === false) {
+    return <Callout tone="warning" title="El bot no está entregando">
+      <Text>No hay un Inicio abierto del bot en Orca. Las preguntas siguen disponibles acá.</Text>
+    </Callout>
+  }
   return null
 }
 

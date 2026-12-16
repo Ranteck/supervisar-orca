@@ -1167,6 +1167,16 @@ test('A4: bot pending items stay visible after switching channel, but unsent row
   } finally { ui.unmount() }
 })
 
+test('A7: warns that the bot is not delivering when the relay found no open Home', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot', delivering: false }, bot: { pending: [] } })
+  } }) })
+  try {
+    assert.equal(ui.find({ type: 'Callout', title: 'El bot no está entregando' })?.props.tone, 'warning')
+    assert.ok(ui.find(row(a)))
+  } finally { ui.unmount() }
+})
+
 test('requests a Home restart when bot channel is active and shows request errors', async () => {
   const requests: unknown[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {

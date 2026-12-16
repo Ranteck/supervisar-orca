@@ -49,7 +49,7 @@ export type Channel = 'panel' | 'bot' | 'telegram'
 
 export type ChannelStatus =
   | { kind: 'panel'; defaulted: boolean }
-  | { kind: 'bot' }
+  | { kind: 'bot'; delivering?: false }
   | { kind: 'telegram'; delivering: boolean }
   | { kind: 'invalid' }
 
