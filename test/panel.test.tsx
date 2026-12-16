@@ -1435,6 +1435,8 @@ test('REQ-9 identifies sending option by position, keeps it enabled without dupl
     assert.equal(sendingItems[0].disabled, false)
     assert.equal(ui.find({ type: 'ListItem', text: 'Misma opción' })?.disabled, true)
     assert.equal(ui.find(sendingButton), null)
+    assert.equal(ui.find({ type: 'Button', text: 'Sacando…' }), null)
+    assert.equal(ui.find(button('Ya resuelta'))?.disabled, true)
     const footerSend = ui.find({ type: 'Button', text: 'Enviar' })
     assert.ok(footerSend)
     assert.equal(footerSend.disabled, true)
@@ -1465,6 +1467,8 @@ test('REQ-9 identifies sending option by position, keeps it enabled without dupl
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.equal(ui2.findAll(sendingButton).length, 1)
     assert.equal(ui2.findAll({ type: 'ListItem', text: 'Enviando…' }).length, 0)
+    assert.equal(ui2.find({ type: 'Button', text: 'Sacando…' }), null)
+    assert.equal(ui2.find(button('Ya resuelta'))?.disabled, true)
     for (const opt of ui2.findAll({ type: 'ListItem', text: 'Misma opción' })) {
       assert.equal(opt.disabled, true)
     }
@@ -1515,6 +1519,8 @@ test('REQ-10 shows Puede que haya llegado on uncertain or timeout, keeps draft a
     callout = ui.find({ type: 'Callout', text: /Error definitivo\./ })
     assert.equal(callout?.props.title, 'No se envió')
     assert.equal(callout?.props.tone, 'danger')
+    assert.equal(/volver a enviar/i.test(callout?.text ?? ''), false)
+    assert.equal(callout?.text.includes('Ir a la pestaña'), false)
   } finally {
     ui.unmount()
   }
@@ -1586,16 +1592,19 @@ test('REQ-11 persists closed-elsewhere warning with draft until dismissed and ke
     const refreshingOwn = uiOwn.post('pendientes.changed', { ok: true })
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.ok(uiOwn.find(heading(a)))
-    assert.equal(uiOwn.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
+    assert.equal(uiOwn.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
     releaseSend()
     await Promise.all([sendingOwn, refreshingOwn])
-    assert.equal(uiOwn.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
+    assert.equal(uiOwn.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
 
     live = []
     await uiOwn.post('pendientes.changed', { ok: true })
     assert.equal(uiOwn.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
     assert.deepEqual(uiOwn.persisted.plugin.closedNotices ?? [], [])
-    const noDraftNotice = uiOwn.find({ type: 'Callout', text: 'Listo La pregunta de orq-msg_b se cerró en otro lado.' })
+    const noDraftNotice = uiOwn.find({
+      type: 'Callout',
+      text: 'Listo Enviado a orq-msg_a: «Propio». Ahora: orq-msg_b · 1 de 1. La pregunta de orq-msg_b se cerró en otro lado.'
+    })
     assert.equal(noDraftNotice?.props.tone, 'success')
     assert.equal(noDraftNotice?.props.title, 'Listo')
     await uiOwn.press({ type: 'IconButton', label: 'Actualizar' })
@@ -1995,7 +2004,7 @@ test('N7 sets descriptive Callout titles Listo, Se cerró en otro lado, and Saca
   }
 })
 
-test('N2 cuts list row titles at 90 chars on a word boundary with ellipsis without stopping at sentence ends, while keeping REQ-5 detail headings unchanged', async () => {
+test('N2 joins lines and cuts list row titles at 90 chars on a word boundary with ellipsis without stopping at sentence ends, while keeping REQ-5 detail headings unchanged', async () => {
   const affirmation = {
     ...second,
     msg_id: 'msg_n2_afirma',
@@ -2116,14 +2125,14 @@ test('N8 guides the user under Puede que haya llegado depending on whether the t
     let callout = ui.find({ type: 'Callout', text: /No hubo confirmación\./ })
     assert.equal(callout?.props.title, 'Puede que haya llegado')
     assert.ok(callout?.text.includes('Fijate en la pestaña si llegó antes de volver a enviar.'))
-    assert.equal(callout?.text.includes('Actualizá antes de volver a enviar.'), false)
+    assert.equal(callout?.text.includes('Volvé a Pendientes y actualizá: si ya no está, no la reenvíes.'), false)
 
     q = { ...first, terminal: null }
     await ui.post('pendientes.changed', { ok: true })
     await ui.press(button('Enviar'))
     callout = ui.find({ type: 'Callout', text: /No hubo confirmación\./ })
     assert.equal(callout?.props.title, 'Puede que haya llegado')
-    assert.ok(callout?.text.includes('Actualizá antes de volver a enviar.'))
+    assert.ok(callout?.text.includes('Volvé a Pendientes y actualizá: si ya no está, no la reenvíes.'))
     assert.equal(callout?.text.includes('Fijate en la pestaña'), false)
   } finally {
     ui.unmount()
@@ -2318,6 +2327,163 @@ test('REQ-6 away banner uses accent Box without wrap, keeps Volví disabled and 
   } finally {
     resolveBot?.()
     await Promise.allSettled([volviPending])
+    ui.unmount()
+  }
+})
+
+test('REQ-11 (A): closed question without draft or with whitespace-only draft shows Pregunta cerrada common notice without warning', async () => {
+  let questions = [a, b]
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => snapshot(questions)
+  } }) })
+  try {
+    await ui.press(row(a))
+    questions = [b]
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+    assert.equal(ui.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
+    const emptyDraftCallout = ui.find({ type: 'Callout', text: 'Pregunta cerrada La pregunta de orq-msg_a se cerró en otro lado.' })
+    assert.ok(emptyDraftCallout)
+    assert.equal(emptyDraftCallout.props.title, 'Pregunta cerrada')
+    assert.equal(emptyDraftCallout.props.tone, 'success')
+
+    await ui.press(row(b))
+    await ui.type(input, '   ')
+    questions = []
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    assert.equal(ui.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
+    assert.deepEqual(ui.persisted.plugin.closedNotices ?? [], [])
+    assert.equal((ui.persisted.plugin.drafts as Record<string, string> | undefined)?.[JSON.stringify(['demo', 'msg_b'])], undefined)
+    const spaceDraftCallout = ui.find({ type: 'Callout', text: 'Pregunta cerrada La pregunta de orq-msg_b se cerró en otro lado.' })
+    assert.ok(spaceDraftCallout)
+    assert.equal(spaceDraftCallout.props.title, 'Pregunta cerrada')
+    assert.equal(spaceDraftCallout.props.tone, 'success')
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-11 (B): closing the auto-advanced question without draft appends to the visible Listo notice instead of replacing it', async () => {
+  const q1 = { ...first, msg_id: 'msg_b1', orchestrator: 'orq-uno', question: '¿Primera?', options: ['a) Sí'], recommended: null, context: '' }
+  const q2 = { ...first, msg_id: 'msg_b2', orchestrator: 'orq-dos', question: '¿Segunda?', created_at: '2026-12-08T14:00:00Z', options: ['a) No'], recommended: null, context: '' }
+  let questions = [q1, q2]
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions }] }),
+    responder: () => ({ ok: true })
+  } }) })
+  try {
+    await ui.press({ type: 'ListItem', text: /¿Primera\?/ })
+    await ui.press({ type: 'ListItem', text: 'a) Sí' })
+    assert.ok(ui.find({ type: 'Heading', text: '¿Segunda?' }))
+    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí». Ahora: orq-dos · 1 de 1' }))
+
+    questions = []
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    const noticeCallout = ui.find({
+      type: 'Callout',
+      text: 'Listo Enviado a orq-uno: «a) Sí». Ahora: orq-dos · 1 de 1. La pregunta de orq-dos se cerró en otro lado.'
+    })
+    assert.ok(noticeCallout)
+    assert.equal(noticeCallout.props.title, 'Listo')
+    assert.equal(noticeCallout.props.tone, 'success')
+    assert.equal(ui.findAll({ type: 'Callout' }).filter(node => node.props.title === 'Pregunta cerrada').length, 0)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-6 (C): while Reiniciar chat del bot is in flight with away mode on, switch stays on and Guardando… does not appear', async () => {
+  let resolveRestart!: () => void
+  const restartGate = new Promise<void>(resolve => { resolveRestart = resolve })
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a]), bot: { away: true, thresholdMinutes: 10, pending: [] } }),
+    bot: async () => {
+      await restartGate
+      return { away: true, thresholdMinutes: 10, pending: [] }
+    }
+  } }) })
+  let restartPending: Promise<void> | undefined
+  try {
+    await ui.toggle(botCollapsible)
+    assert.equal(ui.valueOf(awaySwitch), true)
+
+    restartPending = ui.press(restartButton)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(ui.find(awaySwitch)?.props.checked, true)
+    assert.equal(ui.find(awaySwitch)?.disabled, true)
+    assert.equal(ui.find(backOnlineButton)?.disabled, true)
+    assert.equal(ui.find(restartButton)?.disabled, true)
+    assert.equal(ui.find({ type: 'Text', text: 'Guardando…' }), null)
+    assert.equal(ui.find({ type: 'Button', text: 'Guardando…' }), null)
+    assert.ok(ui.find({ type: 'Text', text: 'Fuera de la PC: las preguntas van al celular' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Al celular: al instante' }))
+
+    resolveRestart()
+    await restartPending
+    assert.equal(ui.find(awaySwitch)?.props.checked, true)
+    assert.equal(ui.find(awaySwitch)?.disabled, false)
+    assert.ok(ui.find({ type: 'Callout', text: /^Reinicio pedido:/ }))
+  } finally {
+    resolveRestart?.()
+    await Promise.allSettled([restartPending])
+    ui.unmount()
+  }
+})
+
+test('REQ-10 (D): uncertain delivery without an open tab tells user to return to Pendientes and refresh', async () => {
+  const closedTab = { ...first, msg_id: 'msg_no_tab', terminal: null }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [closedTab] }] }),
+    responder: () => ({ ok: false, uncertain: true, message: 'No hubo confirmación.' })
+  } }) })
+  try {
+    await ui.press({ type: 'ListItem', text: /¿Importamos/ })
+    await ui.press({ type: 'ListItem', text: 'a) CSV' })
+    const callout = ui.find({ type: 'Callout', text: /No hubo confirmación\./ })
+    assert.equal(callout?.props.title, 'Puede que haya llegado')
+    assert.equal(callout?.props.tone, 'warning')
+    assert.ok(callout?.text.includes('Volvé a Pendientes y actualizá: si ya no está, no la reenvíes.'))
+    assert.equal(callout?.text.includes('Actualizá antes de volver a enviar.'), false)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-11 (E): successful reply on a returning question clears its stale closedNotices warning', async () => {
+  let projects = [{ ...empty, id: 'alpha', name: 'alpha', questions: [a], conflicts: [] as typeof alpha.conflicts }]
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects }),
+    responder: () => ({ ok: true })
+  } }) })
+  try {
+    await ui.press(row(a))
+    await ui.type(input, 'Borrador que luego se envía')
+
+    projects = [{ ...empty, id: 'alpha', name: 'alpha', questions: [], conflicts: [] }]
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Callout', text: /Tu borrador no se envió: «Borrador que luego se envía»/ }))
+
+    const conflict = {
+      ...a,
+      answers: [
+        { text: 'a) CSV', origin: 'supervisor' as const, label: 'a' },
+        { text: 'b) JSON', origin: 'tab' as const, label: 'b' }
+      ]
+    }
+    projects = [{ ...empty, id: 'alpha', name: 'alpha', questions: [], conflicts: [conflict] }]
+    await ui.post('pendientes.changed', { ok: true })
+
+    await ui.press(row(a))
+    assert.equal(ui.valueOf(input), 'Borrador que luego se envía')
+    await ui.press(button('Enviar'))
+
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    assert.equal(ui.findAll({ type: 'Callout' }).find(node => node.props.title === 'Se cerró en otro lado'), undefined)
+    assert.equal(ui.find({ type: 'Callout', text: /Tu borrador no se envió/ }), null)
+    assert.deepEqual(ui.persisted.plugin.closedNotices ?? [], [])
+  } finally {
     ui.unmount()
   }
 })

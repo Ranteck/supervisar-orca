@@ -1,7 +1,7 @@
 import { atom, Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Field, Heading, IconButton, Input,
   KeyValue, List, ListItem, Markdown, plugin, read, RelativeTime, Row, Separator, set, Spinner, Stack,
   Switch, Text, Toolbar, update } from 'orca'
-import type { PanelContext, PluginRequests } from 'orca'
+import type { PanelContext, PluginRequests, Tone } from 'orca'
 import type { BotStatus, Conflict, ProjectView, Question, Reason, ReplyInput, Snapshot } from './protocol'
 
 type PanelQuestion = Question & { recommended?: number | null; options_text?: string }
@@ -25,7 +25,8 @@ const botOpen = atom(false)
 const selected = atom<{ id: string; at: number } | null>('selected', null, { persist: 'plugin' })
 const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
-const notice = atom<string | null>(null)
+type NoticeState = { title: string; tone: Tone; text: string }
+const notice = atom<NoticeState | null>(null)
 type ClosedNotice = { id: string; text: string }
 // Persisted so closed-elsewhere warnings keep their drafts across panel remounts; panel.check.ts seeds it.
 const closedNotices = atom<ClosedNotice[]>('closedNotices', [], { persist: 'plugin' })
@@ -82,7 +83,7 @@ async function refresh(signal: AbortSignal, requested = false) {
           form?.sending || form?.uncertain ||
           (prevEntry && read(sent).includes(sentKey(selectedId, prevEntry.conflict)))
         )
-        // Close only after a complete read where the project was not skipped and no own send is active or uncertain.
+        // Close only after a complete read where the project was not skipped and no own send (in flight, uncertain or acknowledged) explains the disappearance.
         if (snapshot.complete && projectPresent && !ownSend) {
           const draft = read(drafts)[selectedId] ?? ''
           const subject = prevEntry
@@ -92,6 +93,7 @@ async function refresh(signal: AbortSignal, requested = false) {
             const text = `${subject} ya no está en la cola. Tu borrador no se envió: «${draft}»`
             update(closedNotices, previous => [...previous.filter(item => item.id !== selectedId), { id: selectedId, text }])
           } else {
+            // Clear any stale warning from an earlier disappearance and any whitespace-only draft.
             update(closedNotices, previous =>
               previous.some(item => item.id === selectedId)
                 ? previous.filter(item => item.id !== selectedId)
@@ -103,7 +105,11 @@ async function refresh(signal: AbortSignal, requested = false) {
               delete next[selectedId]
               return next
             })
-            set(notice, `${subject} se cerró en otro lado.`)
+            const closedText = `${subject} se cerró en otro lado.`
+            update(notice, previous => previous
+              ? { ...previous, text: `${previous.text}${/[.!?]$/.test(previous.text) ? ' ' : '. '}${closedText}` }
+              : { title: 'Pregunta cerrada', tone: 'success', text: closedText }
+            )
           }
           update(forms, previous => {
             if (!(selectedId in previous)) return previous
@@ -207,6 +213,9 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     const index = oldEntries.findIndex(item => item.id === id)
     const nextEntry = index === -1 ? undefined : entries[index]
     update(sent, previous => [...previous, sentKey(id, entry.conflict)])
+    update(closedNotices, previous =>
+      previous.some(item => item.id === id) ? previous.filter(item => item.id !== id) : previous
+    )
     update(drafts, previous => {
       const next = { ...previous }
       delete next[id]
@@ -221,9 +230,13 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     const baseNotice = input.action === 'reply'
       ? `Enviado a ${entry.item.orchestrator}: «${input.body}»`
       : `Marcada como resuelta: «${title(entry.item.question, 90)}»`
-    set(notice, nextEntry
-      ? `${baseNotice}. Ahora: ${nextEntry.item.orchestrator} · ${index + 1} de ${entries.length}`
-      : baseNotice)
+    set(notice, {
+      title: 'Listo',
+      tone: 'success',
+      text: nextEntry
+        ? `${baseNotice}. Ahora: ${nextEntry.item.orchestrator} · ${index + 1} de ${entries.length}`
+        : baseNotice
+    })
   } catch (cause) {
     // Worker turns pre-attempt timeouts into action_failed, so a timeout here occurred after attempting delivery.
     const isTimeout = input.action === 'reply' && cause instanceof Error &&
@@ -257,6 +270,7 @@ function cleanDraft(value: string) {
   return safeSlice(collapsed, 500)
 }
 
+/** Truncate `text` to at most `max` chars, cut at the last space (mid-word if none) plus '…'; `consumed` is the cut offset in `text`. */
 function cutAtWord(text: string, max: number): { heading: string; consumed: number } {
   if (text.length <= max) return { heading: text, consumed: text.length }
   const slice = safeSlice(text, max - 1)
@@ -265,7 +279,7 @@ function cutAtWord(text: string, max: number): { heading: string; consumed: numb
   return { heading: prefix + '…', consumed: prefix.length }
 }
 
-/** Up to the first sentence end or line break, at most `max` chars cut at a word (or mid-word if no spaces); `consumed` is the offset in `text` where the remainder begins. */
+/** Up to the first line break or sentence end (., ?, ! after at least 14 chars; a period only before a capital, ¿, ¡ or at the end), then `cutAtWord` to at most `max` chars; `consumed` is the offset in `text` where the remainder begins. */
 function cutTitle(text: string, max: number): { heading: string; consumed: number } {
   const end = text.search(/\n|(?<=[\s\S]{14})(?:\.(?= [\p{Lu}¿¡]|$)|[?!](?=\s|$))/u)
   const headEnd = end === -1 ? text.length : (text[end] === '\n' ? end : end + 1)
@@ -275,6 +289,7 @@ function cutTitle(text: string, max: number): { heading: string; consumed: numbe
 }
 
 function title(question: string, max = 90) {
+  // Skip cutTitle here: a leading statement would hide the question (N2).
   return cutAtWord(question.replace(/\s+/g, ' ').trim(), max).heading
 }
 
@@ -288,8 +303,8 @@ function splitQuestion(question: string, max = 200): { heading: string; rest: st
 const isOld = (at: number) => Date.now() - at > DAY
 
 function Notice() {
-  const text = read(notice)
-  return text ? <Callout tone="success" title="Listo"><Text>{text}</Text></Callout> : null
+  const current = read(notice)
+  return current ? <Callout tone={current.tone} title={current.title}><Text>{current.text}</Text></Callout> : null
 }
 
 function ClosedNotices() {
@@ -384,6 +399,7 @@ function BotPending({ pending, entries }: { pending: BotStatus['pending']; entri
 
 function BotSettings({ bot }: { bot: BotStatus }) {
   const busy = read(botBusy)
+  const savingAway = read(botAwayPending) !== null
   const err = read(botError)
   const restart = read(botRestartNotice)
   const open = read(botOpen)
@@ -402,7 +418,7 @@ function BotSettings({ bot }: { bot: BotStatus }) {
       <Box border radius="md" padding="sm" gap="xs">
         <Switch label="Fuera de la PC" checked={read(botAwayPending) ?? bot.away} disabled={busy}
           onChange={away => controlBot({ away }, 'collapsible')} />
-        <Text muted size="sm">{busy ? 'Guardando…' : forwarding}</Text>
+        <Text muted size="sm">{savingAway ? 'Guardando…' : forwarding}</Text>
       </Box>
       <Row justify="end">
         <Button size="sm" variant="ghost" disabled={busy}
@@ -568,7 +584,7 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
       {error && <Callout tone={uncertain ? 'warning' : 'danger'} title={errorTitle}>
         <Stack gap="xs">
           <Text>{error}</Text>
-          {uncertain && <Text>{terminal === null ? 'Actualizá antes de volver a enviar.' : 'Fijate en la pestaña si llegó antes de volver a enviar.'}</Text>}
+          {uncertain && <Text>{terminal === null ? 'Volvé a Pendientes y actualizá: si ya no está, no la reenvíes.' : 'Fijate en la pestaña si llegó antes de volver a enviar.'}</Text>}
           {uncertain && <TabButton terminal={terminal} disabled={sending} onPress={focus} />}
         </Stack>
       </Callout>}
@@ -687,7 +703,7 @@ export default function Panel() {
     {snapshot?.bot?.away && <Box direction="row" gap="xs" align="center" justify="between"
       background="accent" radius="md" paddingX="sm" paddingY="xs">
       <Box grow minWidth={0}>
-        <Text size="sm">{read(botBusy) ? 'Guardando…' : 'Fuera de la PC: las preguntas van al celular'}</Text>
+        <Text size="sm">{read(botAwayPending) !== null ? 'Guardando…' : 'Fuera de la PC: las preguntas van al celular'}</Text>
       </Box>
       <Box shrink={false}>
         <Button size="sm" disabled={read(botBusy)} onPress={() => controlBot({ away: false }, 'top')}>Volví</Button>

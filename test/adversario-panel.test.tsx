@@ -387,7 +387,7 @@ test('REQ-11: complete read persists closed notice across reload until dismissed
   }
 })
 
-test('REQ-11: reopening panel after selected question closed while unmounted shows notice with or without draft', async () => {
+test('REQ-11: reopening panel after selected question closed while unmounted shows warning with draft or common notice without draft', async () => {
   const q1 = makeQuestion('msg_1', { question: '¿Primera?' })
   const q2 = makeQuestion('msg_2', { question: '¿Segunda?', created_at: '2026-12-10T11:00:00Z' })
   let live = [q1, q2]
@@ -437,9 +437,9 @@ test('REQ-11: reopening panel after selected question closed while unmounted sho
   try {
     assert.equal(closedNoticeCallout(reopenedNoDraft), null)
     assert.deepEqual(reopenedNoDraft.persisted.plugin.closedNotices ?? [], [])
-    const notice = reopenedNoDraft.find({ type: 'Callout', text: 'Listo La pregunta que tenías abierta se cerró en otro lado.' })
+    const notice = reopenedNoDraft.find({ type: 'Callout', text: 'Pregunta cerrada La pregunta que tenías abierta se cerró en otro lado.' })
     assert.equal(notice?.props.tone, 'success')
-    assert.equal(notice?.props.title, 'Listo')
+    assert.equal(notice?.props.title, 'Pregunta cerrada')
     await reopenedNoDraft.press({ type: 'ListItem', text: /¿Segunda\?/ })
     await reopenedNoDraft.press(backSel)
     assert.equal(reopenedNoDraft.find({ type: 'Callout', text: /se cerró en otro lado/ }), null)
@@ -609,9 +609,9 @@ test('REQ-11: closing the same question again without a draft removes its stale 
     assert.equal(closedNoticeCallout(ui), null)
     assert.deepEqual(ui.persisted.plugin.closedNotices, [])
     assert.equal((ui.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_1'])], undefined)
-    const notice = ui.find({ type: 'Callout', text: 'Listo La pregunta de orq-demo se cerró en otro lado.' })
+    const notice = ui.find({ type: 'Callout', text: 'Pregunta cerrada La pregunta de orq-demo se cerró en otro lado.' })
     assert.equal(notice?.props.tone, 'success')
-    assert.equal(notice?.props.title, 'Listo')
+    assert.equal(notice?.props.title, 'Pregunta cerrada')
   } finally {
     ui.unmount()
   }
