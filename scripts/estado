@@ -471,16 +471,24 @@ def debt(root):
         return None
     rows, invalid = [], []
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.startswith("|"):
+        if not line.strip().startswith("|"):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if cells[0] in ("Prioridad", "---"):
-            continue
-        if len(cells) != 8 or not cells[0].isdigit():
+        if cells[0] == "Prioridad" or all(
+                (core := cell.removeprefix(":").removesuffix(":")) and not core.strip("-") for cell in cells):
+            continue  # encabezado y separador (con alineación `:---:`)
+        try:
+            if len(cells) != 8:
+                raise ValueError
+            int(cells[0])  # la prioridad escrita debe ser un número aunque se recalcule
+            impact, risk, effort = (int(cell) for cell in cells[3:6])
+            if not all(1 <= value <= 5 for value in (impact, risk, effort)):
+                raise ValueError
+        except ValueError:
             invalid.append(number)
             continue
-        rows.append(dict(priority=int(cells[0]), item=cells[1], origin=cells[6], intent=cells[7]))
-    pending = sorted((row for row in rows if row.pop("intent") == "—"),
+        rows.append(dict(priority=(impact + risk) * (6 - effort), item=cells[1], origin=cells[6], intent=cells[7]))
+    pending = sorted((row for row in rows if row.pop("intent") in ("—", "")),
                      key=lambda row: -row["priority"])
     return dict(open=len(pending), top=pending[:3], invalid=invalid)
 
