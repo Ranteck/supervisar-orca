@@ -21,6 +21,7 @@ const error = atom('')
 const readAt = atom<number | null>(null)
 const fallenOpen = atom(false)
 const botOpen = atom(false)
+// Persist so folds survive remounts and Orca restarts; panel.check.ts seeds this atom and only readFoldedProjects reads it.
 const foldedProjects = atom<string[]>('foldedProjects', [], { persist: 'plugin' })
 // Named and persisted so a remounted panel keeps the open question; panel.check.ts seeds it.
 const selected = atom<{ id: string; at: number } | null>('selected', null, { persist: 'plugin' })
@@ -213,7 +214,10 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     const entries = expandedEntries(openEntries(read(view), nextResolved), folded)
     const oldEntries = openEntries(read(view), read(sent), entry)
     const oldIndex = oldEntries.findIndex(item => item.id === id)
-    const index = oldIndex === -1 ? -1 : expandedEntries(oldEntries.slice(0, oldIndex), folded).length
+    // Folded entries sit outside the expanded queue so resolving one starts at its head, while expanded ones keep their expanded-queue slot.
+    const index = folded.includes(entry.project.id)
+      ? 0
+      : oldIndex === -1 ? -1 : expandedEntries(oldEntries.slice(0, oldIndex), folded).length
     const nextEntry = index === -1 ? undefined : entries[index]
     update(sent, previous => [...previous, sentKey(id, entry.conflict)])
     update(closedNotices, previous =>
@@ -641,6 +645,7 @@ function openEntries(snapshot: Snapshot | null = read(view), resolved: string[] 
 }
 
 function readFoldedProjects() {
+  // Older or hand-edited data may have a different shape; unreadable state defaults to all expanded (REQ-3).
   const saved: unknown = read(foldedProjects)
   return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []
 }
@@ -651,6 +656,7 @@ function expandedEntries(entries: Entry[], folded: string[]) {
 
 function setProjectExpanded(projectId: string, expanded: boolean) {
   const folded = readFoldedProjects()
+  if (!expanded && folded.includes(projectId)) return
   set(foldedProjects, expanded ? folded.filter(id => id !== projectId) : [...folded, projectId])
 }
 
@@ -734,6 +740,7 @@ export default function Panel() {
     </Box>}
     {read(botError)?.place === 'top' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{read(botError)!.message}</Text></Callout>}
     {snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} />}
+    {/* Folded projects still have pending work, so an all-folded queue is not an empty state. */}
     {snapshot && entries.length === 0 && !partial && !read(error) &&
       <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />}
     {groups.filter(group => group.entries.length > 0).map(({ project, entries }) => {
