@@ -1147,6 +1147,26 @@ test('REQ-5 REQ-7 REQ-10 shows Avisos por line, hides away controls and channel 
   } finally { ui.unmount() }
 })
 
+test('A4: bot pending items stay visible after switching channel, but unsent rows and Reintentar need the bot channel', async () => {
+  let channel: import('../src/protocol').ChannelStatus = { kind: 'telegram', delivering: true }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a]), channel, bot: { pending: [
+      { msgId: 'msg_a', state: 'rechazada', reason: 'respondida' },
+      { msgId: 'msg_other', state: 'envio_sin_confirmar' }
+    ] } })
+  } }) })
+  try {
+    assert.equal(ui.find({ type: 'Callout', title: 'El bot necesita que revises 1 pregunta' })?.props.tone, 'warning')
+    assert.equal(ui.find(retryBotButton), null)
+    assert.equal(ui.find(botCollapsible), null)
+
+    channel = { kind: 'bot' }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Callout', title: 'El bot necesita que revises 2 preguntas' }))
+    assert.ok(ui.find(retryBotButton))
+  } finally { ui.unmount() }
+})
+
 test('requests a Home restart when bot channel is active and shows request errors', async () => {
   const requests: unknown[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {

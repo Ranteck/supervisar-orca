@@ -366,7 +366,9 @@ async function controlBot(input: PluginRequests['bot']['input'], place: 'top' | 
   }
 }
 
-function BotPending({ pending, entries }: { pending: BotStatus['pending']; entries: Entry[] }) {
+function BotPending({ pending: all, entries, isBot }: { pending: BotStatus['pending']; entries: Entry[]; isBot: boolean }) {
+  // After a channel switch old items are still answered (REQ-6), but unsent ones cannot be retried.
+  const pending = isBot ? all : all.filter(item => item.state !== 'envio_sin_confirmar')
   if (pending.length === 0) return null
   const busy = read(botBusy)
   const retryItems = pending.filter(item => item.state === 'envio_sin_confirmar')
@@ -741,7 +743,7 @@ export default function Panel() {
     </Callout>}
     {snapshot?.channel && <ChannelWarning channel={snapshot.channel} />}
     {isBotChannel && read(botError)?.place === 'top' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{read(botError)!.message}</Text></Callout>}
-    {isBotChannel && snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} />}
+    {snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} isBot={isBotChannel} />}
     {/* Folded projects still have pending work, so an all-folded queue is not an empty state. */}
     {snapshot && entries.length === 0 && !partial && !read(error) &&
       <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />}
