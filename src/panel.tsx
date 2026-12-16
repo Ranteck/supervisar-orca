@@ -108,7 +108,7 @@ async function refresh(signal: AbortSignal, requested = false) {
             const closedText = `${subject} se cerró en otro lado.`
             update(notice, previous => previous
               ? { ...previous, text: `${previous.text}${/[.!?]$/.test(previous.text) ? ' ' : '. '}${closedText}` }
-              : { title: 'Pregunta cerrada', tone: 'success', text: closedText }
+              : { title: 'Pregunta cerrada', tone: 'neutral', text: closedText }
             )
           }
           update(forms, previous => {

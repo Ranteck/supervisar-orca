@@ -438,7 +438,7 @@ test('REQ-11: reopening panel after selected question closed while unmounted sho
     assert.equal(closedNoticeCallout(reopenedNoDraft), null)
     assert.deepEqual(reopenedNoDraft.persisted.plugin.closedNotices ?? [], [])
     const notice = reopenedNoDraft.find({ type: 'Callout', text: 'Pregunta cerrada La pregunta que tenías abierta se cerró en otro lado.' })
-    assert.equal(notice?.props.tone, 'success')
+    assert.equal(notice?.props.tone, 'neutral')
     assert.equal(notice?.props.title, 'Pregunta cerrada')
     await reopenedNoDraft.press({ type: 'ListItem', text: /¿Segunda\?/ })
     await reopenedNoDraft.press(backSel)
@@ -610,7 +610,7 @@ test('REQ-11: closing the same question again without a draft removes its stale 
     assert.deepEqual(ui.persisted.plugin.closedNotices, [])
     assert.equal((ui.persisted.plugin.drafts as Record<string, string>)[JSON.stringify(['alpha', 'msg_1'])], undefined)
     const notice = ui.find({ type: 'Callout', text: 'Pregunta cerrada La pregunta de orq-demo se cerró en otro lado.' })
-    assert.equal(notice?.props.tone, 'success')
+    assert.equal(notice?.props.tone, 'neutral')
     assert.equal(notice?.props.title, 'Pregunta cerrada')
   } finally {
     ui.unmount()

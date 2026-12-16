@@ -2345,7 +2345,7 @@ test('REQ-11 (A): closed question without draft or with whitespace-only draft sh
     const emptyDraftCallout = ui.find({ type: 'Callout', text: 'Pregunta cerrada La pregunta de orq-msg_a se cerró en otro lado.' })
     assert.ok(emptyDraftCallout)
     assert.equal(emptyDraftCallout.props.title, 'Pregunta cerrada')
-    assert.equal(emptyDraftCallout.props.tone, 'success')
+    assert.equal(emptyDraftCallout.props.tone, 'neutral')
 
     await ui.press(row(b))
     await ui.type(input, '   ')
@@ -2358,7 +2358,7 @@ test('REQ-11 (A): closed question without draft or with whitespace-only draft sh
     const spaceDraftCallout = ui.find({ type: 'Callout', text: 'Pregunta cerrada La pregunta de orq-msg_b se cerró en otro lado.' })
     assert.ok(spaceDraftCallout)
     assert.equal(spaceDraftCallout.props.title, 'Pregunta cerrada')
-    assert.equal(spaceDraftCallout.props.tone, 'success')
+    assert.equal(spaceDraftCallout.props.tone, 'neutral')
   } finally {
     ui.unmount()
   }
