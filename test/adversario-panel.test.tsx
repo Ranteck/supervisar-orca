@@ -82,18 +82,19 @@ test('REQ-2 REQ-9: double tap while in flight sends once, and taps at 999 ms vs 
   let inFlight: Promise<void> | undefined
   try {
     await ui.press({ type: 'ListItem', text: /¿Primera\?/ })
-    const optA = { type: 'Button', text: 'a) Sí' }
+    const optA = { type: 'ListItem', text: /^a\) Sí/ }
 
     inFlight = ui.press(optA)
     await new Promise<void>(resolve => setImmediate(resolve))
-    const sendingBtn = ui.find(sendingSel)
-    assert.ok(sendingBtn)
-    assert.equal(sendingBtn.disabled, false)
-    assert.equal(ui.find({ type: 'Button', text: 'b) No' })?.disabled, true)
+    const sendingOpt = ui.find({ type: 'ListItem', text: 'Enviando…' })
+    assert.ok(sendingOpt)
+    assert.equal(sendingOpt.disabled, false)
+    assert.equal(ui.find({ type: 'ListItem', text: 'b) No' })?.disabled, true)
+    assert.equal(ui.find(sendingSel), null)
     assert.equal(ui.find(sendSel)?.disabled, true)
 
     // Second tap on the enabled option while still sending must not trigger a duplicate send.
-    const secondTap = ui.press(sendingSel)
+    const secondTap = ui.press({ type: 'ListItem', text: 'Enviando…' })
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.equal(replies.length, 1)
 
@@ -153,10 +154,11 @@ test('REQ-9: sending a draft matching an option text marks only footer Enviar as
 
     const sendingButtons = ui.findAll(sendingSel)
     assert.equal(sendingButtons.length, 1)
-    const optionButtons = ui.findAll({ type: 'Button', text: 'a) Sí' })
-    assert.equal(optionButtons.length, 2)
-    assert.equal(optionButtons[0].disabled, true)
-    assert.equal(optionButtons[1].disabled, true)
+    assert.equal(ui.findAll({ type: 'ListItem', text: 'Enviando…' }).length, 0)
+    const optionItems = ui.findAll({ type: 'ListItem', text: /^a\) Sí/ })
+    assert.equal(optionItems.length, 2)
+    assert.equal(optionItems[0].disabled, true)
+    assert.equal(optionItems[1].disabled, true)
 
     release()
     await pending
@@ -192,19 +194,19 @@ test('REQ-2: manual navigation clears the 1 s guard and answering the last queue
   Date.now = () => now
   try {
     await ui.press({ type: 'ListItem', text: /¿Uno\?/ })
-    await ui.press({ type: 'Button', text: 'a) Sí' })
+    await ui.press({ type: 'ListItem', text: /^a\) Sí/ })
     assert.ok(ui.find({ type: 'Heading', text: '¿Dos?' }))
 
     // Manual navigation (Next then Prev) within 0 ms resets autoAdvancedAt.
     await ui.press(nextSel)
     await ui.press(prevSel)
-    await ui.press({ type: 'Button', text: 'b) No' })
+    await ui.press({ type: 'ListItem', text: 'b) No' })
     assert.equal(replies.length, 2)
     assert.ok(ui.find({ type: 'Heading', text: '¿Tres?' }))
 
     // Answering the last remaining item (after 1 s guard elapses) returns to list with destination notice.
     now += 1000
-    await ui.press({ type: 'Button', text: 'a) Sí' })
+    await ui.press({ type: 'ListItem', text: /^a\) Sí/ })
     assert.equal(replies.length, 3)
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
     const notice = ui.find({ type: 'Callout', text: 'Enviado a orq-gamma: «a) Sí»' })
@@ -215,7 +217,7 @@ test('REQ-2: manual navigation clears the 1 s guard and answering the last queue
     current = [q4]
     await ui.post('pendientes.changed', { ok: true })
     await ui.press({ type: 'ListItem', text: /¿Cuatro\?/ })
-    await ui.press({ type: 'Button', text: 'a) Sí' })
+    await ui.press({ type: 'ListItem', text: /^a\) Sí/ })
     assert.equal(replies.length, 4)
   } finally {
     Date.now = realNow
@@ -249,7 +251,7 @@ test('REQ-10: uncertain responder result preserves draft on option tap, survives
     await ui.type(inputSel, 'Borrador importante')
 
     // Uncertain result after touching an option must keep the draft and stay on q1.
-    await ui.press({ type: 'Button', text: 'a) Sí' })
+    await ui.press({ type: 'ListItem', text: /^a\) Sí/ })
     let callout = ui.find({ type: 'Callout', text: /Entrega sin confirmar\./ })
     assert.equal(callout?.props.title, 'Puede que haya llegado')
     assert.equal(callout?.props.tone, 'warning')
@@ -799,7 +801,7 @@ test('REQ-12: preserves project order on equal timestamps and reorders cleanly w
     assert.deepEqual(ui.findAll({ type: 'List' }).map(node => node.label), ['alpha', 'beta'])
     await ui.press({ type: 'ListItem', text: /Primero P1/ })
     assert.ok(ui.find({ text: '1 / 3' }))
-    await ui.press({ type: 'Button', text: 'a) Sí' })
+    await ui.press({ type: 'ListItem', text: /^a\) Sí/ })
     // After p1q1 is answered, alpha's oldest is 12:00 while beta's is 10:00 -> beta moves first.
     assert.ok(ui.find({ type: 'Heading', text: 'Primero P2' }))
     assert.ok(ui.find({ text: '1 / 2' }))

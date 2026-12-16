@@ -507,33 +507,35 @@ function Detail({ entries, index }: { entries: Entry[]; index: number }) {
       </Stack>}
       <Notice />
       {item.options.length ? <Field label={`Elegí una: se envía a ${item.orchestrator} al instante`}>
-        <Stack gap="xs" align="stretch">{item.options.map((option, i) => {
-          const label = optionLabels[i]
-          const matchedAnswers = conflict && label !== null
-            ? conflict.answers.filter(a => a.label?.toLowerCase() === label)
-            : []
-          const plainOrigins = [...new Set(matchedAnswers
-            .filter(a => isPlainOptionAnswer(a.text, option, label!))
-            .map(a => originLabel[a.origin]))]
-          const chosenBy = plainOrigins.length ? 'Elegida por ' + formatOriginList(plainOrigins) : ''
-          const detailedAnswers = matchedAnswers.filter(a => !isPlainOptionAnswer(a.text, option, label!))
-          const sendingThis = sending && source === i
-          return <Stack key={`${id}:${i}`} gap="none" align="stretch">
-            <Button variant="outline"
+        <Box border radius="md">
+          <List label="Opciones: elegir una la envía">{item.options.map((option, i) => {
+            const label = optionLabels[i]
+            const matchedAnswers = conflict && label !== null
+              ? conflict.answers.filter(a => a.label?.toLowerCase() === label)
+              : []
+            const plainOrigins = [...new Set(matchedAnswers
+              .filter(a => isPlainOptionAnswer(a.text, option, label!))
+              .map(a => originLabel[a.origin]))]
+            const chosenBy = plainOrigins.length ? 'Elegida por ' + formatOriginList(plainOrigins) : ''
+            const detailedAnswers = matchedAnswers.filter(a => !isPlainOptionAnswer(a.text, option, label!))
+            const sendingThis = sending && source === i
+            return <ListItem key={`${id}:${i}`}
               icon={i === item.recommended ? 'star' : undefined}
               disabled={sending && !sendingThis}
               onPress={() => send(option, i)}>
-              {sendingThis ? 'Enviando…' : option}
-            </Button>
-            {(i === item.recommended || chosenBy || detailedAnswers.length > 0) && !sendingThis && <Row gap="xs" align="center" wrap>
-              {i === item.recommended && <Text muted size="sm">Recomendada</Text>}
-              {chosenBy && <Text size="sm" tone="warning">{chosenBy}</Text>}
-              {detailedAnswers.map((a, idx) =>
-                <Text key={idx} size="sm" tone="warning">{`Elegida por ${originLabel[a.origin]}: «${a.text.trim()}»`}</Text>
-              )}
-            </Row>}
-          </Stack>
-        })}</Stack>
+              <Box gap="xs" grow minWidth={0}>
+                <Text>{sendingThis ? 'Enviando…' : option}</Text>
+                {(i === item.recommended || chosenBy || detailedAnswers.length > 0) && !sendingThis && <Row gap="xs" align="center" wrap>
+                  {i === item.recommended && <Text muted size="sm">Recomendada</Text>}
+                  {chosenBy && <Text size="sm" tone="warning">{chosenBy}</Text>}
+                  {detailedAnswers.map((a, idx) =>
+                    <Text key={idx} size="sm" tone="warning">{`Elegida por ${originLabel[a.origin]}: «${a.text.trim()}»`}</Text>
+                  )}
+                </Row>}
+              </Box>
+            </ListItem>
+          })}</List>
+        </Box>
       </Field> : item.options_text && <Text>{item.options_text}</Text>}
     </Box>
     <Box shrink={false} gap="xs">
