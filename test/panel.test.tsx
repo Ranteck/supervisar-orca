@@ -886,7 +886,7 @@ test('shows away mode from the worker and sends both toggle values from the list
     assert.equal(ui.find(botCollapsible)?.props.open, false)
     await ui.toggle(botCollapsible)
     assert.equal(ui.valueOf(awaySwitch), false)
-    assert.ok(ui.find({ text: 'Al celular: al instante' }))
+    assert.ok(ui.find({ text: 'Al celular: al instante, también con esto apagado' }))
     await ui.toggle(awaySwitch)
     assert.equal(ui.valueOf(awaySwitch), true)
     assert.ok(ui.find({ text: 'Fuera de la PC: las preguntas van al celular' }))
@@ -1720,7 +1720,7 @@ test('REQ-6 keeps bot controls out of top when away is false and shows threshold
 
     await ui.toggle(botCollapsible)
     assert.ok(ui.find(awaySwitch))
-    assert.ok(ui.find({ text: 'Al celular: al instante' }))
+    assert.ok(ui.find({ text: 'Al celular: al instante, también con esto apagado' }))
 
     threshold = 10
     await ui.post('pendientes.changed', { ok: true })
@@ -2045,7 +2045,7 @@ test('N2 cuts list row titles at 90 chars on a word boundary with ellipsis witho
   }
 })
 
-test('N6 shows Sacando… during Ya resuelta and Guardando… on Volví and forwarding text while botBusy', async () => {
+test('N6 shows Sacando… during Ya resuelta and Guardando… in away banner and forwarding text while botBusy', async () => {
   let resolveResponder!: () => void
   const responderGate = new Promise<void>(resolve => { resolveResponder = resolve })
   let resolveBot!: () => void
@@ -2067,16 +2067,21 @@ test('N6 shows Sacando… during Ya resuelta and Guardando… on Volví and forw
     assert.ok(ui.find({ text: 'Al celular: al instante' }))
     botPending = ui.press(backOnlineButton)
     await new Promise<void>(resolve => setImmediate(resolve))
-    const savingButtons = ui.findAll({ type: 'Button', text: 'Guardando…' })
-    assert.equal(savingButtons.length, 1)
-    assert.equal(savingButtons[0].disabled, true)
-    assert.equal(ui.find(backOnlineButton), null)
-    assert.equal(ui.find({ type: 'Text', text: 'Guardando…' })?.props.muted, true)
+    const volvi = ui.find(backOnlineButton)
+    assert.ok(volvi)
+    assert.equal(volvi.disabled, true)
+    assert.equal(ui.find({ type: 'Button', text: 'Guardando…' }), null)
+    const savingTexts = ui.findAll({ type: 'Text', text: 'Guardando…' })
+    assert.equal(savingTexts.length, 2)
+    assert.equal(savingTexts[0].props.muted, undefined)
+    assert.equal(savingTexts[1].props.muted, true)
+    assert.equal(ui.find({ text: 'Fuera de la PC: las preguntas van al celular' }), null)
     assert.equal(ui.find({ text: 'Al celular: al instante' }), null)
     resolveBot()
     await botPending
-    assert.ok(ui.find({ text: 'Al celular: al instante' }))
-    assert.equal(ui.find({ type: 'Button', text: 'Guardando…' }), null)
+    assert.equal(ui.find(backOnlineButton), null)
+    assert.ok(ui.find({ text: 'Al celular: al instante, también con esto apagado' }))
+    assert.equal(ui.find({ type: 'Text', text: 'Guardando…' }), null)
 
     await ui.press(row(a))
     await ui.press(button('Ya resuelta'))
@@ -2159,6 +2164,160 @@ test('REQ-12 puts the last project first when it holds the oldest question', asy
     await ui.press({ type: 'ListItem', text: /Más vieja/ })
     assert.ok(ui.find({ text: '1 / 2' }))
   } finally {
+    ui.unmount()
+  }
+})
+
+test('N6 keeps the toggled Switch value while the bot request is in flight and reverts on failure', async () => {
+  let away = false
+  let settleBot!: { resolve: (value: BotStatus) => void; reject: (cause: Error) => void }
+  const nextGate = () => new Promise<BotStatus>((resolve, reject) => { settleBot = { resolve, reject } })
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a]), bot: { away, thresholdMinutes: 10, pending: [] } }),
+    bot: () => nextGate()
+  } }) })
+  let togglePending: Promise<void> | undefined
+  try {
+    await ui.toggle(botCollapsible)
+    assert.equal(ui.valueOf(awaySwitch), false)
+
+    togglePending = ui.toggle(awaySwitch)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(ui.find(awaySwitch)?.disabled, true)
+    assert.equal(ui.find(awaySwitch)?.props.checked, true)
+    assert.ok(ui.find({ type: 'Text', text: 'Guardando…' }))
+
+    settleBot.reject(new Error('Sin respuesta del bot.'))
+    await togglePending
+    assert.equal(ui.valueOf(awaySwitch), false)
+    assert.equal(ui.find(awaySwitch)?.disabled, false)
+    assert.ok(ui.find({ type: 'Callout', text: /Sin respuesta del bot\./ }))
+
+    togglePending = ui.toggle(awaySwitch)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(ui.find(awaySwitch)?.props.checked, true)
+    away = true
+    settleBot.resolve({ away: true, thresholdMinutes: 10, pending: [] })
+    await togglePending
+    assert.equal(ui.valueOf(awaySwitch), true)
+
+    togglePending = ui.toggle(awaySwitch)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(ui.find(awaySwitch)?.disabled, true)
+    assert.equal(ui.find(awaySwitch)?.props.checked, false)
+    settleBot.reject(new Error('No pudo volver.'))
+    await togglePending
+    assert.equal(ui.valueOf(awaySwitch), true)
+    assert.ok(ui.find({ type: 'Callout', text: /No pudo volver\./ }))
+  } finally {
+    settleBot?.reject(new Error('cleanup'))
+    await Promise.allSettled([togglePending])
+    ui.unmount()
+  }
+})
+
+test('REQ-6 shows Bot del celular description only when closed (threshold 0 and 10) and frames Switch and Restart', async () => {
+  let botState: BotStatus = { away: false, thresholdMinutes: 0, pending: [] }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a]), bot: botState })
+  } }) })
+  try {
+    assert.equal(ui.find(botCollapsible)?.props.open, false)
+    assert.equal(ui.find(botCollapsible)?.props.description, 'Al celular: al instante')
+
+    botState = { away: false, thresholdMinutes: 10, pending: [] }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(ui.find(botCollapsible)?.props.description, 'Al celular: las que esperan más de 10 min')
+
+    await ui.toggle(botCollapsible)
+    assert.equal(ui.find(botCollapsible)?.props.open, true)
+    assert.equal(ui.find(botCollapsible)?.props.description, undefined)
+    assert.ok(ui.find({ type: 'Text', text: 'Al celular: las que esperan más de 10 min' }))
+
+    const switchBox = ui.findAll({ type: 'Box' }).find(node => node.props.border === true)
+    assert.ok(switchBox)
+    assert.equal(switchBox.props.radius, 'md')
+    assert.equal(switchBox.props.padding, 'sm')
+    assert.equal(switchBox.props.gap, 'xs')
+    type BoxTree = { type: string; props?: Record<string, unknown>; children?: Array<BoxTree | string> }
+    const tree = ui.tree() as BoxTree
+    const collNode = tree.children?.find((node): node is BoxTree => typeof node !== 'string' && node.type === 'Collapsible')
+    const stackNode = collNode?.children?.[0] as BoxTree | undefined
+    const switchFrame = stackNode?.children?.[0] as BoxTree | undefined
+    assert.equal(switchFrame?.type, 'Box')
+    assert.equal((switchFrame?.children?.[0] as BoxTree | undefined)?.type, 'Switch')
+    assert.equal((switchFrame?.children?.[1] as BoxTree | undefined)?.type, 'Text')
+
+    const restartRow = ui.find({ type: 'Row', text: 'Reiniciar chat del bot' })
+    assert.equal(restartRow?.props.justify, 'end')
+    assert.equal(ui.find(restartButton)?.props.variant, 'ghost')
+    assert.equal(ui.find(restartButton)?.props.icon, undefined)
+
+    await ui.toggle(botCollapsible)
+    assert.equal(ui.find(botCollapsible)?.props.description, 'Al celular: las que esperan más de 10 min')
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-6 away banner uses accent Box without wrap, keeps Volví disabled and shows Guardando… in text while saving', async () => {
+  let resolveBot!: () => void
+  const botGate = new Promise<void>(resolve => { resolveBot = resolve })
+  let away = true
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a]), bot: { away, thresholdMinutes: 10, pending: [] } }),
+    bot: async input => {
+      await botGate
+      away = input.away ?? away
+      return { away, thresholdMinutes: 10, pending: [] }
+    }
+  } }) })
+  let volviPending: Promise<void> | undefined
+  try {
+    assert.equal(ui.find(botCollapsible)?.props.open, false)
+    assert.equal(ui.find(botCollapsible)?.props.description, 'Al celular: al instante')
+
+    type TreeNode = { type: string; props?: Record<string, unknown>; children?: Array<TreeNode | string> }
+    const tree = ui.tree() as TreeNode
+    const bannerNode = tree.children?.find((node): node is TreeNode =>
+      typeof node !== 'string' && node.type === 'Box' && node.props?.background === 'accent'
+    )
+    assert.ok(bannerNode)
+    assert.equal(bannerNode.props?.direction, 'row')
+    assert.equal(bannerNode.props?.align, 'center')
+    assert.equal(bannerNode.props?.justify, 'between')
+    assert.equal(bannerNode.props?.radius, 'md')
+    assert.equal(bannerNode.props?.paddingX, 'sm')
+    assert.equal(bannerNode.props?.paddingY, 'xs')
+    assert.equal(bannerNode.props?.wrap, undefined)
+
+    const textBox = bannerNode.children?.[0] as TreeNode | undefined
+    const buttonBox = bannerNode.children?.[1] as TreeNode | undefined
+    assert.equal(textBox?.type, 'Box')
+    assert.equal(textBox?.props?.grow, true)
+    assert.equal(textBox?.props?.minWidth, 0)
+    assert.equal((textBox?.children?.[0] as TreeNode | undefined)?.children?.[0], 'Fuera de la PC: las preguntas van al celular')
+    assert.equal(buttonBox?.type, 'Box')
+    assert.equal(buttonBox?.props?.shrink, false)
+    assert.equal((buttonBox?.children?.[0] as TreeNode | undefined)?.children?.[0], 'Volví')
+
+    volviPending = ui.press(backOnlineButton)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const volvi = ui.find(backOnlineButton)
+    assert.ok(volvi)
+    assert.equal(volvi.disabled, true)
+    assert.equal(ui.find({ type: 'Button', text: 'Guardando…' }), null)
+    assert.ok(ui.find({ type: 'Text', text: 'Guardando…' }))
+    assert.equal(ui.find({ text: 'Fuera de la PC: las preguntas van al celular' }), null)
+
+    resolveBot()
+    await volviPending
+    assert.equal(ui.find(backOnlineButton), null)
+    assert.equal(ui.find({ type: 'Text', text: 'Guardando…' }), null)
+    assert.equal(ui.find(botCollapsible)?.props.description, 'Al celular: las que esperan más de 10 min')
+  } finally {
+    resolveBot?.()
+    await Promise.allSettled([volviPending])
     ui.unmount()
   }
 })

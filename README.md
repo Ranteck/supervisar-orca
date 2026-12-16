@@ -70,14 +70,16 @@ orca plugin check . --json
 
 ## Preguntas en el celular
 
-Debajo de la lista, en el plegable **Bot del celular**, están el interruptor **Fuera de la PC**
+Debajo de la lista, en el plegable **Bot del celular** (cerrado resume **Al celular: al
+instante** o **Al celular: las que esperan más de n min**), están el interruptor **Fuera de la PC**
 (arranca apagado y se guarda al reiniciar Orca) y **Reiniciar chat del bot**. Junto al
-interruptor, el panel muestra cuándo reenvía: encendido o con el **Umbral del bot (minutos)**
-(`botThresholdMinutes`) en `0` (valor por defecto), dice **Al celular: al instante**; apagado con
-un umbral `n` mayor que cero, **Al celular: las que esperan más de n min**. Cuando **Fuera de la
-PC** está encendido, arriba de la lista aparece una línea con el botón **Volví** para apagarlo. En
-**Configuración → Plugins → Supervisar** podés cambiar ese umbral y el **Nombre del bot** (`botName`),
-que por defecto es `Supervisor`.
+interruptor, el panel muestra cuándo reenvía: encendido dice **Al celular: al instante**; apagado
+con el **Umbral del bot (minutos)** (`botThresholdMinutes`) en `0` (valor por defecto), **Al
+celular: al instante, también con esto apagado**; y con un umbral `n` mayor que cero, **Al
+celular: las que esperan más de n min**. Cuando **Fuera de la PC** está encendido, arriba de la
+lista aparece una línea con el botón **Volví** para apagarlo. En **Configuración → Plugins →
+Supervisar** podés cambiar ese umbral y el **Nombre del bot** (`botName`), que por defecto es
+`Supervisor`.
 
 Las preguntas llegan al Inicio del bot, sin abrir pestañas nuevas, y aparecen en **Te necesita**
 en la app de Orca. Respondé tocando el botón de la opción. Escribir en el ítem no cuenta como

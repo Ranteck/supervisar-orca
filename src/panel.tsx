@@ -41,6 +41,7 @@ type ReplyForm = {
 }
 const forms = atom<Record<string, ReplyForm>>({})
 const botBusy = atom(false)
+const botAwayPending = atom<boolean | null>(null)
 type BotErrorState = { message: string; place: 'top' | 'collapsible' }
 const botError = atom<BotErrorState | null>(null)
 const botRestartNotice = atom<string | null>(null)
@@ -325,6 +326,7 @@ const botReasons: Record<Reason, string> = {
 async function controlBot(input: PluginRequests['bot']['input'], place: 'top' | 'collapsible') {
   if (read(botBusy)) return
   set(botBusy, true)
+  set(botAwayPending, typeof input.away === 'boolean' ? input.away : null)
   set(botError, null)
   if (input.newChat) set(botRestartNotice, null)
   try {
@@ -340,6 +342,7 @@ async function controlBot(input: PluginRequests['bot']['input'], place: 'top' | 
     })
     if (place === 'collapsible') set(botOpen, true)
   } finally {
+    set(botAwayPending, null)
     set(botBusy, false)
   }
 }
@@ -384,19 +387,24 @@ function BotSettings({ bot }: { bot: BotStatus }) {
   const err = read(botError)
   const restart = read(botRestartNotice)
   const open = read(botOpen)
-  const forwarding = bot.away || bot.thresholdMinutes <= 0
+  const thresholdSummary = bot.away || bot.thresholdMinutes <= 0
     ? 'Al celular: al instante'
     : `Al celular: las que esperan más de ${bot.thresholdMinutes} min`
-  return <Collapsible title="Bot del celular" open={open} onChange={next => {
+  const forwarding = !bot.away && bot.thresholdMinutes <= 0
+    ? 'Al celular: al instante, también con esto apagado'
+    : thresholdSummary
+  return <Collapsible title="Bot del celular" description={open ? undefined : thresholdSummary} open={open} onChange={next => {
     set(notice, null)
     if (!next) set(botRestartNotice, null)
     set(botOpen, next)
   }}>
     {open && <Stack gap="xs">
-      <Switch label="Fuera de la PC" checked={bot.away} disabled={busy}
-        onChange={away => controlBot({ away }, 'collapsible')} />
-      <Text muted size="sm">{busy ? 'Guardando…' : forwarding}</Text>
-      <Row>
+      <Box border radius="md" padding="sm" gap="xs">
+        <Switch label="Fuera de la PC" checked={read(botAwayPending) ?? bot.away} disabled={busy}
+          onChange={away => controlBot({ away }, 'collapsible')} />
+        <Text muted size="sm">{busy ? 'Guardando…' : forwarding}</Text>
+      </Box>
+      <Row justify="end">
         <Button size="sm" variant="ghost" disabled={busy}
           tooltip="El bot empieza un chat nuevo para renovar su contexto cuando ninguna pregunta espera su ítem; las abiertas del chat anterior se siguen respondiendo."
           onPress={() => controlBot({ newChat: true }, 'collapsible')}>Reiniciar chat del bot</Button>
@@ -676,12 +684,15 @@ export default function Panel() {
         {failed.map(project => <Text key={project.id}>{project.name} · {project.error}</Text>)}
       </Stack>
     </Callout>}
-    {snapshot?.bot?.away && <Row gap="xs" align="center" justify="between" wrap>
-      <Text size="sm">Fuera de la PC: las preguntas van al celular</Text>
-      <Button size="sm" disabled={read(botBusy)} onPress={() => controlBot({ away: false }, 'top')}>
-        {read(botBusy) ? 'Guardando…' : 'Volví'}
-      </Button>
-    </Row>}
+    {snapshot?.bot?.away && <Box direction="row" gap="xs" align="center" justify="between"
+      background="accent" radius="md" paddingX="sm" paddingY="xs">
+      <Box grow minWidth={0}>
+        <Text size="sm">{read(botBusy) ? 'Guardando…' : 'Fuera de la PC: las preguntas van al celular'}</Text>
+      </Box>
+      <Box shrink={false}>
+        <Button size="sm" disabled={read(botBusy)} onPress={() => controlBot({ away: false }, 'top')}>Volví</Button>
+      </Box>
+    </Box>}
     {read(botError)?.place === 'top' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{read(botError)!.message}</Text></Callout>}
     {snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} />}
     {snapshot && count === 0 && !partial && !read(error) &&
