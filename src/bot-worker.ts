@@ -1,9 +1,12 @@
+import { readFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
-import { botBrief, canAnswer, dueForward, ITEM_WAIT, QUESTIONS_PER_CHAT, linkedItem, matchesPublication, nextDeadline, ownerChoice, ownerEvent, relayChat } from './bot'
+import { botBrief, canAnswer, dueForward, ITEM_WAIT, QUESTIONS_PER_CHAT, linkedItem, matchesPublication, nextDeadline, ownerChoice, ownerEvent, parseChannel, relayChat } from './bot'
 import type { RelayChat, Sent } from './bot'
 import { homeChat, identifier, noteBotItem, readBotItems, record, restartHome, string, sendToBot, SourceError } from './fuentes'
 import type { ClosedReason, readProjectState, snapshot } from './fuentes'
-import type { BotItem, BotStatus, Question, Reason } from './protocol'
+import type { BotItem, BotStatus, Channel, ChannelStatus, Question, Reason } from './protocol'
 
 export type AnswerResult = { ok: true } | { busy: true } | { closed: ClosedReason | undefined; answers: string[] }
 export type AnswerQuestion = (project: string, msgId: string, action: 'reply' | 'resuelta',
@@ -14,7 +17,61 @@ type RestartReason = 'first' | 'count' | 'manual'
 const prefix = 'bot:sent:'
 const minute = 60_000
 const retention = 24 * 60 * minute
+const TELEGRAM_HEARTBEAT_MAX_AGE_MS = 3 * minute
+const MAX_CANAL_BYTES = 64
 const isClosed = (item: BotItem) => item.status === 'done' || item.status === 'canceled'
+
+export const defaultStateDir = () => join(homedir(), '.local', 'state', 'supervisar')
+
+function errnoCode(cause: unknown): string | undefined {
+  return cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string'
+    ? cause.code : undefined
+}
+
+export async function readChannel(canalPath: string): Promise<{
+  channel: Channel | 'invalid'
+  defaulted: boolean
+  errorCode?: string
+}> {
+  try {
+    const info = await stat(canalPath)
+    if (!info.isFile() || info.size > MAX_CANAL_BYTES) {
+      return { channel: 'invalid', defaulted: false, errorCode: 'invalid_channel_file' }
+    }
+    const raw = await readFile(canalPath, 'utf8')
+    const parsed = parseChannel(raw)
+    if (parsed === 'invalid') {
+      return { channel: 'invalid', defaulted: false, errorCode: 'invalid_channel_content' }
+    }
+    return { channel: parsed, defaulted: false }
+  } catch (cause) {
+    const code = errnoCode(cause)
+    if (code === 'ENOENT') return { channel: 'panel', defaulted: true }
+    return { channel: 'invalid', defaulted: false, errorCode: code ?? 'channel_read_failed' }
+  }
+}
+
+export async function readChannelStatus(stateDir = defaultStateDir(), now = Date.now()): Promise<{
+  status: ChannelStatus
+  errorCode?: string
+}> {
+  const canal = await readChannel(join(stateDir, 'canal'))
+  if (canal.channel === 'invalid') return { status: { kind: 'invalid' }, errorCode: canal.errorCode }
+  if (canal.channel === 'panel') return { status: { kind: 'panel', defaulted: canal.defaulted } }
+  if (canal.channel === 'bot') return { status: { kind: 'bot' } }
+  try {
+    const info = await stat(join(stateDir, 'telegram', 'latido'))
+    const delivering = info.isFile() && now - info.mtimeMs <= TELEGRAM_HEARTBEAT_MAX_AGE_MS
+    return { status: { kind: 'telegram', delivering } }
+  } catch (cause) {
+    // Missing or unreadable heartbeat is treated as not delivering without switching channels.
+    const code = errnoCode(cause)
+    return {
+      status: { kind: 'telegram', delivering: false },
+      ...(code && code !== 'ENOENT' && { errorCode: code })
+    }
+  }
+}
 
 function statusReason(reason: ClosedReason | undefined): Reason {
   switch (reason) {
@@ -49,7 +106,7 @@ function storedMark(value: JsonValue, key: string): Sent {
   const msgId = identifier(row.msgId, /^msg_/)
   const { at, trigger, state, item, choiceEventId, answer, reason, noted, closedAt } = row
   if (key !== prefix + msgId || typeof at !== 'number' || !Number.isFinite(at) ||
-    (trigger !== 'fuera' && trigger !== 'umbral') ||
+    (trigger !== 'canal' && trigger !== 'fuera' && trigger !== 'umbral') ||
     (state !== 'enviando' && state !== 'enviado' && state !== 'envio_sin_confirmar') ||
     (item !== undefined && (typeof item !== 'number' || !Number.isSafeInteger(item) || item <= 0)) ||
     (choiceEventId !== undefined && typeof choiceEventId !== 'string') ||
@@ -87,24 +144,19 @@ function storedRestart(value: JsonValue): RestartReason | undefined {
 
 function validSettings(settings: Source['settings']) {
   const name = settings.botName ?? 'Supervisor'
-  const threshold = settings.botThresholdMinutes ?? 0
-  if (typeof name !== 'string' || !name.trim() || /[\x00-\x1f\x7f-\x9f]/.test(name) ||
-    typeof threshold !== 'number' || !Number.isInteger(threshold) || threshold < 0 || threshold > 1440) {
+  if (typeof name !== 'string' || !name.trim() || /[\x00-\x1f\x7f-\x9f]/.test(name)) {
     return undefined
   }
-  return { name, threshold }
+  return { name }
 }
 
 export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: AnswerQuestion,
   readState: (project: string, msgId: string) => ReturnType<typeof readProjectState>,
-  answered: ReadonlySet<string>) {
-  let status: BotStatus = { away: false, thresholdMinutes: 0, pending: [] }
+  answered: ReadonlySet<string>, stateDir = defaultStateDir()) {
+  const canalPath = join(stateDir, 'canal')
+  let status: BotStatus = { pending: [] }
+  let lastChannel: ChannelStatus | undefined
   let poll = false
-  // Ignore invalid settings so the last valid threshold survives degraded reads.
-  function syncSettings(settings: Source['settings']) {
-    const valid = validSettings(settings)
-    if (valid) status = { ...status, thresholdMinutes: valid.threshold }
-  }
   const set = (key: string, value: JsonValue) =>
     orca.host.call('storage.set', { key, value })
   const remove = (key: string) => orca.host.call('storage.delete', { key })
@@ -115,15 +167,18 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       throw new SourceError('validar control del bot', 'invalid_input', 'Los datos del bot no son válidos.')
     }
     const raw = input as Record<string, unknown>
-    if (Object.keys(raw).some(key => key !== 'away' && key !== 'retry' && key !== 'newChat') ||
-      (raw.away !== undefined && typeof raw.away !== 'boolean') ||
+    if (Object.keys(raw).some(key => key !== 'retry' && key !== 'newChat') ||
       (raw.newChat !== undefined && raw.newChat !== true)) {
       throw new SourceError('validar control del bot', 'invalid_input', 'Los datos del bot no son válidos.')
     }
     const retry = raw.retry === undefined ? undefined : identifier(raw.retry, /^msg_/)
-    if (raw.away !== undefined) await set('bot:away', raw.away)
+    if (retry === undefined && raw.newChat !== true) return { refresh: false }
+    const canal = await readChannel(canalPath)
+    if (canal.channel !== 'bot') {
+      throw new SourceError('validar canal del bot', 'channel_not_bot', 'Solo podés hacer esto cuando el canal elegido es bot.')
+    }
     if (raw.newChat) await set('bot:restart', 'manual')
-    return { refresh: raw.away !== undefined || raw.newChat === true || retry !== undefined, retry }
+    return { refresh: true, retry }
   }
 
   async function refresh(source: Source, id: string, retry?: string): Promise<number | undefined> {
@@ -135,7 +190,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     let operation = 'storage.get'
     let failure: ReturnType<typeof issue> | undefined
     let deadline: number | undefined
-    let away = status.away
+    let channelRead: Awaited<ReturnType<typeof readChannelStatus>> | undefined
     let loaded = false
     poll ||= source.view.projects.some(project => project.questions.length > 0)
     const log = (event: string, data: Record<string, unknown>) => orca.log(JSON.stringify({ event, id, ...data }))
@@ -170,7 +225,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     }
 
     try {
-      away = (await get('bot:away')) === true
+      channelRead = await readChannelStatus(stateDir, now)
+      lastChannel = channelRead.status
+      let currentChannel = channelRead.status.kind
       operation = 'storage.keys'
       const { keys } = await orca.host.call('storage.keys', {})
       for (const key of keys.filter(key => key.startsWith(prefix))) {
@@ -191,8 +248,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       operation = 'settings.get'
       const parsed = validSettings(source.settings)
       if (!parsed) throw new SourceError(operation, 'invalid_bot_settings', 'La configuración del bot no es válida.')
-      const { name, threshold } = parsed
-      const thresholdMs = threshold * minute
+      const { name } = parsed
       const { workspaceId, view, unreadable } = source
       const projects = new Map(view.projects.filter(project => !unreadable.has(project.id)).map(project => [project.id, project]))
       const open = new Map<string, { question: Question; project: string; name: string }>()
@@ -202,7 +258,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const questions = [...open.values()].map(row => row.question)
         .filter(question => !answered.has(question.msg_id) && !corruptSent.has(question.msg_id))
       poll = marks.size > 0 || questions.length > 0 || view.incomplete || unreadable.size > 0
-      deadline = nextDeadline(questions, marks, away, thresholdMs, now)
+      deadline = nextDeadline(questions, marks, now)
       if (view.incomplete || unreadable.size) {
         failure = { operation: 'leer estado', code: 'project_read_incomplete' }
         return poll ? now + minute : undefined
@@ -224,10 +280,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       }
       const args = [orca, workspaceId, own, name] as const
 
-      const possible = dueForward(questions, marks, [], away, thresholdMs, now)
-      const retryRow = retry && !answered.has(retry) ? open.get(retry) : undefined
+      const possible = currentChannel === 'bot' ? dueForward(questions, marks, []) : []
+      const retryRow = currentChannel === 'bot' && retry && !answered.has(retry) ? open.get(retry) : undefined
       if (retryRow && !possible.some(row => row.msgId === retry)) {
-        possible.push({ msgId: retryRow.question.msg_id, trigger: away ? 'fuera' : 'umbral' })
+        possible.push({ msgId: retryRow.question.msg_id, trigger: 'canal' })
       }
       const showUnsent = () => {
         for (const { msgId } of possible) if (!marks.has(msgId) && !transient.has(msgId)) pendingSend(msgId)
@@ -461,6 +517,15 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             operation = 'leer estado'
             if (!(await readState(row.project, msgId)).report.questions.some(question => question.msg_id === msgId)) continue
           }
+          const ensureBotChannel = async () => {
+            const latest = await readChannel(canalPath)
+            if (latest.channel === 'bot') return true
+            currentChannel = latest.channel
+            channelRead = await readChannelStatus(stateDir, Date.now())
+            lastChannel = channelRead.status
+            return false
+          }
+          if (!(await ensureBotChannel())) break
           const foreign = chat && chat.id !== home.id
           const automaticRetry = restart && restart !== 'manual' && !foreign
           const route = relayChat(automaticRetry ? undefined : chat, home, awaiting.size > 0, restart === 'manual', now)
@@ -506,6 +571,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             home = nextHome
             // Any queued restart retry waits until the next cycle.
             restart = undefined
+            if (!(await ensureBotChannel())) break
           } else if (route.adopt) {
             log('bot.chat', { outcome: 'adopted', reason: restart ?? ((chat?.count ?? 0) >= QUESTIONS_PER_CHAT ? 'count' : 'first') })
             chat = { id: route.use, count: 0 }
@@ -532,7 +598,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
       }
 
-      const next = nextDeadline(questions, marks, away, thresholdMs, now)
+      const next = nextDeadline(questions, marks, now)
       poll = marks.size > 0 || questions.length > 0 || !!failure
       return marks.size || failure ? Math.min(next ?? Infinity, now + minute) : next
     } catch (cause) {
@@ -542,16 +608,18 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const savedPending = loaded ? [...marks.values()].flatMap(pendingMark) : status.pending
       const pending = new Map(savedPending.map(row => [row.msgId, row]))
       for (const [msgId, row] of transient) pending.set(msgId, row)
-      status = { ...status, away, pending: [...pending.values()] }
+      status = { pending: [...pending.values()] }
       const storageIssue = invalidStorage.length
         ? { operation: 'interpretar storage del bot', code: 'invalid_storage', keys: invalidStorage } : undefined
       log('bot.refresh', {
         outcome: source.unreadable.size || source.view.incomplete ? 'degraded'
           : failure ? 'error' : storageIssue ? 'degraded' : 'success',
+        channel: lastChannel?.kind,
+        ...(channelRead?.errorCode && { channel_code: channelRead.errorCode }),
         pending: status.pending.length, ...(failure ?? storageIssue),
         ...(failure && storageIssue && { warnings: [storageIssue] })
       })
     }
   }
-  return { refresh, request, syncSettings, status: () => status, needsPoll: () => poll, away: async () => (await get('bot:away')) === true }
+  return { refresh, request, status: () => status, channelStatus: () => lastChannel, needsPoll: () => poll }
 }

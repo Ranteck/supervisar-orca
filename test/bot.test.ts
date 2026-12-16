@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { botBrief, canAnswer, dueForward, linkedItem, nextDeadline, optionButton, ownerChoice, relayChat, replyBodyError } from '../src/bot'
+import { botBrief, canAnswer, dueForward, linkedItem, nextDeadline, optionButton, ownerChoice, parseChannel, relayChat, replyBodyError } from '../src/bot'
 import type { RelayChat, Sent } from '../src/bot'
 import type { BotEvent, BotItem, Question } from '../src/protocol'
 
@@ -21,35 +21,36 @@ const published: BotEvent = { id: 'ask_one', kind: 'updated', actor: 'bot',
   ask: { prompt: brief.ask, labels: brief.buttons } }
 const choice: BotEvent = { id: 'choice_one', kind: 'commented', actor: 'owner', answers: published.id, text: 'a) Seguir' }
 
-test('resends at zero, at the threshold from creation, or immediately when away', () => {
+test('forwards unmarked open questions with canal trigger and parses valid channel files strictly', () => {
   const questions = [question]
   const empty = new Map<string, Sent>()
-  assert.deepEqual(dueForward(questions, empty, [], false, 0, now), [{ msgId: question.msg_id, trigger: 'umbral' }])
-  assert.deepEqual(dueForward(questions, empty, [], false, 5 * minute, now + 4 * minute), [])
-  assert.deepEqual(dueForward(questions, empty, [], false, 5 * minute, now + 5 * minute),
-    [{ msgId: question.msg_id, trigger: 'umbral' }])
-  assert.deepEqual(dueForward(questions, empty, [], true, 5 * minute, now), [{ msgId: question.msg_id, trigger: 'fuera' }])
+  assert.deepEqual(dueForward(questions, empty, []), [{ msgId: question.msg_id, trigger: 'canal' }])
+  assert.equal(parseChannel('panel\n'), 'panel')
+  assert.equal(parseChannel('bot\n'), 'bot')
+  assert.equal(parseChannel('telegram\n'), 'telegram')
+  for (const invalid of ['', 'bot', 'bot\r\n', 'bot\n\n', ' bot\n', 'BOT\n', 'other\n']) {
+    assert.equal(parseChannel(invalid), 'invalid', JSON.stringify(invalid))
+  }
 })
 
 test('an existing mark or linked item suppresses forwarding even when it cannot authenticate an answer', () => {
   const questions = [question]
-  assert.deepEqual(dueForward(questions, new Map([[question.msg_id, sent]]), [], true, 0, now), [])
-  assert.deepEqual(dueForward(questions, new Map([[question.msg_id, undefined as unknown as Sent]]), [], true, 0, now), [])
-  assert.deepEqual(dueForward(questions, new Map(), [{ ...item, chatId: 'other' }], true, 0, now), [])
+  assert.deepEqual(dueForward(questions, new Map([[question.msg_id, sent]]), []), [])
+  assert.deepEqual(dueForward(questions, new Map([[question.msg_id, undefined as unknown as Sent]]), []), [])
+  assert.deepEqual(dueForward(questions, new Map(), [{ ...item, chatId: 'other' }]), [])
   assert.equal(canAnswer({ ...item, chatId: 'other' }, sent), false)
   assert.equal(canAnswer(item, { ...sent, chatId: undefined }), false)
   assert.equal(canAnswer({ ...item, description: 'Mensaje original: msg_other' }, sent), false)
   assert.equal(canAnswer(item, sent), true)
 })
 
-test('schedules the earliest pending threshold or marked-open poll', () => {
+test('schedules a 60s poll whenever open questions exist', () => {
   const other = { ...question, msg_id: 'msg_two', created_at: new Date(now - 4 * minute - 2).toISOString() }
   const marked = new Map([[question.msg_id, sent]])
-  assert.equal(nextDeadline([], marked, false, 5 * minute, now), undefined)
-  assert.equal(nextDeadline([question], new Map(), false, 5 * minute, now), now + 5 * minute)
-  assert.equal(nextDeadline([other, question], new Map(), true, 5 * minute, now), now)
-  assert.equal(nextDeadline([question], marked, true, 0, now), now + minute)
-  assert.equal(nextDeadline([question, other], marked, false, 5 * minute, now), now + minute - 2)
+  assert.equal(nextDeadline([], marked, now), undefined)
+  assert.equal(nextDeadline([question], new Map(), now), now + minute)
+  assert.equal(nextDeadline([other, question], new Map(), now), now + minute)
+  assert.equal(nextDeadline([question], marked, now), now + minute)
 })
 
 test('links the lowest item number by exact first line and optional chat', () => {

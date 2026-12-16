@@ -2,11 +2,15 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { mock } from 'node:test'
+import { after, mock } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
-import * as main from '../src/worker.ts'
+import * as rawMain from '../src/worker.ts'
+
+const isolatedStateDir = mkdtempSync(join(tmpdir(), 'supervisar-vigia-state-'))
+const main = { ...rawMain, default: (orca: OrcaWorkerApi, estadoPath?: string) => rawMain.default(orca, estadoPath, isolatedStateDir) }
+after(() => rmSync(isolatedStateDir, { recursive: true, force: true }))
 
 const { alpha } = JSON.parse(readFileSync(new URL('./fixtures/estado.json', import.meta.url), 'utf8'))
 const minute = 60_000
@@ -540,7 +544,7 @@ else:
     }
   })
 
-  const customMain = { ...main, default: (orca: OrcaWorkerApi) => main.default(orca, join(root, 'scripts/estado')) }
+  const customMain = { ...main, default: (orca: OrcaWorkerApi) => main.default(orca, join(root, 'scripts/estado'), join(root, 'state')) }
   const worker = await mountWorker(customMain, { host, events: ['agent.status.changed'] })
   try {
     // Only worker status unread -> should NOT wake the orchestrator on the first heartbeat,

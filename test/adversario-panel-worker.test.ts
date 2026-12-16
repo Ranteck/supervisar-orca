@@ -80,7 +80,7 @@ sys.exit(99)
   return {
     root,
     host,
-    workerModule: { ...main, default: (orca: OrcaWorkerApi) => main.default(orca, join(root, 'scripts/estado')) },
+    workerModule: { ...main, default: (orca: OrcaWorkerApi) => main.default(orca, join(root, 'scripts/estado'), join(root, 'state')) },
     setSendExit: (code: number) => { sendExit = code },
     setEstado: (report: unknown) => writeFileSync(join(alphaPath, 'estado.json'), JSON.stringify(report)),
     cleanup: () => rmSync(root, { recursive: true, force: true })

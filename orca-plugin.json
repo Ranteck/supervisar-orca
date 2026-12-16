@@ -26,8 +26,6 @@
       "key": "dryRun", "title": "Solo registrar despertares", "type": "boolean", "default": true
     }, {
       "key": "botName", "title": "Nombre del bot", "type": "string", "default": "Supervisor"
-    }, {
-      "key": "botThresholdMinutes", "title": "Umbral del bot (minutos)", "type": "integer", "default": 0, "minimum": 0, "maximum": 1440
     }]
   }
 }

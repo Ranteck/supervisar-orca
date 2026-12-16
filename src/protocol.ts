@@ -45,7 +45,15 @@ export type ProjectView = {
   error?: string
 }
 
-export type Snapshot = { projects: ProjectView[]; incomplete: boolean; complete: boolean; bot?: BotStatus }
+export type Channel = 'panel' | 'bot' | 'telegram'
+
+export type ChannelStatus =
+  | { kind: 'panel'; defaulted: boolean }
+  | { kind: 'bot' }
+  | { kind: 'telegram'; delivering: boolean }
+  | { kind: 'invalid' }
+
+export type Snapshot = { projects: ProjectView[]; incomplete: boolean; complete: boolean; channel?: ChannelStatus; bot?: BotStatus }
 
 // Bot relay contract, mapped from `orca bot item … --json` by the item reader.
 export type BotEvent = {
@@ -73,8 +81,6 @@ export type Reason =
   | 'multilinea' | 'largo' | 'opcion_invalida' | 'fallo_envio'
 
 export type BotStatus = {
-  away: boolean
-  thresholdMinutes: number
   pending: {
     msgId: string
     state: 'envio_sin_confirmar' | 'respuesta_sin_confirmar' | 'rechazada' | 'sin_chat'
@@ -84,7 +90,7 @@ export type BotStatus = {
 
 declare module 'orca' {
   interface PluginRequests {
-    bot: { input: { away?: boolean; retry?: string; newChat?: true }; output: BotStatus }
+    bot: { input: { retry?: string; newChat?: true }; output: BotStatus }
     pendientes: { input: { refresh?: boolean }; output: Snapshot }
     responder: { input: ReplyInput; output: { ok: true } | { ok: false; uncertain: true; message: string } }
     'ir-a-pestana': { input: { terminal: string }; output: { focused: boolean } }

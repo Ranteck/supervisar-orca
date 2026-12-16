@@ -33,7 +33,8 @@ const makeSnapshot = (projects: ProjectView[], overrides: Partial<Snapshot> = {}
   projects,
   incomplete: false,
   complete: true,
-  bot: { away: false, thresholdMinutes: 0, pending: [] },
+  channel: { kind: 'panel', defaulted: true },
+  bot: { pending: [] },
   ...overrides
 })
 
@@ -47,9 +48,8 @@ const prevSel = { type: 'IconButton', label: 'Anterior' }
 const nextSel = { type: 'IconButton', label: 'Siguiente' }
 const backSel = { type: 'Button', text: '← Pendientes' }
 const botCollapsible = { type: 'Collapsible', label: 'Bot del celular' }
-const awaySwitch = { type: 'Switch', label: 'Fuera de la PC' }
-const backOnlineBtn = { type: 'Button', text: 'Volví' }
 const restartBotBtn = { type: 'Button', text: 'Reiniciar chat del bot' }
+const retryBotBtn = { type: 'Button', text: 'Reintentar' }
 
 const hasLoneSurrogate = (text: string) => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(text)
 const controlChars = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/
@@ -918,59 +918,55 @@ test('REQ-13: shows full conflict answer text with origin below option when answ
   }
 })
 
-// --- REQ-6 to REQ-8 ---
+// --- REQ-5, REQ-7, REQ-10 ---
 
-test('REQ-6 to REQ-8: Switch and restart errors stay inside collapsible while Volví errors stay at top, and Switch stays unchecked on failure', async () => {
-  let botState: BotStatus = { away: false, thresholdMinutes: 10, pending: [] }
+test('REQ-5 REQ-7 REQ-10: restart errors stay inside collapsible while retry errors stay at top, and bot UI stays hidden off bot channel', async () => {
+  const botState: BotStatus = { pending: [{ msgId: 'msg_q1', state: 'envio_sin_confirmar' }] }
+  let channel: import('../src/protocol').ChannelStatus = { kind: 'bot' }
   let failBot = true
 
   const ui = await mount(panel, {
     host: mockHost({
       requests: {
-        pendientes: () => makeSnapshot([makeProject('alpha', { questions: [baseQuestion] })], { bot: botState }),
-        bot: input => {
+        pendientes: () => makeSnapshot([makeProject('alpha', { questions: [baseQuestion] })], { channel, bot: botState }),
+        bot: () => {
           if (failBot) throw new Error('Error del bot.')
-          if (input.away !== undefined) botState = { ...botState, away: input.away }
-          return { ...botState }
+          return { pending: [] }
         }
       }
     })
   })
   try {
     await ui.toggle(botCollapsible)
-    await ui.toggle(awaySwitch)
-    assert.equal(ui.valueOf(awaySwitch), false)
-    assert.ok(ui.find({ type: 'Callout', text: /Error del bot\./ }))
-    await ui.toggle(botCollapsible)
-    assert.equal(ui.find({ type: 'Callout', text: /Error del bot\./ }), null)
-    await ui.toggle(botCollapsible)
-
-    failBot = false
-    await ui.toggle(awaySwitch)
-    assert.equal(ui.valueOf(awaySwitch), true)
-    assert.ok(ui.find(backOnlineBtn))
-
-    failBot = true
     await ui.press(restartBotBtn)
     assert.ok(ui.find({ type: 'Callout', text: /Error del bot\./ }))
     await ui.toggle(botCollapsible)
     assert.equal(ui.find({ type: 'Callout', text: /Error del bot\./ }), null)
 
-    await ui.press(backOnlineBtn)
+    await ui.press(retryBotBtn)
     assert.ok(ui.find({ type: 'Callout', text: /Error del bot\./ }))
+
+    channel = { kind: 'telegram', delivering: false }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(ui.find(botCollapsible), null)
+    assert.equal(ui.find(retryBotBtn), null)
+    assert.equal(ui.find({ type: 'Callout', text: /Error del bot\./ }), null)
+    assert.ok(ui.find({ type: 'Callout', title: 'Telegram no está entregando' }))
+    assert.ok(ui.find({ type: 'ListItem', text: /¿Aprobamos el cambio\?/ }))
   } finally {
     ui.unmount()
   }
 })
 
-test('REQ-6: failing Switch or restart reopens Bot del celular when collapsed while request was in flight', { timeout: 3000 }, async () => {
+test('REQ-7: failing restart reopens Bot del celular when collapsed while request was in flight', { timeout: 3000 }, async () => {
   let rejectBot!: (err: Error) => void
   const botGate = () => new Promise<never>((_resolve, reject) => { rejectBot = reject })
   const ui = await mount(panel, {
     host: mockHost({
       requests: {
         pendientes: () => makeSnapshot([makeProject('alpha', { questions: [baseQuestion] })], {
-          bot: { away: false, thresholdMinutes: 10, pending: [] }
+          channel: { kind: 'bot' },
+          bot: { pending: [] }
         }),
         bot: botGate
       }
@@ -979,20 +975,6 @@ test('REQ-6: failing Switch or restart reopens Bot del celular when collapsed wh
   let pending: Promise<void> | undefined
   let collapse: Promise<void> | undefined
   try {
-    await ui.toggle(botCollapsible)
-    pending = ui.toggle(awaySwitch)
-    await new Promise<void>(resolve => setImmediate(resolve))
-    collapse = ui.toggle(botCollapsible)
-    await new Promise<void>(resolve => setImmediate(resolve))
-    assert.equal(ui.find(botCollapsible)?.props.open, false)
-
-    rejectBot(hostError('conflict', 'El plugin está leyendo; probá de nuevo en unos segundos.'))
-    await Promise.all([pending, collapse])
-    assert.equal(ui.find(botCollapsible)?.props.open, true)
-    assert.ok(ui.find({ type: 'Callout', text: /El plugin está leyendo/ }))
-
-    await ui.toggle(botCollapsible)
-    assert.equal(ui.find(botCollapsible)?.props.open, false)
     await ui.toggle(botCollapsible)
     pending = ui.press(restartBotBtn)
     await new Promise<void>(resolve => setImmediate(resolve))

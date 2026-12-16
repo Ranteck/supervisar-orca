@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import type { HostErrorCode, OrcaWorkerApi } from 'orca/worker'
 import { identifier, readProjectState, sendPanelResponse, snapshot, SourceError } from './fuentes'
 import { updateQuestionsStatus, vigilar } from './vigia-worker'
-import { botRelay, type AnswerQuestion, type AnswerResult } from './bot-worker'
+import { botRelay, defaultStateDir, readChannelStatus, type AnswerQuestion, type AnswerResult } from './bot-worker'
 import { replyBodyError } from './bot'
 import type { Snapshot } from './protocol'
 
@@ -46,7 +46,9 @@ function toPanelError(cause: unknown, fallbackOperation: string, fallbackMessage
   if (cause instanceof SourceError) {
     const code: HostErrorCode = cause.code === 'unknown_project'
       ? 'invalid_params'
-      : cause.code === 'terminal_timeout' ? 'timeout' : 'action_failed'
+      : cause.code === 'channel_not_bot'
+        ? 'conflict'
+        : cause.code === 'terminal_timeout' ? 'timeout' : 'action_failed'
     const error = new PanelError(code, cause.message, cause.code, cause.operation, cause)
     error.beforeTerminal = cause.beforeTerminal
     error.uncertainDelivery = cause.uncertainDelivery
@@ -112,7 +114,11 @@ function validateReplyInput(input: unknown, meta: { msgId?: string; action?: 're
   return { project: raw.project, msgId, action, body }
 }
 
-export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath(new URL('../scripts/estado', import.meta.url))) {
+export default function activate(
+  orca: OrcaWorkerApi,
+  estadoPath = fileURLToPath(new URL('../scripts/estado', import.meta.url)),
+  stateDir = defaultStateDir()
+) {
   let started = -Infinity
   let stopped = false
   let dirty = false
@@ -128,12 +134,11 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
   let inflight: Promise<Snapshot> | undefined
   let background: Promise<void> | undefined
   let savingBotControl = false
-  let lastConfirmedAway: boolean | undefined
   // Reuse the latest view inside the rate limit. A new worker always rereads Orca.
   let recent: { view: Snapshot; complete: boolean } | { error: Error } | undefined
 
   const readState = (project: string, msgId: string) => readProjectState(orca, project, msgId, own, estadoPath)
-  const bot = botRelay(orca, own, answerQuestion, readState, answered)
+  const bot = botRelay(orca, own, answerQuestion, readState, answered, stateDir)
 
   function read(retry?: string, id = randomUUID()): Promise<Snapshot> {
     started = performance.now()
@@ -142,7 +147,6 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
     inflight = (async () => {
       try {
         const source = await snapshot(orca, failures, skipped, own, estadoPath)
-        bot.syncSettings(source.settings)
         const view = filterSnapshot(source.view, answered, settled)
         const projects = answered.size
           ? source.projects.map(project => ({
@@ -156,7 +160,8 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
           failures, skipped }))
         watchDeadline = stopped ? undefined : await vigilar(orca, { ...source, view, projects }, own,
           terminal => !stopped && !unsafe.get(terminal), id)
-        const updated = { ...filterSnapshot(view, answered, settled), bot: bot.status() }
+        const channel = bot.channelStatus()
+        const updated = { ...filterSnapshot(view, answered, settled), ...(channel && { channel }), bot: bot.status() }
         recent = { view: updated, complete: source.complete }
         if (!stopped) {
           orca.panels.post('pendientes.changed', { ok: true })
@@ -196,7 +201,14 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       botDeadline = Date.now() + minute
     } finally {
       if (!stopped && recent && 'view' in recent) {
-        recent = { ...recent, view: { ...filterSnapshot(recent.view, answered, settled), bot: bot.status() } }
+        recent = {
+          ...recent,
+          view: {
+            ...filterSnapshot(recent.view, answered, settled),
+            channel: bot.channelStatus() ?? recent.view.channel,
+            bot: bot.status()
+          }
+        }
         orca.panels.post('pendientes.changed', { ok: true })
       }
       background = undefined
@@ -227,14 +239,22 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
   }
 
   orca.panels.handle('pendientes', async input => {
-    if (inflight) return inflight
-    if (!recent || performance.now() - started >= minute) {
+    let view: Snapshot
+    if (inflight) view = await inflight
+    else if (!recent || performance.now() - started >= minute) {
       clearTimeout(timer)
-      return read()
+      view = await read()
+    } else {
+      if (input?.refresh) schedule(0)
+      if ('error' in recent) throw recent.error
+      view = filterSnapshot(recent.view, answered, settled)
     }
-    if (input?.refresh) schedule(0)
-    if ('error' in recent) throw recent.error
-    return filterSnapshot(recent.view, answered, settled)
+    if (view.channel) return view
+    const { status: channel } = await readChannelStatus(stateDir)
+    if (recent && 'view' in recent && !recent.view.channel) {
+      recent = { ...recent, view: { ...recent.view, channel } }
+    }
+    return { ...view, channel }
   })
 
   function closureError(result: Extract<AnswerResult, { closed: unknown }>) {
@@ -378,11 +398,9 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
   orca.panels.handle('bot', async input => {
     const id = randomUUID()
     const saveOperation = 'guardar control del bot'
-    const awayOperation = 'leer modo fuera de la PC'
     const refreshOperation = 'actualizar estado del bot'
     let timerId: ReturnType<typeof setTimeout> | undefined
     let gateTimerId: ReturnType<typeof setTimeout> | undefined
-    let confirmedAway: boolean | undefined
     let saved = false
     let responded = false
     let refreshSkipped = false
@@ -404,15 +422,9 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       }
     }
 
-    const readAway = async () => {
-      confirmedAway = await withStorage(awayOperation, bot.away)
-      lastConfirmedAway = confirmedAway
-      return confirmedAway
-    }
     const degradedStatus = () => {
       outcome = 'degraded'
-      const status = bot.status()
-      return { ...status, away: confirmedAway ?? lastConfirmedAway ?? status.away }
+      return bot.status()
     }
     try {
       const elapsed = new Promise<undefined>(resolve => {
@@ -432,7 +444,7 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
       }
       clearTimeout(gateTimerId)
       const work = (async () => {
-        if (input === undefined) return { ...bot.status(), away: await readAway() }
+        if (input === undefined) return bot.status()
         savingBotControl = true
         let change: Awaited<ReturnType<typeof bot.request>>
         try {
@@ -441,41 +453,28 @@ export default function activate(orca: OrcaWorkerApi, estadoPath = fileURLToPath
           savingBotControl = false
         }
         saved = change.refresh
-        // bot.request has validated the input and finished writing away, when present.
-        const away = (input as { away?: boolean }).away
-        if (away !== undefined) {
-          confirmedAway = away
-          lastConfirmedAway = away
+        if (!change.refresh) return bot.status()
+        while (inflight || background) await waitForRead()
+        if (stopped) {
+          refreshSkipped = true
+          return degradedStatus()
         }
-        if (!change.refresh) return { ...bot.status(), away: await readAway() }
-        const refresh = (async () => {
-          while (inflight || background) await waitForRead()
-          if (stopped) {
-            refreshSkipped = true
-            return
-          }
-          clearTimeout(timer)
-          try {
-            await read(change.retry, id)
-          } catch (cause) {
-            // panel.refresh already recorded the underlying failure with this id.
-            throw new PanelError('action_failed', 'No se pudo actualizar el bot.', 'refresh_failed', refreshOperation, cause)
-          }
-          await waitForRead()
-        })()
-        if (confirmedAway === undefined) await Promise.all([refresh, readAway()])
-        else await refresh
-        if (refreshSkipped) return degradedStatus()
-        const status = bot.status()
-        return { ...status, away: confirmedAway ?? status.away }
+        clearTimeout(timer)
+        try {
+          await read(change.retry, id)
+        } catch (cause) {
+          // panel.refresh already recorded the underlying failure with this id.
+          throw new PanelError('action_failed', 'No se pudo actualizar el bot.', 'refresh_failed', refreshOperation, cause)
+        }
+        await waitForRead()
+        return bot.status()
       })()
       // read() already reports a late refresh failure with this request's id.
       const status = await Promise.race([work, elapsed])
       if (status !== undefined) return status
-      if (saved || confirmedAway !== undefined) return degradedStatus()
-      if (input !== undefined) throw new PanelError('timeout', 'El plugin aún no pudo confirmar el cambio del bot.',
+      if (saved) return degradedStatus()
+      throw new PanelError('timeout', 'El plugin aún no pudo confirmar el cambio del bot.',
         'bot_save_pending', saveOperation)
-      throw new PanelError('timeout', 'El plugin aún no pudo leer el estado del bot.', 'bot_status_pending', awayOperation)
     } catch (cause) {
       responseError = toPanelError(cause, refreshOperation, 'No se pudo actualizar el bot.')
       if (saved) return degradedStatus()

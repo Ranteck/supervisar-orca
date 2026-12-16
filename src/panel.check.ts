@@ -11,7 +11,7 @@ const question = (msg_id: string, fields: Partial<Question>): Question => ({
 const project = (id: string, fields: Partial<ProjectView>): ProjectView =>
   ({ id, name: id, questions: [], conflicts: [], caidos: [], ...fields })
 const snapshot = (...projects: ProjectView[]): Snapshot => ({
-  projects, incomplete: false, complete: true, bot: { away: false, thresholdMinutes: 0, pending: [] }
+  projects, incomplete: false, complete: true, channel: { kind: 'panel', defaulted: true }, bot: { pending: [] }
 })
 // Same id the panel builds for each entry.
 const entryId = (projectId: string, msgId: string) => JSON.stringify([projectId, msgId])
@@ -87,11 +87,12 @@ export default defineCheck({
     }
   },
   una: { requests: { pendientes: snapshot(project('alpha', { questions: [largo] })) } },
-  'modo-fuera': {
+  'bot-pendientes': {
     requests: {
       pendientes: {
         ...lista,
-        bot: { away: true, thresholdMinutes: 0, pending: [
+        channel: { kind: 'bot' },
+        bot: { pending: [
           { msgId: 'msg_largo', state: 'envio_sin_confirmar' },
           { msgId: 'msg_ruta', state: 'respuesta_sin_confirmar', reason: 'fallo_envio' },
           { msgId: 'msg_vieja', state: 'sin_chat' },
@@ -100,14 +101,19 @@ export default defineCheck({
       }
     }
   },
-  'bot-pendientes': {
+  'telegram-caido': {
     requests: {
       pendientes: {
         ...lista,
-        bot: { away: false, thresholdMinutes: 10, pending: [
-          { msgId: 'msg_largo', state: 'envio_sin_confirmar' },
-          { msgId: 'msg_ruta', state: 'respuesta_sin_confirmar', reason: 'fallo_envio' }
-        ] }
+        channel: { kind: 'telegram', delivering: false }
+      }
+    }
+  },
+  'canal-invalido': {
+    requests: {
+      pendientes: {
+        ...lista,
+        channel: { kind: 'invalid' }
       }
     }
   },

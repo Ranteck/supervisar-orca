@@ -1,6 +1,6 @@
-import type { BotItem, Question, Reason } from './protocol'
+import type { BotItem, Channel, Question, Reason } from './protocol'
 
-type Trigger = 'fuera' | 'umbral'
+type Trigger = 'canal' | 'fuera' | 'umbral'
 type BodyError = 'multilinea' | 'largo'
 export type PublishedQuestion = { ask: string; buttons: string[]; description: string }
 
@@ -29,28 +29,22 @@ const controlChars = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/
 const messageLine = (msgId: string) => 'Mensaje original: ' + msgId
 const firstLine = (description: string) => description.split(/\r\n?|\n/, 1)[0]
 
-function forwardAt(question: Question, away: boolean, thresholdMs: number, now: number): number {
-  return away || thresholdMs === 0 ? now : Date.parse(question.created_at) + thresholdMs
+export function parseChannel(raw: string): Channel | 'invalid' {
+  if (raw === 'panel\n') return 'panel'
+  if (raw === 'bot\n') return 'bot'
+  if (raw === 'telegram\n') return 'telegram'
+  return 'invalid'
 }
 
-export function dueForward(questions: Question[], sent: Map<string, Sent>, items: BotItem[],
-  away: boolean, thresholdMs: number, now: number): { msgId: string; trigger: Trigger }[] {
+export function dueForward(questions: Question[], sent: Map<string, Sent>, items: BotItem[]): { msgId: string; trigger: Trigger }[] {
   const linked = new Set(items.map(item => firstLine(item.description)))
-  const trigger = away ? 'fuera' : 'umbral'
   return questions
-    .filter(question => !sent.has(question.msg_id) && !linked.has(messageLine(question.msg_id)) &&
-      forwardAt(question, away, thresholdMs, now) <= now)
-    .map(question => ({ msgId: question.msg_id, trigger }))
+    .filter(question => !sent.has(question.msg_id) && !linked.has(messageLine(question.msg_id)))
+    .map(question => ({ msgId: question.msg_id, trigger: 'canal' }))
 }
 
-export function nextDeadline(questions: Question[], sent: Map<string, Sent>,
-  away: boolean, thresholdMs: number, now: number): number | undefined {
-  let earliest = Infinity
-  for (const question of questions) {
-    const deadline = sent.has(question.msg_id) ? now + minute : forwardAt(question, away, thresholdMs, now)
-    earliest = Math.min(earliest, deadline)
-  }
-  return Number.isFinite(earliest) ? Math.max(earliest, now) : undefined
+export function nextDeadline(questions: Question[], _sent: Map<string, Sent>, now: number): number | undefined {
+  return questions.length > 0 ? now + minute : undefined
 }
 
 export function relayChat(chat: RelayChat | undefined, home: { id: string; lastActivityAt: number } | undefined,
