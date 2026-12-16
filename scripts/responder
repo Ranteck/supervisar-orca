@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Responde una pregunta en Orca y registra su canal en respuestas.jsonl."""
+
+import argparse
+from dataclasses import dataclass
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import uuid
+
+CANALES = ("panel", "bot", "supervisor", "reglas")
+_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_ORCA_CODE_RE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
+LOGGER = logging.getLogger("supervisar.responder")
+
+
+class ResponderError(Exception):
+    """Error controlado con operación y código para el log estructurado."""
+
+    def __init__(
+        self,
+        operation,
+        code,
+        message,
+        *,
+        returncode=None,
+        orca_code=None,
+        orca_request_id=None,
+        level=logging.ERROR,
+        outcome="error",
+        exit_code=1,
+    ):
+        super().__init__(message)
+        self.operation = operation
+        self.code = code
+        self.returncode = returncode
+        self.orca_code = orca_code
+        self.orca_request_id = orca_request_id
+        self.level = level
+        self.outcome = outcome
+        self.exit_code = exit_code
+
+
+@dataclass(frozen=True)
+class _SolicitudValidada:
+    msg_id: str
+    canal: str
+    common_dir: Path
+    body_args: tuple[str, ...]
+    stdin_bytes: bytes | None
+
+
+def _log(level, unit_id, operation, outcome, code, **extra):
+    payload = {
+        "event": "responder",
+        "level": logging.getLevelName(level),
+        "unit_id": unit_id,
+        "operation": operation,
+        "outcome": outcome,
+        "code": code,
+        **extra,
+    }
+    LOGGER.log(level, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+
+def _resolver_git_common_dir(proyecto: Path) -> Path:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(proyecto), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ResponderError("git rev-parse", type(error).__name__, "no se pudo consultar git") from error
+    common = proc.stdout.strip()
+    if proc.returncode != 0 or not common:
+        raise ResponderError("git rev-parse", "not_a_git_repo", "la carpeta no pertenece a un repositorio git")
+    return Path(common)
+
+
+def _validar_entrada(args) -> _SolicitudValidada:
+    if not _ID_RE.fullmatch(args.id):
+        raise ResponderError("validar entrada", "invalid_id", "el id de mensaje no es válido")
+
+    proyecto = Path(args.proyecto)
+    if not proyecto.is_dir():
+        raise ResponderError("validar proyecto", "invalid_project", "la carpeta del proyecto no existe")
+    common_dir = _resolver_git_common_dir(proyecto)
+
+    if args.body is not None:
+        if not args.body.strip():
+            raise ResponderError("validar cuerpo", "empty_body", "el cuerpo no puede estar vacío")
+        body_args = (f"--body={args.body}",) if args.body.startswith("-") else ("--body", args.body)
+        stdin_bytes = None
+    elif args.body_file == "-":
+        stdin_bytes = sys.stdin.buffer.read()
+        if not stdin_bytes.strip():
+            raise ResponderError("leer stdin", "empty_body", "el cuerpo por stdin está vacío")
+        body_args = ("--body-file", "-")
+    else:
+        body_path = Path(args.body_file)
+        try:
+            exists = body_path.exists() and not body_path.is_dir()
+            is_empty_file = exists and body_path.is_file() and body_path.stat().st_size == 0
+        except OSError as error:
+            raise ResponderError("validar archivo", "invalid_body_file", "no se pudo leer el archivo de cuerpo") from error
+        if not exists:
+            raise ResponderError("validar archivo", "invalid_body_file", "el archivo de cuerpo no existe")
+        if is_empty_file:
+            raise ResponderError("validar archivo", "empty_body", "el archivo de cuerpo está vacío")
+        body_args = ("--body-file", args.body_file)
+        stdin_bytes = None
+
+    return _SolicitudValidada(
+        msg_id=args.id,
+        canal=args.canal,
+        common_dir=common_dir,
+        body_args=body_args,
+        stdin_bytes=stdin_bytes,
+    )
+
+
+def _enviar_reply(solicitud: _SolicitudValidada):
+    cmd = ["orca", "orchestration", "reply", "--id", solicitud.msg_id, *solicitud.body_args, "--json"]
+    run_kwargs = {"input": solicitud.stdin_bytes} if solicitud.stdin_bytes is not None else {"stdin": subprocess.DEVNULL}
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=30, **run_kwargs)
+    except subprocess.TimeoutExpired as error:
+        raise ResponderError(
+            "orca orchestration reply",
+            "orca_timeout",
+            "tiempo agotado; no se sabe si la respuesta salió",
+            level=logging.WARNING,
+            outcome="unknown",
+            exit_code=3,
+        ) from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ResponderError("orca orchestration reply", type(error).__name__, "no se pudo ejecutar orca") from error
+
+    raw_stdout = proc.stdout.decode("utf-8", errors="replace")
+    try:
+        payload = json.loads(raw_stdout) if raw_stdout.strip() else None
+    except ValueError:
+        payload = None
+
+    orca_request_id = None
+    orca_code = None
+    if isinstance(payload, dict):
+        if isinstance(payload.get("id"), str) and payload["id"].strip():
+            orca_request_id = payload["id"].strip()
+        err = payload.get("error")
+        if isinstance(err, dict) and isinstance(err.get("code"), str) and _ORCA_CODE_RE.fullmatch(err["code"]):
+            orca_code = err["code"]
+
+    if proc.returncode != 0 or (isinstance(payload, dict) and payload.get("ok") is False):
+        raise ResponderError(
+            "orca orchestration reply",
+            orca_code or "orca_failed",
+            "falló el reply en Orca",
+            returncode=proc.returncode,
+            orca_code=orca_code,
+            orca_request_id=orca_request_id,
+        )
+
+    if not isinstance(payload, dict):
+        return None, orca_request_id, "invalid_json"
+    if payload.get("ok") is not True:
+        return None, orca_request_id, "missing_message_id"
+    result = payload.get("result")
+    message_id = result.get("messageId") if isinstance(result, dict) else None
+    if not isinstance(message_id, str) or not message_id.strip():
+        return None, orca_request_id, "missing_message_id"
+    return message_id.strip(), orca_request_id, None
+
+
+def _registrar_canal(common_dir: Path, reply_id: str, canal: str):
+    reg_dir = common_dir / "supervisar"
+    reg_dir.mkdir(parents=True, exist_ok=True)
+    reg_path = reg_dir / "respuestas.jsonl"
+    linea = (json.dumps({"reply_id": reply_id, "canal": canal}, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    # Una sola escritura con O_APPEND evita mezclar bytes entre escritores concurrentes (panel, bot, supervisor).
+    fd = os.open(reg_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        written = os.write(fd, linea)
+        if written != len(linea):
+            raise OSError("escritura parcial en respuestas.jsonl")
+    finally:
+        os.close(fd)
+
+
+def main(argv=None):
+    logging.basicConfig(format="%(message)s", level=logging.INFO)
+    parser = argparse.ArgumentParser(
+        description="Envía un reply por Orca y registra su canal en respuestas.jsonl."
+    )
+    parser.add_argument("--id", required=True, help="id del mensaje de la pregunta")
+    parser.add_argument("--canal", required=True, choices=CANALES, help="canal de la respuesta")
+    parser.add_argument("--proyecto", required=True, help="carpeta del repositorio git")
+    body_group = parser.add_mutually_exclusive_group(required=True)
+    body_group.add_argument("--body", help="cuerpo de la respuesta")
+    body_group.add_argument("--body-file", help="archivo con el cuerpo, o - para stdin")
+    args = parser.parse_args(argv)
+
+    unit_id = uuid.uuid4().hex
+    try:
+        solicitud = _validar_entrada(args)
+        reply_id, orca_request_id, warn_code = _enviar_reply(solicitud)
+    except ResponderError as error:
+        extra = {"detail": str(error)}
+        if error.returncode is not None:
+            extra["returncode"] = error.returncode
+        if error.orca_code is not None:
+            extra["orca_code"] = error.orca_code
+        if error.orca_request_id is not None:
+            extra["orca_request_id"] = error.orca_request_id
+        _log(error.level, unit_id, error.operation, error.outcome, error.code, **extra)
+        return error.exit_code
+
+    log_base = {"canal": solicitud.canal, "msg_id": solicitud.msg_id}
+    if orca_request_id is not None:
+        log_base["orca_request_id"] = orca_request_id
+
+    if warn_code is not None:
+        _log(logging.WARNING, unit_id, "leer messageId", "degraded", warn_code, **log_base)
+        print(json.dumps({"reply_id": None, "canal": solicitud.canal, "recorded": False},
+                         ensure_ascii=False, separators=(",", ":")))
+        return 0
+
+    recorded = False
+    try:
+        _registrar_canal(solicitud.common_dir, reply_id, solicitud.canal)
+        recorded = True
+    except OSError as error:
+        # El reply ya salió en Orca: salir con error haría que el panel lo reintente o lo marque fallido.
+        _log(logging.WARNING, unit_id, "escribir respuestas.jsonl", "degraded", "registry_write_failed",
+             reply_id=reply_id, detail=type(error).__name__, **log_base)
+    else:
+        _log(logging.INFO, unit_id, "responder", "success", "ok", reply_id=reply_id, **log_base)
+
+    print(json.dumps({"reply_id": reply_id, "canal": solicitud.canal, "recorded": recorded},
+                     ensure_ascii=False, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
