@@ -95,8 +95,8 @@ def order(row):
 
 
 def inbox():
-    # shortcut: 10 000 mensajes globales, subir el límite cuando el buzón llegue a ese volumen y falle con «truncated».
-    limit = 10_000
+    # shortcut: 30 000 mensajes globales; revisar ≈ agosto 2027 (~117 mensajes/día) o al fallar con «truncated» y reemplazar por cursor cuando Orca lo ofrezca.
+    limit = 30_000
     rows = orca_rows("orchestration", "inbox", "--limit", str(limit), "--full",
                      key="messages", limit=limit)
     for row in rows:
@@ -203,6 +203,12 @@ def bare_or_parenthesized_options(raw_options, recommendation):
 
 
 def question_fields(body):
+    match = re.search(r"(?:^| · |\r?\n)\s*resumen\s*:", body)
+    if match:
+        summary = body[match.end():].strip()
+        body = body[:match.start()]
+    else:
+        summary = ""
     parts = re.split(r"(?:^| · )\s*([^\W\d][\w-]*)\s*:", body)
     data = dict(zip(parts[1::2], parts[2::2]))
     raw_options = data.get("opciones", "").strip()
@@ -235,7 +241,7 @@ def question_fields(body):
         label, _, value = clean.partition(")")
         options[index] = f"{label}) {value.strip()}".rstrip()
         marked.extend([index] * marks)
-    return options, raw_options, marked[0] if len(marked) == 1 else None, data.get("contexto", "").strip()
+    return options, raw_options, marked[0] if len(marked) == 1 else None, data.get("contexto", "").strip(), summary
 
 
 def answer_label(answer: str, options: list[str]) -> str | None:
@@ -307,7 +313,7 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             latest_handle = registrations[run_id][3]["from_handle"]
             if latest_handle in live_handles:
                 terminal = latest_handle
-        options, options_text, recommended, context = question_fields(msg["body"])
+        options, options_text, recommended, context, summary = question_fields(msg["body"])
         answers_by_label = {}
         final_answer = None
         for answer, is_decision in sorted(answer_messages.get(msg_id, ()), key=lambda item: order(item[0])):
@@ -356,7 +362,7 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             "orchestrator": f"orq-{slug}", "created_at": msg["created_at"],
             "question": msg["subject"].removeprefix("pregunta: "),
             "options": options, "options_text": options_text, "recommended": recommended,
-            "context": context, "terminal": terminal,
+            "context": context, "summary": summary, "terminal": terminal,
         }
         conflicting = len(answers_by_label) > 1
         if conflicting:
