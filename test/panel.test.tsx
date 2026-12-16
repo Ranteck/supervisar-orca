@@ -190,6 +190,81 @@ test('a bot notice can open a question in a folded project', async () => {
   } finally { ui.unmount() }
 })
 
+test('REQ-7: replying to the last question of a project skips folded groups and numbers only the expanded queue', async () => {
+  const last = { ...first, msg_id: 'msg_last', question: '¿Terminamos la importación?', created_at: '2026-12-08T13:15:00Z' }
+  const followUp = { ...first, msg_id: 'msg_gamma', question: '¿Revisamos el informe?', created_at: '2026-12-08T14:00:00Z' }
+  const gamma = { ...empty, id: 'gamma', name: 'gamma', questions: [followUp] }
+  for (const foldedAt of ['2026-12-08T13:30:00Z', '2026-12-08T12:00:00Z']) {
+    const projects = [
+      { ...alpha, questions: [first, last], conflicts: [] },
+      { ...beta, questions: [{ ...second, created_at: foldedAt }] },
+      gamma
+    ]
+    const ui = await mount(panel, {
+      host: mockHost({ requests: {
+        pendientes: () => ({ ...projectSnapshot(), projects }),
+        responder: () => ({ ok: true })
+      } }),
+      persisted: { plugin: { foldedProjects: [beta.id] } }
+    })
+    try {
+      assert.equal(ui.find(betaGroup)?.props.open, false)
+      await ui.press({ type: 'ListItem', text: /¿Terminamos la importación\?/ })
+      await ui.press({ type: 'ListItem', text: 'a) CSV' })
+      assert.ok(ui.find({ type: 'Heading', text: followUp.question }), `Expected gamma with beta created at ${foldedAt}`)
+      assert.ok(ui.find({ type: 'Callout', text: / · 2 de 2$/ }))
+    } finally { ui.unmount() }
+  }
+})
+
+test('REQ-7: replying from the bot notice returns to the list when every project is folded', async () => {
+  const ui = await mount(panel, {
+    host: mockHost({ requests: {
+      pendientes: () => ({
+        ...projectSnapshot(), projects: [alpha],
+        bot: { away: true, thresholdMinutes: 0, pending: [{ msgId: first.msg_id, state: 'sin_chat' }] }
+      }),
+      responder: () => ({ ok: true })
+    } }),
+    persisted: foldedAlpha
+  })
+  try {
+    await ui.press(firstRow)
+    assert.ok(ui.find({ type: 'Heading', text: firstTitle }))
+    assert.equal(ui.find({ type: 'Text', text: /^\d+ \/ \d+$/ }), null)
+    assert.equal(ui.find(previous), null)
+    assert.equal(ui.find(nextButton), null)
+    await ui.press({ type: 'ListItem', text: 'a) CSV' })
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 1' })?.props.open, false)
+    assert.equal(ui.find({ type: 'Callout', text: /^Listo Enviado a orq-importar: «a\) CSV»$/ })?.props.tone, 'success')
+  } finally { ui.unmount() }
+})
+
+test('REQ-7: a saved folded question has no queue navigation and resolving it starts at the first expanded question', async () => {
+  const ui = await mount(panel, {
+    host: mockHost({ requests: {
+      pendientes: () => ({ ...projectSnapshot(), projects: [alpha, {
+        ...beta, questions: [{ ...second, created_at: '2026-12-08T12:00:00Z' }]
+      }] }),
+      responder: () => ({ ok: true })
+    } }),
+    persisted: { plugin: {
+      ...foldedAlpha.plugin, selected: { id: JSON.stringify([alpha.id, first.msg_id]), at: Date.now() }
+    } }
+  })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: firstTitle }))
+    assert.equal(ui.find({ type: 'Text', text: /^\d+ \/ \d+$/ }), null)
+    assert.equal(ui.find(previous), null)
+    assert.equal(ui.find(nextButton), null)
+    await ui.press({ type: 'Button', text: 'Ya resuelta' })
+    await ui.press({ type: 'Button', text: 'Sacar sin avisar' })
+    assert.ok(ui.find({ type: 'Heading', text: second.question }))
+    assert.ok(ui.find({ type: 'Callout', text: / · 1 de 1$/ }))
+  } finally { ui.unmount() }
+})
+
 test('counts questions and conflicts across projects, leaves out empty groups and preserves listing errors', async () => {
   let projects = [alpha, beta, empty]
   const ui = await mount(panel, { host: mockHost({ requests: {
