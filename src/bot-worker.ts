@@ -260,7 +260,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const questions = [...open.values()].map(row => row.question)
         .filter(question => !answered.has(question.msg_id) && !corruptSent.has(question.msg_id))
       poll = marks.size > 0 || questions.length > 0 || view.incomplete || unreadable.size > 0
-      deadline = nextDeadline(questions, marks, now)
+      deadline = nextDeadline(questions, now)
       if (view.incomplete || unreadable.size) {
         failure = { operation: 'leer estado', code: 'project_read_incomplete' }
         return poll ? now + minute : undefined
@@ -601,7 +601,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
       }
 
-      const next = nextDeadline(questions, marks, now)
+      const next = nextDeadline(questions, now)
       poll = marks.size > 0 || questions.length > 0 || !!failure
       return marks.size || failure ? Math.min(next ?? Infinity, now + minute) : next
     } catch (cause) {
@@ -616,7 +616,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         ? { operation: 'interpretar storage del bot', code: 'invalid_storage', keys: invalidStorage } : undefined
       log('bot.refresh', {
         outcome: source.unreadable.size || source.view.incomplete ? 'degraded'
-          : failure ? 'error' : storageIssue ? 'degraded' : 'success',
+          : failure ? 'error' : storageIssue || channelRead?.errorCode ? 'degraded' : 'success',
         channel: lastChannel?.kind,
         ...(channelRead?.errorCode && { channel_code: channelRead.errorCode }),
         pending: status.pending.length, ...(failure ?? storageIssue),

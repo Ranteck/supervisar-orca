@@ -3280,6 +3280,37 @@ test('reports channel status from canal and telegram latido, ignores botThreshol
   }
 })
 
+test('bot.refresh logs degraded when the canal file is invalid or the telegram heartbeat cannot be read', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'supervisar-canal-degraded-'))
+  const host = mockHost({
+    capabilities,
+    results: {
+      'project.list': () => ({ projects: [], truncated: false }),
+      'workspace.list': { workspaces: [], truncated: false }
+    }
+  })
+  const worker = await mountWorker(isolatedWorker(stateDir), { host })
+  const outcomes = () => worker.logs.map(line => JSON.parse(line)).filter(row => row.event === 'bot.refresh')
+    .map(({ outcome, channel_code }) => ({ outcome, channel_code }))
+  try {
+    await worker.request('pendientes')
+    await waitForBotRefresh(worker)
+    writeFileSync(join(stateDir, 'canal'), 'invalid\n')
+    await refreshBotCycle(worker)
+    assert.deepEqual(outcomes().at(-1), { outcome: 'degraded', channel_code: 'invalid_channel_content' })
+
+    writeFileSync(join(stateDir, 'canal'), 'telegram\n')
+    mkdirSync(join(stateDir, 'telegram', 'latido'), { recursive: true })
+    chmodSync(join(stateDir, 'telegram'), 0)
+    await refreshBotCycle(worker)
+    assert.deepEqual(outcomes().at(-1), { outcome: 'degraded', channel_code: 'EACCES' })
+  } finally {
+    if (existsSync(join(stateDir, 'telegram'))) chmodSync(join(stateDir, 'telegram'), 0o700)
+    await worker.deactivate()
+    rmSync(stateDir, { recursive: true, force: true })
+  }
+})
+
 test('bot persists changes even if refresh fails, rejects retry/newChat off bot channel, and rejects storage failures', async () => {
   let failStorageSet = false
   const env = setupPanelEnv(undefined, false, true)

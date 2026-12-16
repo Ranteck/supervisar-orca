@@ -46,11 +46,9 @@ test('an existing mark or linked item suppresses forwarding even when it cannot 
 
 test('schedules a 60s poll whenever open questions exist', () => {
   const other = { ...question, msg_id: 'msg_two', created_at: new Date(now - 4 * minute - 2).toISOString() }
-  const marked = new Map([[question.msg_id, sent]])
-  assert.equal(nextDeadline([], marked, now), undefined)
-  assert.equal(nextDeadline([question], new Map(), now), now + minute)
-  assert.equal(nextDeadline([other, question], new Map(), now), now + minute)
-  assert.equal(nextDeadline([question], marked, now), now + minute)
+  assert.equal(nextDeadline([], now), undefined)
+  assert.equal(nextDeadline([question], now), now + minute)
+  assert.equal(nextDeadline([other, question], now), now + minute)
 })
 
 test('links the lowest item number by exact first line and optional chat', () => {

@@ -250,7 +250,9 @@ export default function activate(
       view = filterSnapshot(recent.view, answered, settled)
     }
     if (view.channel) return view
-    const { status: channel } = await readChannelStatus(stateDir)
+    // Fallback read: the relay has not run yet, so it has no channel status to reuse.
+    const { status: channel, errorCode } = await readChannelStatus(stateDir)
+    if (errorCode) orca.log(JSON.stringify({ event: 'panel.channel', outcome: 'degraded', operation: 'leer canal', code: errorCode }))
     if (recent && 'view' in recent && !recent.view.channel) {
       recent = { ...recent, view: { ...recent.view, channel } }
     }

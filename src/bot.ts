@@ -1,5 +1,6 @@
 import type { BotItem, Channel, Question, Reason } from './protocol'
 
+// 'fuera' and 'umbral' are no longer produced; bot:sent: marks saved before canales still carry them.
 type Trigger = 'canal' | 'fuera' | 'umbral'
 type BodyError = 'multilinea' | 'largo'
 export type PublishedQuestion = { ask: string; buttons: string[]; description: string }
@@ -43,7 +44,7 @@ export function dueForward(questions: Question[], sent: Map<string, Sent>, items
     .map(question => ({ msgId: question.msg_id, trigger: 'canal' }))
 }
 
-export function nextDeadline(questions: Question[], _sent: Map<string, Sent>, now: number): number | undefined {
+export function nextDeadline(questions: Question[], now: number): number | undefined {
   return questions.length > 0 ? now + minute : undefined
 }
 
