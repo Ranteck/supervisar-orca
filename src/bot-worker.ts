@@ -92,8 +92,9 @@ function issue(cause: unknown, operation: string) {
   return { operation: step, code }
 }
 
-function pendingMark(mark: Sent): BotStatus['pending'][number][] {
-  const state = mark.answer === 'rechazada' || mark.answer === 'respuesta_sin_confirmar' ? mark.answer
+// `unread`: the relay skipped this closed mark, so nothing will ever confirm or drop its answer warning.
+function pendingMark(mark: Sent, unread = false): BotStatus['pending'][number][] {
+  const state = (mark.answer === 'rechazada' || mark.answer === 'respuesta_sin_confirmar') && !(unread && mark.closedAt !== undefined) ? mark.answer
     : (mark.state === 'envio_sin_confirmar' || mark.state === 'enviando') && mark.closedAt === undefined
       ? 'envio_sin_confirmar'
       : mark.reason === 'opcion_invalida' && !mark.answer ? 'rechazada' : undefined
@@ -189,6 +190,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     const transient = new Map<string, BotStatus['pending'][number]>()
     const corruptSent = new Set<string>()
     const invalidStorage: string[] = []
+    const skipped = new Set<string>()
     let operation = 'storage.get'
     let failure: ReturnType<typeof issue> | undefined
     let pauseIssue: ReturnType<typeof issue> | undefined
@@ -327,7 +329,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const numbers = new Set<number>()
       const lists = new Map<string, BotItem[] | undefined>()
       // REQ-14: outside the bot channel only open questions are reread (REQ-6), and none while the bot is paused.
-      const skipped = new Set<string>()
       if (currentChannel !== 'bot') {
         const reread = stored.filter(mark => mark.item !== undefined || mark.chatId)
         for (const mark of reread) if (!open.has(mark.msgId)) skipped.add(mark.msgId)
@@ -634,7 +635,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       failure = issue(cause, operation)
       return poll ? Math.min(deadline ?? Infinity, now + minute) : deadline
     } finally {
-      const savedPending = loaded ? [...marks.values()].flatMap(pendingMark) : status.pending
+      const savedPending = loaded ? [...marks.values()].flatMap(mark => pendingMark(mark, skipped.has(mark.msgId))) : status.pending
       const pending = new Map(savedPending.map(row => [row.msgId, row]))
       for (const [msgId, row] of transient) pending.set(msgId, row)
       status = { pending: [...pending.values()] }

@@ -3853,3 +3853,10 @@ test('REQ-14: a skipped closed mark is dropped once its retention passed', async
   const { stored } = await closedMarkCase({ state: 'enviado', at: Date.now() - 50 * 60 * 60_000, closedAt: Date.now() - 25 * 60 * 60_000 })
   assert.equal(stored, undefined)
 })
+
+for (const answer of ['rechazada', 'respuesta_sin_confirmar']) {
+  test(`REQ-14: a ${answer} warning of a closed question does not stay in the panel outside the bot channel`, async () => {
+    const { view } = await closedMarkCase({ state: 'enviado', answer, reason: 'reemplazada', closedAt: Date.now() - 60 * 60_000 })
+    assert.deepEqual(view.bot?.pending, [])
+  })
+}
