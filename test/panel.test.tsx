@@ -352,6 +352,9 @@ for (const [label, body, message] of [
       const input = { type: 'Input', label: 'Respuesta' }
       await ui.type(input, 'CSV por ahora')
       await ui.press({ type: 'ListItem', text: /^b\) / })
+      // REQ-13: the panel moved on to the next question; the error waits on the one that failed.
+      await ui.press({ type: 'Button', text: '← Pendientes' })
+      await ui.press(firstRow)
       assert.ok(ui.find({ type: 'Text', text: message }))
       assert.equal(ui.valueOf(input), 'CSV por ahora')
       assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body }])
@@ -377,6 +380,9 @@ test('shows a failed option send and retries when touched again', async () => {
     const reply = { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }
     const failure = { type: 'Callout', text: /Orca rechazó el envío\./ }
     await ui.press(option)
+    // REQ-13: the panel moved on to the next question; the error waits on the one that failed.
+    await ui.press({ type: 'Button', text: '← Pendientes' })
+    await ui.press(firstRow)
     assert.ok(ui.find(failure), 'A rejected option send must display its error')
     assert.deepEqual(replies, [reply])
     assert.equal(ui.find(option)?.disabled, false)
@@ -385,6 +391,45 @@ test('shows a failed option send and retries when touched again', async () => {
     assert.equal(ui.find(failure), null)
     assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON». Ahora: orq-importar · 1 de 1' })?.props.tone, 'success')
   } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-13: touching an option moves to the next question before the send is confirmed and a failure stays on the first', async () => {
+  const replies: ReplyInput[] = []
+  let rejectReply!: (error: Error) => void
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, beta] }),
+    responder: input => {
+      replies.push(input)
+      return new Promise((_resolve, reject) => { rejectReply = reject })
+    }
+  } }) })
+  let sending: Promise<void> | undefined
+  try {
+    await ui.press(firstRow)
+    sending = ui.press({ type: 'ListItem', text: /^b\) JSON/ })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.ok(ui.find({ type: 'Heading', text: '¿Cuándo hacemos backup?' }), 'The panel must not wait for the confirmation')
+    assert.equal(replies.length, 1)
+    // The same question cannot be sent twice while the first send is in flight.
+    const taps = [ui.press(previous)]
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(ui.find({ type: 'ListItem', text: 'Enviando…' })?.disabled, false)
+    assert.equal(ui.find({ type: 'ListItem', text: /^a\) CSV/ })?.disabled, true)
+    taps.push(ui.press({ type: 'ListItem', text: 'Enviando…' }))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(replies.length, 1)
+    rejectReply(new Error('Orca rechazó el envío.'))
+    await Promise.all([sending, ...taps])
+    const failure = { type: 'Callout', text: /Orca rechazó el envío\./ }
+    assert.ok(ui.find(failure), 'The failed question shows its error')
+    assert.equal(ui.find({ type: 'ListItem', text: /^b\) JSON/ })?.disabled, false)
+    await ui.press({ type: 'Button', text: '← Pendientes' })
+    assert.ok(ui.find(firstRow), 'The failed question stays in the list')
+  } finally {
+    rejectReply?.(new Error('cleanup'))
+    await sending
     ui.unmount()
   }
 })

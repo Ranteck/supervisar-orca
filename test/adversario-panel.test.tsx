@@ -88,23 +88,11 @@ test('REQ-2 REQ-9: double tap while in flight sends once, and taps at 999 ms vs 
 
     inFlight = ui.press(optA)
     await new Promise<void>(resolve => setImmediate(resolve))
-    const sendingOpt = ui.find({ type: 'ListItem', text: 'Enviando…' })
-    assert.ok(sendingOpt)
-    assert.equal(sendingOpt.disabled, false)
-    assert.equal(ui.find({ type: 'ListItem', text: 'b) No' })?.disabled, true)
-    assert.equal(ui.find(sendingSel), null)
-    assert.equal(ui.find(sendSel)?.disabled, true)
-
-    // Second tap on the enabled option while still sending must not trigger a duplicate send.
-    const secondTap = ui.press({ type: 'ListItem', text: 'Enviando…' })
-    await new Promise<void>(resolve => setImmediate(resolve))
-    assert.equal(replies.length, 1)
-
-    releaseFirst()
-    await Promise.all([inFlight, secondTap])
-
-    // Auto-advanced to q2 at t = 100_000.
+    // REQ-13: the panel moves on before the first send is confirmed, at t = 100_000.
     assert.ok(ui.find({ type: 'Heading', text: '¿Segunda?' }))
+    assert.equal(replies.length, 1)
+    releaseFirst()
+    await inFlight
 
     // At 999 ms: neither option tap, Enter submit, nor Enviar button may send to orq-beta.
     now = 100_999

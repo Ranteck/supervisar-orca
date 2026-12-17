@@ -298,6 +298,10 @@ test('REQ-7: Anterior and Siguiente skip folded groups, and opening a folded que
 
     await ui.type(inputSel, 'Borrador beta')
     await ui.press({ type: 'ListItem', text: /^a\) Sí/ })
+    // REQ-13: the option moved the panel on; the folded question keeps its warning and opens from the list.
+    assert.ok(ui.find({ type: 'Heading', text: '¿Alpha?' }))
+    await ui.press(backSel)
+    await ui.press({ type: 'ListItem', text: /¿Beta\?/ })
     assert.ok(ui.find({ type: 'Callout', text: /Sin confirmar\./ }))
 
     // Beta question disappears in background read while uncertain: detail stays open without queue nav.

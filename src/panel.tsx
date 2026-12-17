@@ -191,12 +191,29 @@ function changeDraft(id: string, value: string) {
   update(drafts, previous => ({ ...previous, [id]: cleanDraft(value) }))
 }
 
+function successor(entry: Entry) {
+  const nextResolved = [...read(sent), sentKey(entry.id, entry.conflict)]
+  const folded = readFoldedProjects()
+  const entries = expandedEntries(openEntries(read(view), nextResolved), folded)
+  const oldEntries = openEntries(read(view), read(sent), entry)
+  const oldIndex = oldEntries.findIndex(item => item.id === entry.id)
+  // Folded entries sit outside the expanded queue so resolving one starts at its head, while expanded ones keep their expanded-queue slot.
+  const index = folded.includes(entry.project.id)
+    ? 0
+    : oldIndex === -1 ? -1 : expandedEntries(oldEntries.slice(0, oldIndex), folded).length
+  return { entries, index, nextEntry: index === -1 ? undefined : entries[index] }
+}
+
 async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | number) {
   const { id } = entry
   if (read(forms)[id]?.sending || read(sent).includes(sentKey(id, entry.conflict))) return
   set(confirming, null)
   changeForm(id, { sending: true, action: input.action, source, error: '', tabError: '', uncertain: false, submittedEntry: entry })
   try {
+    // REQ-13: an option moves on before the worker confirms; a failure leaves the question in the list with its error.
+    // A draft or the last question stays put, so the successor is computed after the reply, from the fresh view.
+    const early = typeof source === 'number' ? successor(entry) : undefined
+    if (early?.nextEntry) go(early.nextEntry.id, true)
     const result = await plugin.request('responder', input)
     if (!result.ok) {
       changeForm(id, {
@@ -208,16 +225,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       })
       return
     }
-    const nextResolved = [...read(sent), sentKey(id, entry.conflict)]
-    const folded = readFoldedProjects()
-    const entries = expandedEntries(openEntries(read(view), nextResolved), folded)
-    const oldEntries = openEntries(read(view), read(sent), entry)
-    const oldIndex = oldEntries.findIndex(item => item.id === id)
-    // Folded entries sit outside the expanded queue so resolving one starts at its head, while expanded ones keep their expanded-queue slot.
-    const index = folded.includes(entry.project.id)
-      ? 0
-      : oldIndex === -1 ? -1 : expandedEntries(oldEntries.slice(0, oldIndex), folded).length
-    const nextEntry = index === -1 ? undefined : entries[index]
+    const { nextEntry, index, entries } = early?.nextEntry ? early : successor(entry)
     update(sent, previous => [...previous, sentKey(id, entry.conflict)])
     update(closedNotices, previous =>
       previous.some(item => item.id === id) ? previous.filter(item => item.id !== id) : previous
@@ -232,7 +240,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       delete next[id]
       return next
     })
-    go(nextEntry?.id ?? null, Boolean(nextEntry))
+    if (!early?.nextEntry) go(nextEntry?.id ?? null, Boolean(nextEntry))
     const baseNotice = input.action === 'reply'
       ? `Enviado a ${entry.item.orchestrator}: «${input.body}»`
       : `Marcada como resuelta: «${title(entry.item.question, 90)}»`
