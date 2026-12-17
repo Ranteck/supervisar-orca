@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import { botBrief, canAnswer, dueForward, ITEM_WAIT, QUESTIONS_PER_CHAT, linkedItem, matchesPublication, nextDeadline, ownerChoice, ownerEvent, parseChannel, relayChat } from './bot'
 import type { RelayChat, Sent } from './bot'
-import { homeChat, identifier, noteBotItem, readBotItems, record, restartHome, string, sendToBot, SourceError } from './fuentes'
+import { botPaused, homeChat, identifier, noteBotItem, readBotItems, record, restartHome, string, sendToBot, SourceError } from './fuentes'
 import type { ClosedReason, readProjectState, snapshot } from './fuentes'
 import type { BotItem, BotStatus, Channel, ChannelStatus, Question, Reason } from './protocol'
 
@@ -191,6 +191,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     const invalidStorage: string[] = []
     let operation = 'storage.get'
     let failure: ReturnType<typeof issue> | undefined
+    let pauseIssue: ReturnType<typeof issue> | undefined
     let deadline: number | undefined
     let channelRead: Awaited<ReturnType<typeof readChannelStatus>> | undefined
     let loaded = false
@@ -325,7 +326,23 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const stored = [...marks.values()]
       const numbers = new Set<number>()
       const lists = new Map<string, BotItem[] | undefined>()
+      // REQ-14: outside the bot channel only open questions are reread (REQ-6), and none while the bot is paused.
+      const skipped = new Set<string>()
+      if (currentChannel !== 'bot') {
+        const reread = stored.filter(mark => mark.item !== undefined || mark.chatId)
+        for (const mark of reread) if (!open.has(mark.msgId)) skipped.add(mark.msgId)
+        const live = reread.filter(mark => open.has(mark.msgId))
+        if (live.length) {
+          try {
+            if (await botPaused(...args)) for (const mark of live) skipped.add(mark.msgId)
+          } catch (cause) {
+            // Reading anyway is the safe fallback: a stale view of an answered item is worse than an extra read.
+            pauseIssue = issue(cause, 'orca bot list')
+          }
+        }
+      }
       for (const mark of stored) {
+        if (skipped.has(mark.msgId)) continue
         if (mark.item !== undefined) numbers.add(mark.item)
         if (!mark.chatId || (mark.item !== undefined && mark.msgId !== retry)) continue
         if (!lists.has(mark.chatId)) lists.set(mark.chatId, (await readItems({ all: true, chatId: mark.chatId }))?.items)
@@ -350,9 +367,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const gone = !projects.has(mark.project)
         const row = open.get(mark.msgId)
         const chatItems = mark.chatId ? lists.get(mark.chatId) : undefined
-        const itemUnread = (mark.item !== undefined && failedItems.has(mark.item)) ||
+        if (skipped.has(mark.msgId) && row) continue
+        const itemUnread = !skipped.has(mark.msgId) && ((mark.item !== undefined && failedItems.has(mark.item)) ||
           (mark.item === undefined && mark.chatId && !chatItems) ||
-          Boolean(chatItems?.some(item => failedItems.has(item.number) && canAnswer(item, mark)))
+          Boolean(chatItems?.some(item => failedItems.has(item.number) && canAnswer(item, mark))))
         if (!gone && itemUnread) {
           unreadMarks.add(mark.msgId)
           if (mark.state === 'enviado' && now < mark.at + ITEM_WAIT) awaiting.add(mark.msgId)
@@ -616,10 +634,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         ? { operation: 'interpretar storage del bot', code: 'invalid_storage', keys: invalidStorage } : undefined
       log('bot.refresh', {
         outcome: source.unreadable.size || source.view.incomplete ? 'degraded'
-          : failure ? 'error' : storageIssue || channelRead?.errorCode ? 'degraded' : 'success',
+          : failure ? 'error' : storageIssue || pauseIssue || channelRead?.errorCode ? 'degraded' : 'success',
         channel: lastChannel?.kind,
         ...(channelRead?.errorCode && { channel_code: channelRead.errorCode }),
-        pending: status.pending.length, ...(failure ?? storageIssue),
+        pending: status.pending.length, ...(failure ?? storageIssue ?? pauseIssue),
         ...(failure && storageIssue && { warnings: [storageIssue] })
       })
     }

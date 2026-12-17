@@ -85,6 +85,8 @@ Las preguntas llegan al Inicio del bot, sin abrir pestañas nuevas, y aparecen e
 
 El worker reinicia el Inicio la primera vez que lo usa y cada 12 preguntas para renovar el contexto. También podés pedirlo con **Reiniciar chat del bot**. El pedido se guarda y se procesa en una tanda de envíos cuando ninguna pregunta espera su ítem; el automático espera además a que pasen 5 minutos sin actividad en el Inicio.
 
+Con un canal distinto de `bot`, el worker solo relee los ítems del bot de preguntas abiertas y ninguno si `orca bot list` dice que el bot está pausado; si esa consulta falla, sigue leyendo y lo registra como `degraded`.
+
 Con `bot` elegido, si queda un envío o una respuesta sin confirmar, una elección rechazada o un ítem en otro chat, el panel lo muestra con su motivo (y el botón **Reintentar** cuando es `Envío sin confirmar`; si esa pregunta ya cerró, el aviso desaparece solo).
 
 > **Actualización conjunta:** la skill, el plugin de Orca y el servicio de Telegram se actualizan juntos. Después de traer `main`, ejecutá `orca plugin update ranteck.supervisar-orca --json` (o `orca plugin update --all`) y `systemctl --user restart supervisar-telegram`. Si alguna de las piezas queda vieja, sigue mandando avisos por fuera del canal elegido.

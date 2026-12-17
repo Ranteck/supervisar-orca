@@ -365,7 +365,14 @@ def home_chat():
                and checked(chat["closed"], bool) is False]
     return matches[0] if len(matches) == 1 and matches[0]["id"] not in ("", "new") else None
 
+def bot_paused():
+    data = cli(["bot", "list"])
+    matches = [row for row in checked(data["bots"], list) if row.get("name") == bot]
+    return checked(matches[0]["paused"], bool) if len(matches) == 1 else None
+
 def perform(params):
+    if operation == "orca bot list":
+        return bot_paused()
     if operation == "orca bot item list":
         return list_items(params)
     if operation == "orca bot item show":
@@ -750,6 +757,15 @@ export function readBotItems(
   return opts.numbers === undefined
     ? runBotCommand(orca, workspaceId, own, 'orca bot item list', bot, { all: opts.all, chatId: opts.chatId })
     : runBotCommand(orca, workspaceId, own, 'orca bot item show', bot, opts.numbers)
+}
+
+/** Whether the named bot is paused; a missing or duplicated bot is invalid output. */
+export async function botPaused(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string
+): Promise<boolean> {
+  const paused = await runBotCommand<boolean | null>(orca, workspaceId, own, 'orca bot list', bot, null)
+  if (paused === null) throw new SourceError('orca bot list', 'invalid_output', botErrors.invalid_output)
+  return paused
 }
 
 export async function homeChat(

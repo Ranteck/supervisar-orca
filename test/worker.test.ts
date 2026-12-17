@@ -92,6 +92,8 @@ elif args[:2] == ["bot", "new-chat"]:
     key = "new-chat"
 elif args[:2] == ["bot", "chats"]:
     key = "chats"
+elif args[:2] == ["bot", "list"]:
+    key = "list"
 elif args[:2] == ["orchestration", "send"]:
     key = "send"
 else:
@@ -107,6 +109,8 @@ if key.startswith("page:"):
         response = responses.get("all:" + key, response)
 if key == "chats" and any("new-chat" in row["args"] for row in map(json.loads, pathlib.Path("calls.jsonl").read_text().splitlines())):
     response = responses.get("after-restart", response)
+if response is None and key == "list":
+    response = {"result": {"bots": [{"name": "Supervisor", "paused": False}]}}
 if response is None and "--after" in args:
     response = {"result": {"events": []}}
 if response is None:
@@ -3777,4 +3781,48 @@ test('REQ-2: failed orca reply keeps question open with the same error and write
     await worker.deactivate()
     env.cleanup()
   }
+})
+
+const relayReads = (env: ReturnType<typeof setupPanelEnv>) => ({
+  shows: env.botCalls().filter(call => call.args[2] === 'show' && !call.args.includes('--after')).length,
+  lists: env.botCalls().filter(call => call.args[1] === 'list').length
+})
+
+async function relayReadCase(options: { open: boolean; list?: unknown }) {
+  const item = mockItem(alphaQuestion, 'home', 9)
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { chatId: 'home', item: 9, state: 'enviado' }) } })
+  if (!options.open) sourceState(env, closedAlpha)
+  env.setCanal('telegram\n')
+  env.botResponses({ ...openHome, 'page:': page(item), 'item:9': { result: item }, ...(options.list ? { list: options.list } : {}) })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    const refresh = worker.logs.map(line => JSON.parse(line)).findLast(row => row.event === 'bot.refresh')
+    return { ...relayReads(env), refresh }
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+}
+
+test('REQ-14: with telegram chosen the relay does not reread the bot item of a closed question', async () => {
+  assert.deepEqual((({ shows, lists }) => ({ shows, lists }))(await relayReadCase({ open: false })), { shows: 0, lists: 0 })
+})
+
+test('REQ-14: with telegram chosen and the bot active the relay rereads the item of an open question, asking about the pause once', async () => {
+  const { shows, lists } = await relayReadCase({ open: true })
+  assert.deepEqual({ shows, lists }, { shows: 1, lists: 1 })
+})
+
+test('REQ-14: with the bot paused the relay reads no item', async () => {
+  const { shows, lists } = await relayReadCase({ open: true, list: { result: { bots: [{ name: 'Supervisor', paused: true }] } } })
+  assert.deepEqual({ shows, lists }, { shows: 0, lists: 1 })
+})
+
+test('REQ-14: when the pause query fails the relay keeps reading and logs degraded', async () => {
+  const { shows, refresh } = await relayReadCase({ open: true, list: { error: 'boom' } })
+  assert.equal(shows, 1)
+  assert.equal(refresh.outcome, 'degraded')
+  assert.equal(refresh.operation, 'orca bot list')
+  assert.equal(refresh.code, 'orca_command_failed')
 })

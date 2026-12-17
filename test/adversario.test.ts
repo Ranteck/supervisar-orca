@@ -88,6 +88,8 @@ elif args[:2] == ["bot", "new-chat"]:
     key = "new-chat"
 elif args[:2] == ["bot", "chats"]:
     key = "chats"
+elif args[:2] == ["bot", "list"]:
+    key = "list"
 elif args[:2] == ["orchestration", "send"]:
     key = "send"
 else:
@@ -104,6 +106,8 @@ if key == "chats":
         response = responses[f"after-restart-{restarts}"]
     elif restarts > 0 and "after-restart" in responses:
         response = responses["after-restart"]
+if response is None and key == "list":
+    response = {"result": {"bots": [{"name": "Supervisor", "paused": False}]}}
 if response is None and "--after" in args:
     response = {"result": {"events": []}}
 if response is None:
