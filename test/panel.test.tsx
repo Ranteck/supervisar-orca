@@ -453,6 +453,51 @@ test('REQ-13: a failed option send after the panel moved on is announced on the 
   }
 })
 
+test('REQ-13: the failed-send warning survives typing, navigating and a later send, and goes away when dismissed or retried', async () => {
+  let fail = true
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, beta] }),
+    responder: () => { if (fail) throw new Error('Orca rechazó el envío.'); return { ok: true } }
+  } }) })
+  const warning = { type: 'Callout', text: /¿Importamos los datos\?.*Orca rechazó el envío\./ }
+  try {
+    await ui.press(firstRow)
+    await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
+    assert.ok(ui.find(warning))
+    await ui.type({ type: 'Input', label: 'Respuesta' }, 'borrador')
+    assert.ok(ui.find(warning), 'typing must not clear it')
+    fail = false
+    // Moving between questions ends the double-tap guard that follows an automatic advance.
+    await ui.press(previous)
+    await ui.press(nextButton)
+    assert.ok(ui.find(warning), 'navigating must not clear it')
+    await ui.type({ type: 'Input', label: 'Respuesta' }, 'borrador')
+    await ui.press({ type: 'Button', text: 'Enviar' })
+    assert.ok(ui.find({ type: 'Callout', text: /^Listo/ }))
+    assert.ok(ui.find(warning), 'a later successful send must not replace it')
+    await ui.press({ type: 'Button', text: 'Volver a esa pregunta' })
+    await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
+    assert.equal(ui.find(warning), null, 'retrying that question removes the warning')
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-13: a failed-send warning can be dismissed', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, beta] }),
+    responder: () => { throw new Error('Orca rechazó el envío.') }
+  } }) })
+  try {
+    await ui.press(firstRow)
+    await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
+    await ui.press({ type: 'Button', text: 'Cerrar aviso' })
+    assert.equal(ui.find({ type: 'Callout', text: /Orca rechazó el envío\./ }), null)
+  } finally {
+    ui.unmount()
+  }
+})
+
 test('disables all question controls during a reply and retains the draft after rejection', async () => {
   let rejectReply!: (error: Error) => void
   let markRequested!: () => void

@@ -27,8 +27,13 @@ const foldedProjects = atom<string[]>('foldedProjects', [], { persist: 'plugin' 
 const selected = atom<{ id: string; at: number } | null>('selected', null, { persist: 'plugin' })
 const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
-type NoticeState = { title: string; tone: Tone; text: string; back?: string }
+type NoticeState = { title: string; tone: Tone; text: string }
 const notice = atom<NoticeState | null>(null)
+type FailedSend = { id: string; title: string; tone: Tone; text: string }
+const failedSends = atom<FailedSend[]>('failedSends', [])
+function dropFailedSend(id: string) {
+  update(failedSends, previous => previous.filter(item => item.id !== id))
+}
 type ClosedNotice = { id: string; text: string }
 // Persisted so closed-elsewhere warnings keep their drafts across panel remounts; panel.check.ts seeds it.
 const closedNotices = atom<ClosedNotice[]>('closedNotices', [], { persist: 'plugin' })
@@ -208,12 +213,13 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
   const { id } = entry
   if (read(forms)[id]?.sending || read(sent).includes(sentKey(id, entry.conflict))) return
   set(confirming, null)
+  dropFailedSend(id)
   changeForm(id, { sending: true, action: input.action, source, error: '', tabError: '', uncertain: false, submittedEntry: entry })
   // After an early advance the in-form error is out of sight, so the screen Denis is on says it too.
   const warnElsewhere = (failureTitle: string, message: string, uncertain: boolean) => {
     if (!early?.nextEntry || currentSelectedId() === id) return
-    set(notice, { title: failureTitle, tone: uncertain ? 'warning' : 'danger', back: id,
-      text: `${title(entry.item.question, 90)}: ${message}` })
+    update(failedSends, previous => [...previous.filter(item => item.id !== id), { id, title: failureTitle,
+      tone: uncertain ? 'warning' : 'danger', text: `${title(entry.item.question, 90)}: ${message}` }])
   }
   let early: ReturnType<typeof successor> | undefined
   try {
@@ -323,14 +329,22 @@ const isOld = (at: number) => Date.now() - at > DAY
 
 function Notice() {
   const current = read(notice)
-  if (!current) return null
-  const { back } = current
-  return <Callout tone={current.tone} title={current.title}>
-    <Stack gap="xs">
-      <Text>{current.text}</Text>
-      {back && <Row justify="end"><Button size="sm" onPress={() => go(back)}>Volver a esa pregunta</Button></Row>}
-    </Stack>
-  </Callout>
+  return current ? <Callout tone={current.tone} title={current.title}><Text>{current.text}</Text></Callout> : null
+}
+
+// Own list, not `notice`: typing, navigating or a later send must not hide a send that failed out of sight.
+function FailedSends() {
+  return <>{read(failedSends).map(item =>
+    <Callout key={item.id} tone={item.tone} title={item.title}>
+      <Stack gap="xs">
+        <Text>{item.text}</Text>
+        <Row justify="end">
+          <Button size="sm" variant="ghost" onPress={() => dropFailedSend(item.id)}>Cerrar aviso</Button>
+          <Button size="sm" onPress={() => { dropFailedSend(item.id); go(item.id) }}>Volver a esa pregunta</Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )}</>
 }
 
 function ClosedNotices() {
@@ -592,6 +606,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
         }))} />}
       </Stack>}
       <Notice />
+      <FailedSends />
       {item.options.length ? <Field label={`Elegí una: se envía a ${item.orchestrator} al instante`}>
         <Box border radius="md">
           <List label="Opciones: elegir una la envía">{item.options.map((option, i) => {
@@ -741,6 +756,7 @@ export default function Panel() {
 
   return <Stack gap="md">
     <Notice />
+    <FailedSends />
     <ClosedNotices />
     <Stack gap="xs">
       <Row justify="between" align="center">
