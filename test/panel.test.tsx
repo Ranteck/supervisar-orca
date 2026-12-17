@@ -498,6 +498,39 @@ test('REQ-13: a failed-send warning can be dismissed', async () => {
   }
 })
 
+test('REQ-13: the successor of a folded question skips an earlier question whose send is still in flight', async () => {
+  const ask = { ...first, options: ['a) Sí'], options_text: 'a) Sí', recommended: null }
+  const b1 = { ...ask, msg_id: 'msg_b1', question: '¿B uno?', created_at: '2026-12-08T13:00:00Z' }
+  const b2 = { ...ask, msg_id: 'msg_b2', question: '¿B dos?', created_at: '2026-12-08T13:05:00Z' }
+  const a1 = { ...ask, msg_id: 'msg_a1', question: '¿A uno?', created_at: '2026-12-08T13:10:00Z' }
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, channel: { kind: 'bot' as const },
+      bot: { pending: [{ msgId: 'msg_a1', state: 'sin_chat' as const }] },
+      projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [a1] }, { ...empty, id: 'beta', name: 'beta', questions: [b1, b2] }] }),
+    responder: async input => { if (input.msg_id === 'msg_b1') await gate; return { ok: true } }
+  } }), persisted: foldedAlpha })
+  let sendingB1: Promise<void> | undefined
+  try {
+    await ui.press({ type: 'ListItem', text: /¿B uno\?/ })
+    sendingB1 = ui.press({ type: 'ListItem', text: /^a\) Sí/ })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    // A press waits for every request in flight, so the taps go unawaited while the first send is pending.
+    const taps: Promise<void>[] = []
+    for (const control of [{ type: 'Button', text: '← Pendientes' }, { type: 'ListItem', text: /¿A uno\?/ }, { type: 'ListItem', text: /^a\) Sí/ }]) {
+      taps.push(ui.press(control))
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+    assert.ok(ui.find({ type: 'Heading', text: '¿B dos?' }), 'must not go back to the question still sending')
+    release()
+    await Promise.all([sendingB1, ...taps])
+  } finally {
+    release()
+    ui.unmount()
+  }
+})
+
 test('disables all question controls during a reply and retains the draft after rejection', async () => {
   let rejectReply!: (error: Error) => void
   let markRequested!: () => void

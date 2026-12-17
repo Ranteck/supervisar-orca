@@ -206,7 +206,9 @@ function successor(entry: Entry) {
   const index = folded.includes(entry.project.id)
     ? 0
     : oldIndex === -1 ? -1 : expandedEntries(oldEntries.slice(0, oldIndex), folded).length
-  return { entries, index, nextEntry: index === -1 ? undefined : entries[index] }
+  // A folded question starts at the queue head, which may still be waiting for its own send.
+  const idle = entries.filter(item => !read(forms)[item.id]?.sending)
+  return { entries, index, nextEntry: index === -1 ? undefined : folded.includes(entry.project.id) ? idle[0] : entries[index] }
 }
 
 async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | number) {
