@@ -140,7 +140,7 @@ test('reply advances and numbers only expanded questions, then dismissing the la
     await ui.press({ type: 'ListItem', text: /¿Empezamos el backup\?/ })
     await ui.press({ type: 'ListItem', text: 'a) CSV' })
     assert.ok(ui.find({ type: 'Heading', text: finish.question }))
-    assert.ok(ui.find({ type: 'Callout', text: / · 1 de 1$/ }))
+    assert.equal(ui.find({ type: 'Callout', text: /^Listo/ }), null)
     assert.ok(ui.find({ type: 'Text', text: '1 / 1' }))
     await ui.press({ type: 'Button', text: 'Ya resuelta' })
     await ui.press({ type: 'Button', text: 'Sacar sin avisar' })
@@ -213,7 +213,7 @@ test('REQ-7: replying to the last question of a project skips folded groups and 
       await ui.press({ type: 'ListItem', text: /¿Terminamos la importación\?/ })
       await ui.press({ type: 'ListItem', text: 'a) CSV' })
       assert.ok(ui.find({ type: 'Heading', text: followUp.question }), `Expected gamma with beta created at ${foldedAt}`)
-      assert.ok(ui.find({ type: 'Callout', text: / · 2 de 2$/ }))
+      assert.equal(ui.find({ type: 'Callout', text: /^Listo/ }), null)
     } finally { ui.unmount() }
   }
 })
@@ -389,7 +389,7 @@ test('shows a failed option send and retries when touched again', async () => {
     await ui.press(option)
     assert.deepEqual(replies, [reply, reply])
     assert.equal(ui.find(failure), null)
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON». Ahora: orq-importar · 1 de 1' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: /^Listo/ }), null)
   } finally {
     ui.unmount()
   }
@@ -430,6 +430,21 @@ test('REQ-13: touching an option moves to the next question before the send is c
   } finally {
     rejectReply?.(new Error('cleanup'))
     await sending
+    ui.unmount()
+  }
+})
+
+test('REQ-13: a successful option send after the panel moved on shows no success notice', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, beta] }),
+    responder: () => ({ ok: true })
+  } }) })
+  try {
+    await ui.press(firstRow)
+    await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
+    assert.ok(ui.find({ type: 'Heading', text: '¿Cuándo hacemos backup?' }))
+    assert.equal(ui.find({ type: 'Callout', text: /^Listo/ }), null)
+  } finally {
     ui.unmount()
   }
 })
@@ -870,8 +885,8 @@ test('F27 confirms a sent reply and a resolved question on the next screen until
   try {
     await ui.press(firstRow)
     await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
-    const sentNotice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON». Ahora: orq-importar · 1 de 2' })
-    assert.equal(sentNotice?.props.tone, 'success', 'Touching the option must show the success notice')
+    const sentNotice = ui.find({ type: 'Callout', text: /^Listo/ })
+    assert.equal(sentNotice, null, 'REQ-13: an option tap that advanced shows no success notice')
     assert.ok(ui.find({ type: 'Heading', text: '¿Mostramos el aviso?' }))
     await ui.press(nextButton)
     assert.equal(ui.find({ type: 'Callout', text: /Enviado a/ }), null)
@@ -1567,7 +1582,7 @@ test('REQ-14 F21 replaces control-character runs with one space, keeps deliberat
   }
 })
 
-test('REQ-2 places the notice between metadata and options, shows destination and position, and keeps last-item notice on the list', async () => {
+test('REQ-2 keeps the success notice on the list after the last question, with no notice after an automatic advance', async () => {
   const q1 = { ...first, msg_id: 'msg_q1', orchestrator: 'orq-demo', question: '¿Primera pregunta?', options: ['a) Sí', 'b) No'], recommended: null, context: '' }
   const q2 = { ...q1, msg_id: 'msg_q2', orchestrator: 'orq-beta', question: '¿Segunda pregunta?', created_at: '2026-12-08T14:00:00Z' }
   const replies: ReplyInput[] = []
@@ -1581,15 +1596,7 @@ test('REQ-2 places the notice between metadata and options, shows destination an
   try {
     await ui.press({ type: 'ListItem', text: /Primera/ })
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
-    const sentText = 'Listo Enviado a orq-demo: «a) Sí». Ahora: orq-beta · 1 de 1'
-    const sentNotice = ui.find({ type: 'Callout', text: sentText })
-    assert.equal(sentNotice?.props.tone, 'success')
-    const tree = ui.tree() as { children: { children: { type: string; props?: Record<string, unknown> }[] }[] }
-    const scrollChildren = tree.children[0].children
-    const sepIndex = scrollChildren.findIndex(node => node.type === 'Separator')
-    const noticeIndex = scrollChildren.findIndex(node => node.type === 'Callout' && node.props?.tone === 'success')
-    const optionsIndex = scrollChildren.findIndex(node => node.type === 'Field')
-    assert.ok(sepIndex !== -1 && noticeIndex > sepIndex && noticeIndex < optionsIndex)
+    assert.equal(ui.find({ type: 'Callout', text: /^Listo/ }), null)
 
     now += 1000
     await ui.press({ type: 'ListItem', text: 'b) No' })
@@ -2285,7 +2292,7 @@ test('REQ-12 orders project groups by oldest question and updates next item and 
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
     assert.ok(ui.find({ type: 'Heading', text: 'Única beta' }))
     assert.ok(ui.find({ text: '1 / 2' }))
-    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-alpha: «a) Sí». Ahora: orq-beta · 1 de 2' }))
+    assert.equal(ui.find({ type: 'Callout', text: /^Listo/ }), null)
   } finally {
     ui.unmount()
   }
@@ -2532,25 +2539,6 @@ test('N8 guides the user under Puede que haya llegado depending on whether the t
   }
 })
 
-test('N11 names the next orchestrator and queue position in the sent notice without repeating the next question title', async () => {
-  const q1 = { ...first, msg_id: 'msg_n11_1', orchestrator: 'orq-alpha', question: '¿Primera pregunta?', options: ['a) Sí'], recommended: null, context: '' }
-  const q2 = { ...first, msg_id: 'msg_n11_2', orchestrator: 'orq-beta', question: '¿Segunda pregunta que no debe repetirse en el aviso?', created_at: '2026-12-08T14:00:00Z', options: ['a) No'], recommended: null, context: '' }
-  const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [q1, q2] }] }),
-    responder: () => ({ ok: true })
-  } }) })
-  try {
-    await ui.press({ type: 'ListItem', text: /¿Primera pregunta\?/ })
-    await ui.press({ type: 'ListItem', text: 'a) Sí' })
-    const sentNotice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-alpha: «a) Sí». Ahora: orq-beta · 1 de 1' })
-    assert.equal(sentNotice?.props.title, 'Listo')
-    assert.equal(sentNotice?.props.tone, 'success')
-    assert.equal(sentNotice?.text.includes(q2.question), false)
-  } finally {
-    ui.unmount()
-  }
-})
-
 test('REQ-12 puts the last project first when it holds the oldest question', async () => {
   const newer = { ...first, msg_id: 'msg_new', question: 'Más nueva', created_at: '2026-12-08T15:00:00Z', context: '' }
   const older = { ...first, msg_id: 'msg_old', question: 'Más vieja', created_at: '2026-12-08T10:00:00Z', context: '' }
@@ -2628,7 +2616,7 @@ test('REQ-11 (A): closed question without draft or with whitespace-only draft sh
   }
 })
 
-test('REQ-11 (B): closing the auto-advanced question without draft appends to the visible Listo notice instead of replacing it', async () => {
+test('REQ-11 (B): closing the auto-advanced question without draft announces it as closed elsewhere, with no success notice before', async () => {
   const q1 = { ...first, msg_id: 'msg_b1', orchestrator: 'orq-uno', question: '¿Primera?', options: ['a) Sí'], recommended: null, context: '' }
   const q2 = { ...first, msg_id: 'msg_b2', orchestrator: 'orq-dos', question: '¿Segunda?', created_at: '2026-12-08T14:00:00Z', options: ['a) No'], recommended: null, context: '' }
   let questions = [q1, q2]
@@ -2640,24 +2628,16 @@ test('REQ-11 (B): closing the auto-advanced question without draft appends to th
     await ui.press({ type: 'ListItem', text: /¿Primera\?/ })
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
     assert.ok(ui.find({ type: 'Heading', text: '¿Segunda?' }))
-    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí». Ahora: orq-dos · 1 de 1' }))
+    assert.equal(ui.find({ type: 'Callout', text: /^Listo/ }), null)
 
     questions = []
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    const noticeCallout = ui.find({
-      type: 'Callout',
-      text: 'Listo Enviado a orq-uno: «a) Sí». Ahora: orq-dos · 1 de 1. La pregunta de orq-dos se cerró en otro lado.'
-    })
-    assert.ok(noticeCallout)
-    assert.equal(noticeCallout.props.title, 'Listo')
-    assert.equal(noticeCallout.props.tone, 'success')
-    assert.equal(ui.findAll({ type: 'Callout' }).filter(node => node.props.title === 'Pregunta cerrada').length, 0)
+    assert.ok(ui.find({ type: 'Callout', text: 'Pregunta cerrada La pregunta de orq-dos se cerró en otro lado.' }))
   } finally {
     ui.unmount()
   }
 })
-
 test('REQ-7: while Reiniciar chat del bot is in flight, button is disabled without Guardando… and hides if channel leaves bot', async () => {
   let resolveRestart!: () => void
   const restartGate = new Promise<void>(resolve => { resolveRestart = resolve })

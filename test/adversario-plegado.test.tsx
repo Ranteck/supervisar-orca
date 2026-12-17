@@ -88,7 +88,7 @@ test('REQ-7: answering a folded-group question opened from BotPending advances t
       ui.find({ type: 'Heading', text: '¿Seguimos en beta?' }),
       'Should advance to the open expanded question in beta instead of returning to the list'
     )
-    assert.ok(ui.find({ type: 'Callout', text: /Ahora: orq-beta · 1 de 1$/ }))
+    assert.equal(ui.find({ type: 'Callout', text: /Ahora: orq-beta · 1 de 1$/ }), null)
     assert.ok(ui.find({ type: 'Text', text: '1 / 1' }))
   } finally {
     ui.unmount()
@@ -234,7 +234,7 @@ test('REQ-1 REQ-2 REQ-6 REQ-7: conflicts in folded groups count in group header,
     await ui.press({ type: 'ListItem', text: /¿Beta pregunta\?/ })
     await ui.press({ type: 'ListItem', text: /^a\) Sí/ })
     assert.ok(ui.find({ type: 'Heading', text: '¿Beta conflicto?' }))
-    assert.ok(ui.find({ type: 'Callout', text: /Ahora: orq-bc · 1 de 1$/ }))
+    assert.equal(ui.find({ type: 'Callout', text: /Ahora: orq-bc · 1 de 1$/ }), null)
 
     await ui.press(resolvedSel)
     await ui.press(confirmResolvedSel)

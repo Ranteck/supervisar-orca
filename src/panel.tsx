@@ -257,6 +257,8 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       return next
     })
     if (!early?.nextEntry) go(nextEntry?.id ?? null, Boolean(nextEntry))
+    // REQ-13: after an automatic advance only a failure is announced.
+    if (early?.nextEntry) return
     const baseNotice = input.action === 'reply'
       ? `Enviado a ${entry.item.orchestrator}: «${input.body}»`
       : `Marcada como resuelta: «${title(entry.item.question, 90)}»`
