@@ -367,10 +367,18 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const gone = !projects.has(mark.project)
         const row = open.get(mark.msgId)
         const chatItems = mark.chatId ? lists.get(mark.chatId) : undefined
-        if (skipped.has(mark.msgId) && row) continue
-        const itemUnread = !skipped.has(mark.msgId) && ((mark.item !== undefined && failedItems.has(mark.item)) ||
+        if (skipped.has(mark.msgId)) {
+          // Never read this cycle: only the closing bookkeeping runs, the delivery state stays as it was.
+          if (!row) {
+            const closedAt = mark.closedAt ?? now
+            if (now >= closedAt + retention) await drop(mark.msgId)
+            else if (closedAt !== mark.closedAt) await save({ ...mark, closedAt })
+          }
+          continue
+        }
+        const itemUnread = (mark.item !== undefined && failedItems.has(mark.item)) ||
           (mark.item === undefined && mark.chatId && !chatItems) ||
-          Boolean(chatItems?.some(item => failedItems.has(item.number) && canAnswer(item, mark))))
+          Boolean(chatItems?.some(item => failedItems.has(item.number) && canAnswer(item, mark)))
         if (!gone && itemUnread) {
           unreadMarks.add(mark.msgId)
           if (mark.state === 'enviado' && now < mark.at + ITEM_WAIT) awaiting.add(mark.msgId)

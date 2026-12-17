@@ -3826,3 +3826,30 @@ test('REQ-14: when the pause query fails the relay keeps reading and logs degrad
   assert.equal(refresh.operation, 'orca bot list')
   assert.equal(refresh.code, 'orca_command_failed')
 })
+
+async function closedMarkCase(mark: Parameters<typeof markFor>[1]) {
+  const item = mockItem(alphaQuestion, 'home', 9)
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { chatId: 'home', item: 9, ...mark }) } })
+  sourceState(env, closedAlpha)
+  env.setCanal('telegram\n')
+  env.botResponses({ ...openHome, 'page:': page(item), 'item:9': { result: item } })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await readAfterBotRefresh(worker)
+    return { view, stored: env.host.data().storage[key] as { state: string; closedAt?: number } | undefined }
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+}
+
+test('REQ-14: a closed mark skipped outside the bot channel keeps its state and only gets closedAt', async () => {
+  const { stored } = await closedMarkCase({ state: 'enviado', at: Date.now() - 2 * 60 * 60_000 })
+  assert.equal(stored?.state, 'enviado')
+  assert.equal(typeof stored?.closedAt, 'number')
+})
+
+test('REQ-14: a skipped closed mark is dropped once its retention passed', async () => {
+  const { stored } = await closedMarkCase({ state: 'enviado', at: Date.now() - 50 * 60 * 60_000, closedAt: Date.now() - 25 * 60 * 60_000 })
+  assert.equal(stored, undefined)
+})
