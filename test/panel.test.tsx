@@ -434,6 +434,25 @@ test('REQ-13: touching an option moves to the next question before the send is c
   }
 })
 
+test('REQ-13: a failed option send after the panel moved on is announced on the next question with a way back', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, beta] }),
+    responder: () => { throw new Error('Orca rechazó el envío.') }
+  } }) })
+  try {
+    await ui.press(firstRow)
+    await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
+    assert.ok(ui.find({ type: 'Heading', text: '¿Cuándo hacemos backup?' }))
+    const warning = ui.find({ type: 'Callout', text: /¿Importamos los datos\?.*Orca rechazó el envío\./ })
+    assert.equal(warning?.props.tone, 'danger')
+    await ui.press({ type: 'Button', text: 'Volver a esa pregunta' })
+    assert.ok(ui.find({ type: 'Callout', text: /Orca rechazó el envío\./ }))
+    assert.equal(ui.find({ type: 'Button', text: 'Volver a esa pregunta' }), null)
+  } finally {
+    ui.unmount()
+  }
+})
+
 test('disables all question controls during a reply and retains the draft after rejection', async () => {
   let rejectReply!: (error: Error) => void
   let markRequested!: () => void

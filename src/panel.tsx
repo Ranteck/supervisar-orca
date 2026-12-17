@@ -27,7 +27,7 @@ const foldedProjects = atom<string[]>('foldedProjects', [], { persist: 'plugin' 
 const selected = atom<{ id: string; at: number } | null>('selected', null, { persist: 'plugin' })
 const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
-type NoticeState = { title: string; tone: Tone; text: string }
+type NoticeState = { title: string; tone: Tone; text: string; back?: string }
 const notice = atom<NoticeState | null>(null)
 type ClosedNotice = { id: string; text: string }
 // Persisted so closed-elsewhere warnings keep their drafts across panel remounts; panel.check.ts seeds it.
@@ -209,10 +209,17 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
   if (read(forms)[id]?.sending || read(sent).includes(sentKey(id, entry.conflict))) return
   set(confirming, null)
   changeForm(id, { sending: true, action: input.action, source, error: '', tabError: '', uncertain: false, submittedEntry: entry })
+  // After an early advance the in-form error is out of sight, so the screen Denis is on says it too.
+  const warnElsewhere = (failureTitle: string, message: string, uncertain: boolean) => {
+    if (!early?.nextEntry || currentSelectedId() === id) return
+    set(notice, { title: failureTitle, tone: uncertain ? 'warning' : 'danger', back: id,
+      text: `${title(entry.item.question, 90)}: ${message}` })
+  }
+  let early: ReturnType<typeof successor> | undefined
   try {
     // REQ-13: an option moves on before the worker confirms; a failure leaves the question in the list with its error.
     // A draft or the last question stays put, so the successor is computed after the reply, from the fresh view.
-    const early = typeof source === 'number' ? successor(entry) : undefined
+    early = typeof source === 'number' ? successor(entry) : undefined
     if (early?.nextEntry) go(early.nextEntry.id, true)
     const result = await plugin.request('responder', input)
     if (!result.ok) {
@@ -223,6 +230,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
         errorTitle: 'Puede que haya llegado',
         uncertain: true
       })
+      warnElsewhere('Puede que haya llegado', result.message, true)
       return
     }
     const { nextEntry, index, entries } = early?.nextEntry ? early : successor(entry)
@@ -255,15 +263,12 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     // Worker turns pre-attempt timeouts into action_failed, so a timeout here occurred after attempting delivery.
     const isTimeout = input.action === 'reply' && cause instanceof Error &&
       'code' in cause && (cause as { code?: unknown }).code === 'timeout'
-    changeForm(id, {
-      sending: false,
-      source: undefined,
-      error: cause instanceof Error ? cause.message : 'No se pudo enviar la respuesta.',
-      errorTitle: isTimeout
-        ? 'Puede que haya llegado'
-        : input.action === 'reply' ? 'No se envió' : 'No se pudo marcar como resuelta',
-      uncertain: isTimeout
-    })
+    const message = cause instanceof Error ? cause.message : 'No se pudo enviar la respuesta.'
+    const failureTitle = isTimeout
+      ? 'Puede que haya llegado'
+      : input.action === 'reply' ? 'No se envió' : 'No se pudo marcar como resuelta'
+    changeForm(id, { sending: false, source: undefined, error: message, errorTitle: failureTitle, uncertain: isTimeout })
+    warnElsewhere(failureTitle, message, isTimeout)
   }
 }
 
@@ -318,7 +323,14 @@ const isOld = (at: number) => Date.now() - at > DAY
 
 function Notice() {
   const current = read(notice)
-  return current ? <Callout tone={current.tone} title={current.title}><Text>{current.text}</Text></Callout> : null
+  if (!current) return null
+  const { back } = current
+  return <Callout tone={current.tone} title={current.title}>
+    <Stack gap="xs">
+      <Text>{current.text}</Text>
+      {back && <Row justify="end"><Button size="sm" onPress={() => go(back)}>Volver a esa pregunta</Button></Row>}
+    </Stack>
+  </Callout>
 }
 
 function ClosedNotices() {
