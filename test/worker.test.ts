@@ -3860,3 +3860,35 @@ for (const answer of ['rechazada', 'respuesta_sin_confirmar']) {
     assert.deepEqual(view.bot?.pending, [])
   })
 }
+
+test('REQ-13: a panel reply does not wait for a blocked bot item read of another question', { timeout: 10_000 }, async () => {
+  const item = mockItem(alphaQuestion, 'home', 9)
+  const env = setupPanelEnv(undefined, false, true, { beta: true, storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  env.setCanal('telegram\n')
+  env.botResponses({ ...openHome, 'page:': page(item), 'item:9': { result: item } })
+  const reading = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  const fixture = fixtureWorker(env.root)
+  const worker = await mountWorker({ ...fixture, default: (orca: OrcaWorkerApi) => fixture.default({
+    ...orca,
+    host: { ...orca.host, async call(method, params, options) {
+      // Block outside mockHost: worker.request() also waits for every call pending inside mockHost.
+      if (method === 'terminal.create' && (params as { command: string }).command.includes('orca bot item show')) {
+        reading.resolve()
+        await gate.promise
+      }
+      return orca.host.call(method, params, options)
+    } }
+  }) }, { host: env.host })
+  try {
+    await worker.request('pendientes')
+    await reading.promise
+    assert.deepEqual(await worker.request('responder', { project: 'beta', msg_id: 'msg_beta', action: 'reply', body: 'El lunes' }), { ok: true })
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', 'El lunes', '--json']])
+    assert.equal(worker.logs.some(line => JSON.parse(line).event === 'bot.refresh'), false, 'the item read is still blocked')
+  } finally {
+    gate.resolve()
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
