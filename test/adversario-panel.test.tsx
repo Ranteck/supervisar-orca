@@ -34,7 +34,7 @@ const makeSnapshot = (projects: ProjectView[], overrides: Partial<Snapshot> = {}
   incomplete: false,
   complete: true,
   channel: { kind: 'panel', defaulted: true },
-  bot: { pending: [] },
+  bot: { stale: [], pending: [] },
   ...overrides
 })
 
@@ -909,7 +909,7 @@ test('REQ-13: shows full conflict answer text with origin below option when answ
 // --- REQ-5, REQ-7, REQ-10 ---
 
 test('REQ-5 REQ-7 REQ-10: restart errors stay inside collapsible while retry errors stay at top, and bot UI stays hidden off bot channel', async () => {
-  const botState: BotStatus = { pending: [{ msgId: 'msg_q1', state: 'envio_sin_confirmar' }] }
+  const botState: BotStatus = { stale: [], pending: [{ msgId: 'msg_q1', state: 'envio_sin_confirmar' }] }
   let channel: import('../src/protocol').ChannelStatus = { kind: 'bot' }
   let failBot = true
 
@@ -919,7 +919,7 @@ test('REQ-5 REQ-7 REQ-10: restart errors stay inside collapsible while retry err
         pendientes: () => makeSnapshot([makeProject('alpha', { questions: [baseQuestion] })], { channel, bot: botState }),
         bot: () => {
           if (failBot) throw new Error('Error del bot.')
-          return { pending: [] }
+          return { stale: [], pending: [] }
         }
       }
     })
@@ -954,7 +954,7 @@ test('REQ-7: failing restart reopens Bot del celular when collapsed while reques
       requests: {
         pendientes: () => makeSnapshot([makeProject('alpha', { questions: [baseQuestion] })], {
           channel: { kind: 'bot' },
-          bot: { pending: [] }
+          bot: { stale: [], pending: [] }
         }),
         bot: botGate
       }

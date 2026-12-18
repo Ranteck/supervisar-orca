@@ -180,7 +180,7 @@ test('a bot notice can open a question in a folded project', async () => {
     host: mockHost({ requests: { pendientes: () => ({
       ...projectSnapshot(),
       channel: { kind: 'bot' },
-      bot: { pending: [{ msgId: first.msg_id, state: 'sin_chat' }] }
+      bot: { stale: [], pending: [{ msgId: first.msg_id, state: 'sin_chat' }] }
     }) } }),
     persisted: foldedAlpha
   })
@@ -224,7 +224,7 @@ test('REQ-7: replying from the bot notice returns to the list when every project
       pendientes: () => ({
         ...projectSnapshot(), projects: [alpha],
         channel: { kind: 'bot' },
-        bot: { pending: [{ msgId: first.msg_id, state: 'sin_chat' }] }
+        bot: { stale: [], pending: [{ msgId: first.msg_id, state: 'sin_chat' }] }
       }),
       responder: () => ({ ok: true })
     } }),
@@ -522,7 +522,7 @@ test('REQ-13: the successor of a folded question skips an earlier question whose
   const gate = new Promise<void>(resolve => { release = resolve })
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ incomplete: false, complete: true, channel: { kind: 'bot' as const },
-      bot: { pending: [{ msgId: 'msg_a1', state: 'sin_chat' as const }] },
+      bot: { stale: [], pending: [{ msgId: 'msg_a1', state: 'sin_chat' as const }] },
       projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [a1] }, { ...empty, id: 'beta', name: 'beta', questions: [b1, b2] }] }),
     responder: async input => { if (input.msg_id === 'msg_b1') await gate; return { ok: true } }
   } }), persisted: foldedAlpha })
@@ -1258,7 +1258,7 @@ const retryBotButton = button('Reintentar')
 test('REQ-5 REQ-7 REQ-10 shows Avisos por line, hides away controls and channel selector, and warns on invalid or stalled telegram', async () => {
   let channel: import('../src/protocol').ChannelStatus = { kind: 'panel', defaulted: true }
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel, bot: { pending: [{ msgId: 'msg_a', state: 'envio_sin_confirmar' }] } })
+    pendientes: () => ({ ...snapshot([a]), channel, bot: { stale: [], pending: [{ msgId: 'msg_a', state: 'envio_sin_confirmar' }] } })
   } }) })
   try {
     assert.ok(ui.find({ type: 'Text', text: 'Avisos por: panel (por defecto)' }))
@@ -1307,7 +1307,7 @@ test('REQ-5 REQ-7 REQ-10 shows Avisos por line, hides away controls and channel 
 test('A4: bot pending items stay visible after switching channel, but unsent rows and Reintentar need the bot channel', async () => {
   let channel: import('../src/protocol').ChannelStatus = { kind: 'telegram', delivering: true }
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel, bot: { pending: [
+    pendientes: () => ({ ...snapshot([a]), channel, bot: { stale: [], pending: [
       { msgId: 'msg_a', state: 'rechazada', reason: 'respondida' },
       { msgId: 'msg_other', state: 'envio_sin_confirmar' }
     ] } })
@@ -1326,7 +1326,7 @@ test('A4: bot pending items stay visible after switching channel, but unsent row
 
 test('A7: warns that the bot is not delivering when the relay found no open Home', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot', delivering: false }, bot: { pending: [] } })
+    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot', delivering: false }, bot: { stale: [], pending: [] } })
   } }) })
   try {
     assert.equal(ui.find({ type: 'Callout', title: 'El bot no está entregando' })?.props.tone, 'warning')
@@ -1337,11 +1337,11 @@ test('A7: warns that the bot is not delivering when the relay found no open Home
 test('requests a Home restart when bot channel is active and shows request errors', async () => {
   const requests: unknown[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot(), channel: { kind: 'bot' }, bot: { pending: [] } }),
+    pendientes: () => ({ ...snapshot(), channel: { kind: 'bot' }, bot: { stale: [], pending: [] } }),
     bot: input => {
       requests.push(input)
       if (requests.length === 1) throw new Error('No se pudo actualizar el bot.')
-      return { pending: [] }
+      return { stale: [], pending: [] }
     }
   } }) })
   try {
@@ -1356,7 +1356,7 @@ test('requests a Home restart when bot channel is active and shows request error
 })
 
 test('shows all pending bot states and only retries an unconfirmed forward', async () => {
-  const bot: BotStatus = { pending: [
+  const bot: BotStatus = { stale: [], pending: [
     { msgId: 'msg_a', state: 'envio_sin_confirmar' },
     { msgId: 'msg_b', state: 'respuesta_sin_confirmar', reason: 'fallo_envio' },
     { msgId: 'msg_c', state: 'rechazada', reason: 'multilinea' },
@@ -1391,7 +1391,7 @@ test('shows all pending bot states and only retries an unconfirmed forward', asy
 })
 
 test('review 5: the panel applies channel and bot status even if its change event arrives during the project request', async () => {
-  const initial = { ...snapshot(), channel: { kind: 'panel' as const, defaulted: true }, bot: { pending: [] } }
+  const initial = { ...snapshot(), channel: { kind: 'panel' as const, defaulted: true }, bot: { stale: [], pending: [] } }
   const gate = Promise.withResolvers<typeof initial>()
   const entered = Promise.withResolvers<void>()
   let reads = 0
@@ -1402,7 +1402,7 @@ test('review 5: the panel applies channel and bot status even if its change even
         return gate.promise
       }
       return reads > 2
-        ? { ...initial, channel: { kind: 'bot' as const }, bot: { pending: [] } }
+        ? { ...initial, channel: { kind: 'bot' as const }, bot: { stale: [], pending: [] } }
         : initial
     }
   } }) })
@@ -2132,7 +2132,7 @@ test('REQ-4 renders two-line rows with up to 90 characters without truncate and 
 
 test('keeps Bot del celular below the queue only for bot channel without switch or threshold text', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot' }, bot: { pending: [] } })
+    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot' }, bot: { stale: [], pending: [] } })
   } }) })
   try {
     const tree = ui.tree() as { children: { type: string; props?: { title?: string } }[] }
@@ -2157,12 +2157,12 @@ test('keeps Bot del celular below the queue only for bot channel without switch 
 
 test('shows top retry error above the queue even when collapsible is closed', async () => {
   let failRetry = true
-  const bot: BotStatus = { pending: [{ msgId: 'msg_a', state: 'envio_sin_confirmar' }] }
+  const bot: BotStatus = { stale: [], pending: [{ msgId: 'msg_a', state: 'envio_sin_confirmar' }] }
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot' }, bot }),
     bot: () => {
       if (failRetry) throw new Error('Sin conexión con el bot.')
-      return { pending: [] }
+      return { stale: [], pending: [] }
     }
   } }) })
   try {
@@ -2182,7 +2182,7 @@ test('shows top retry error above the queue even when collapsible is closed', as
 })
 
 test('REQ-7 uses singular title for one pending item, opens queued items only, and keeps retry outside ListItem', async () => {
-  const bot: BotStatus = { pending: [
+  const bot: BotStatus = { stale: [], pending: [
     { msgId: 'msg_a', state: 'envio_sin_confirmar' },
     { msgId: 'msg_gone', state: 'rechazada', reason: 'opcion_invalida' }
   ] }
@@ -2239,11 +2239,11 @@ test('REQ-7 uses singular title for one pending item, opens queued items only, a
 test('REQ-8 shows restart tooltip and distinguishes saved, timeout, and failed restart responses', async () => {
   let mode: 'saved' | 'timeout' | 'error' = 'saved'
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot' }, bot: { pending: [] } }),
+    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot' }, bot: { stale: [], pending: [] } }),
     bot: () => {
       if (mode === 'timeout') throw hostError('timeout', 'El plugin aún no pudo confirmar el cambio del bot.')
       if (mode === 'error') throw new Error('Error al reiniciar.')
-      return { pending: [] }
+      return { stale: [], pending: [] }
     }
   } }) })
   try {
@@ -2346,7 +2346,7 @@ test('N4 keys the scrollable detail Box by question id so each question opens wi
 test('N5 labels Reintentar with the question title whenever the bot has multiple pending items, even with one retryable', async () => {
   let pending: BotStatus['pending'] = [{ msgId: 'msg_a', state: 'envio_sin_confirmar' }]
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a, b]), channel: { kind: 'bot' }, bot: { pending } })
+    pendientes: () => ({ ...snapshot([a, b]), channel: { kind: 'bot' }, bot: { stale: [], pending } })
   } }) })
   try {
     const findRetryRow = () => {
@@ -2472,11 +2472,11 @@ test('N6 shows Sacando… during Ya resuelta and disables Reiniciar chat del bot
   let resolveBot!: () => void
   const botGate = new Promise<void>(resolve => { resolveBot = resolve })
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a, b]), channel: { kind: 'bot' }, bot: { pending: [] } }),
+    pendientes: () => ({ ...snapshot([a, b]), channel: { kind: 'bot' }, bot: { stale: [], pending: [] } }),
     responder: async () => { await responderGate; return { ok: true } },
     bot: async () => {
       await botGate
-      return { pending: [] }
+      return { stale: [], pending: [] }
     }
   } }) })
   let botPending: Promise<void> | undefined
@@ -2560,7 +2560,7 @@ test('REQ-12 puts the last project first when it holds the oldest question', asy
 
 test('REQ-7 keeps Bot del celular collapsible free of threshold text and shows ghost Reiniciar chat del bot', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot' }, bot: { pending: [] } })
+    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot' }, bot: { stale: [], pending: [] } })
   } }) })
   try {
     assert.equal(ui.find(botCollapsible)?.props.open, false)
@@ -2643,10 +2643,10 @@ test('REQ-7: while Reiniciar chat del bot is in flight, button is disabled witho
   const restartGate = new Promise<void>(resolve => { resolveRestart = resolve })
   let channel: import('../src/protocol').ChannelStatus = { kind: 'bot' }
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel, bot: { pending: [] } }),
+    pendientes: () => ({ ...snapshot([a]), channel, bot: { stale: [], pending: [] } }),
     bot: async () => {
       await restartGate
-      return { pending: [] }
+      return { stale: [], pending: [] }
     }
   } }) })
   let restartPending: Promise<void> | undefined

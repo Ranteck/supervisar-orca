@@ -46,6 +46,15 @@ export type ProjectView = {
 }
 
 export type Channel = 'panel' | 'bot' | 'telegram'
+export type Activation = {
+  id: string
+  desdeMs: number
+  anteriores: 'pendiente' | 'si' | 'no'
+  por: 'menu' | 'chat' | 'telegram'
+}
+export type ChannelsState =
+  | { kind: 'ok'; activos: Partial<Record<Channel, Activation>>; legacyWritten: boolean }
+  | { kind: 'invalid'; errorCode: string }
 
 export type ChannelStatus =
   | { kind: 'panel'; defaulted: boolean }
@@ -81,6 +90,7 @@ export type Reason =
   | 'multilinea' | 'largo' | 'opcion_invalida' | 'fallo_envio'
 
 export type BotStatus = {
+  stale: string[]
   pending: {
     msgId: string
     state: 'envio_sin_confirmar' | 'respuesta_sin_confirmar' | 'rechazada' | 'sin_chat'

@@ -420,7 +420,7 @@ test('refresh reads the bundled estado even with a stale skill path', async () =
   const worker = await mountWorker(isolatedWorker(join(root, 'state')), { host })
   try {
     assert.deepEqual(await worker.request('pendientes'), {
-      projects: [], incomplete: false, complete: true, channel: { kind: 'panel', defaulted: true }, bot: { pending: [] }
+      projects: [], incomplete: false, complete: true, channel: { kind: 'panel', defaulted: true }, bot: { pending: [], stale: [] }
     })
     assert.equal(host.callsOf('terminal.create').length, 1)
     assert.ok(worker.logs.some(line => line.includes('project_directory_missing')))
@@ -1211,7 +1211,7 @@ for (const blocked of ['initial read', 'refresh', 'refresh failure', 'retry refr
       mock.timers.tick(1)
       await flush()
       if (slowRefresh) {
-        assert.deepEqual(response, { pending: [] })
+        assert.deepEqual(response, { pending: [], stale: [] })
         assert.equal(host.data().storage['bot:restart'], isRetry ? undefined : 'manual')
         blockedWork.resolve()
         if (blocked === 'refresh failure') await assert.rejects(() => worker.request('pendientes'))
@@ -1373,7 +1373,7 @@ test('bot logs each panel outcome once with the id of the refresh it starts and 
     await assert.rejects(() => worker.request('bot', { away: true } as unknown as { newChat?: true }), { code: 'invalid_params' })
     await assert.rejects(() => worker.request('bot', { unexpected: 'private input' } as unknown as { newChat?: true }), { code: 'invalid_params' })
     failProjectList = true
-    assert.deepEqual(await worker.request('bot', { newChat: true }), { pending: [] })
+    assert.deepEqual(await worker.request('bot', { newChat: true }), { pending: [], stale: [] })
     assert.equal(host.data().storage['bot:restart'], 'manual')
 
     const events = worker.logs.map(line => JSON.parse(line))
@@ -1423,7 +1423,7 @@ test('a saved bot change is degraded when shutdown prevents refresh', async () =
     await saving.promise
     await main.deactivate()
     releaseSave.resolve()
-    assert.deepEqual(await request, { pending: [] })
+    assert.deepEqual(await request, { pending: [], stale: [] })
     assert.equal(host.data().storage['bot:restart'], 'manual')
     const events = worker.logs.map(line => JSON.parse(line))
     const panel = events.findLast(row => row.event === 'panel.bot')
@@ -3233,7 +3233,7 @@ test('reports channel status from canal and telegram latido, ignores botThreshol
   try {
     const first = await worker.request('pendientes')
     assert.deepEqual(first.channel, { kind: 'panel', defaulted: true })
-    assert.deepEqual(first.bot, { pending: [] })
+    assert.deepEqual(first.bot, { pending: [], stale: [] })
     await waitForBotRefresh(worker)
 
     writeFileSync(canalPath, 'panel\n')
@@ -3246,6 +3246,9 @@ test('reports channel status from canal and telegram latido, ignores botThreshol
 
     mkdirSync(tgDir, { recursive: true })
     writeFileSync(latidoPath, '2026-12-16T12:00:00Z\n')
+    await refreshBotCycle(worker)
+    assert.deepEqual((await worker.request('pendientes')).channel, { kind: 'telegram', delivering: false })
+    writeFileSync(latidoPath, '2026-12-16T12:00:00Z\ncontrato 2\n')
     const fresh = new Date(Date.now() - 2 * 60_000)
     utimesSync(latidoPath, fresh, fresh)
     await refreshBotCycle(worker)
@@ -3335,10 +3338,10 @@ test('bot persists changes even if refresh fails, rejects retry/newChat off bot 
     await readAfterBotRefresh(worker)
     const readOnly = await worker.request('bot')
     assert.equal('saved' in readOnly, false)
-    assert.deepEqual(readOnly, { pending: [] })
+    assert.deepEqual(readOnly, { pending: [], stale: [] })
     const noOp = await worker.request('bot', {})
     assert.equal('saved' in noOp, false)
-    assert.deepEqual(noOp, { pending: [] })
+    assert.deepEqual(noOp, { pending: [], stale: [] })
 
     env.failProjectList(true)
     const degradedRestart = await worker.request('bot', { newChat: true })
@@ -3891,4 +3894,109 @@ test('REQ-13: a panel reply does not wait for a blocked bot item read of another
     await worker.deactivate()
     env.cleanup()
   }
+})
+
+const activationA = 'a'.repeat(32)
+const activationB = 'b'.repeat(32)
+function switchBot(env: ReturnType<typeof setupPanelEnv>, active: boolean, id = activationA, anteriores = 'no', desde_ms = 0) {
+  env.setCanal('panel\n')
+  writeFileSync(join(env.stateDir, 'canales.json'), JSON.stringify({ version: 2, activos: active ? {
+    panel: { id: 'c'.repeat(32), desde_ms: 0, anteriores: 'no', por: 'menu' },
+    bot: { id, desde_ms, anteriores, por: 'menu' }
+  } : {} }))
+}
+
+test('sends only while bot is on', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  switchBot(env, false)
+  env.botResponses(openHome)
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.equal(commands(env, 'handoff').length, 0)
+    switchBot(env, true)
+    await refreshBotCycle(worker)
+    assert.equal(commands(env, 'handoff').length, 1)
+    assert.equal((env.host.data().storage[key] as { activation: string }).activation, activationA)
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('off bot shows no pending notices and keeps reading published answers; reactivation shows no old notices', async () => {
+  const env = setupPanelEnv(undefined, false, true, { beta: true, storage: {
+    [key]: { ...markFor(alphaQuestion, { item: 9 }), activation: activationA },
+    'bot:sent:msg_beta': { ...markFor(betaQuestion, { project: 'beta', answer: 'respuesta_sin_confirmar' }), activation: activationA }
+  } })
+  const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV', 'done')
+  switchBot(env, false)
+  env.botResponses({ ...openHome, 'item:9': { result: item }, 'page:': page(item) })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending, [])
+    assert.equal(env.readCommands().filter(args => args.includes('reply')).length, 1)
+    switchBot(env, true, activationB)
+    assert.deepEqual((await refreshBotCycle(worker)).pending, [])
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('uncertain earlier send is stale, not resent', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: {
+    [key]: { ...markFor(alphaQuestion, { state: 'envio_sin_confirmar' }), activation: activationA }
+  } })
+  switchBot(env, true, activationB, 'si', Date.now())
+  env.botResponses(openHome)
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await readAfterBotRefresh(worker)
+    assert.deepEqual(view.bot?.pending, [])
+    assert.deepEqual(view.bot?.stale, ['msg_alpha'])
+    assert.equal(commands(env, 'handoff').length, 0)
+    await worker.request('bot', { retry: 'msg_alpha' })
+    assert.equal(commands(env, 'handoff').length, 1)
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('invalid canales.json sends nothing', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  env.botResponses(openHome)
+  writeFileSync(join(env.stateDir, 'canales.json'), '{')
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await readAfterBotRefresh(worker)).channel, { kind: 'invalid' })
+    assert.equal(commands(env, 'handoff').length, 0)
+    writeFileSync(join(env.stateDir, 'canales.json'), JSON.stringify({ version: 3, activos: {} }))
+    await refreshBotCycle(worker)
+    assert.equal(commands(env, 'handoff').length, 0)
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('cuts by activation in the relay and sends earlier ones once on si', async () => {
+  const env = setupPanelEnv(undefined, false, true, { beta: true })
+  const cutoff = Date.parse(betaQuestion.created_at)
+  switchBot(env, true, activationA, 'pendiente', cutoff)
+  env.botResponses(openHome)
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.deepEqual(commands(env, 'handoff').map(call => call.args[9]), ['msg_beta'])
+    switchBot(env, true, activationA, 'si', cutoff)
+    await refreshBotCycle(worker)
+    assert.deepEqual(commands(env, 'handoff').map(call => call.args[9]), ['msg_beta', 'msg_alpha'])
+    await refreshBotCycle(worker)
+    assert.deepEqual(commands(env, 'handoff').map(call => call.args[9]), ['msg_beta', 'msg_alpha'])
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('respects QUESTIONS_PER_CHAT with bot activation', async () => {
+  const env = setupPanelEnv(undefined, false, true, { beta: true, storage: {
+    'bot:chat': { id: 'home', count: 11 }
+  } })
+  switchBot(env, true)
+  env.botResponses(openHome)
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.equal(commands(env, 'handoff').length, 1)
+    assert.equal(commands(env, 'new-chat').length, 0)
+    assert.deepEqual(env.host.data().storage['bot:chat'], { id: 'home', count: 12 })
+  } finally { await worker.deactivate(); env.cleanup() }
 })

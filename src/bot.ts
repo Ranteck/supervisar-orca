@@ -1,4 +1,4 @@
-import type { BotItem, Channel, Question, Reason } from './protocol'
+import type { Activation, BotItem, Channel, Question, Reason } from './protocol'
 
 // 'fuera' and 'umbral' are no longer produced; bot:sent: marks saved before canales still carry them.
 type Trigger = 'canal' | 'fuera' | 'umbral'
@@ -7,6 +7,7 @@ export type PublishedQuestion = { ask: string; buttons: string[]; description: s
 
 export type Sent = {
   msgId: string
+  activation: string
   project: string
   chatId?: string
   item?: number
@@ -37,10 +38,14 @@ export function parseChannel(raw: string): Channel | 'invalid' {
   return 'invalid'
 }
 
-export function dueForward(questions: Question[], sent: Map<string, Sent>, items: BotItem[]): { msgId: string; trigger: Trigger }[] {
+export function eligibleForActivation(question: Question, activation: Activation): boolean {
+  return Date.parse(question.created_at) >= activation.desdeMs || activation.anteriores === 'si'
+}
+
+export function dueForward(questions: Question[], sent: Map<string, Sent>, items: BotItem[], activation: Activation): { msgId: string; trigger: Trigger }[] {
   const linked = new Set(items.map(item => firstLine(item.description)))
   return questions
-    .filter(question => !sent.has(question.msg_id) && !linked.has(messageLine(question.msg_id)))
+    .filter(question => eligibleForActivation(question, activation) && !sent.has(question.msg_id) && !linked.has(messageLine(question.msg_id)))
     .map(question => ({ msgId: question.msg_id, trigger: 'canal' }))
 }
 

@@ -11,7 +11,7 @@ const question = (msg_id: string, fields: Partial<Question>): Question => ({
 const project = (id: string, fields: Partial<ProjectView>): ProjectView =>
   ({ id, name: id, questions: [], conflicts: [], caidos: [], ...fields })
 const snapshot = (...projects: ProjectView[]): Snapshot => ({
-  projects, incomplete: false, complete: true, channel: { kind: 'panel', defaulted: true }, bot: { pending: [] }
+  projects, incomplete: false, complete: true, channel: { kind: 'panel', defaulted: true }, bot: { stale: [], pending: [] }
 })
 // Same id the panel builds for each entry.
 const entryId = (projectId: string, msgId: string) => JSON.stringify([projectId, msgId])
@@ -93,7 +93,7 @@ export default defineCheck({
       pendientes: {
         ...lista,
         channel: { kind: 'bot' },
-        bot: { pending: [
+        bot: { stale: [], pending: [
           { msgId: 'msg_largo', state: 'envio_sin_confirmar' },
           { msgId: 'msg_ruta', state: 'respuesta_sin_confirmar', reason: 'fallo_envio' },
           { msgId: 'msg_vieja', state: 'sin_chat' },

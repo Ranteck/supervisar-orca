@@ -10,7 +10,8 @@ const question: Question = {
   question: '¿Sigo?', options: ['a) Seguir', 'b) Esperar'], options_text: '', recommended: 0,
   context: 'intent/private/plan.md', terminal: 'term_private'
 }
-const sent: Sent = { msgId: question.msg_id, project: 'Alpha', chatId: 'chat_one', at: now,
+const legacy = { id: 'legacy', desdeMs: 0, anteriores: 'no' as const, por: 'chat' as const }
+const sent: Sent = { activation: legacy.id, msgId: question.msg_id, project: 'Alpha', chatId: 'chat_one', at: now,
   trigger: 'umbral', state: 'enviado' }
 const description = 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ¿Sigo?\nOpciones:\na) Seguir\nb) Esperar'
 const item: BotItem = { number: 3, status: 'done', chatId: 'chat_one',
@@ -24,7 +25,7 @@ const choice: BotEvent = { id: 'choice_one', kind: 'commented', actor: 'owner', 
 test('forwards unmarked open questions with canal trigger and parses valid channel files strictly', () => {
   const questions = [question]
   const empty = new Map<string, Sent>()
-  assert.deepEqual(dueForward(questions, empty, []), [{ msgId: question.msg_id, trigger: 'canal' }])
+  assert.deepEqual(dueForward(questions, empty, [], legacy), [{ msgId: question.msg_id, trigger: 'canal' }])
   assert.equal(parseChannel('panel\n'), 'panel')
   assert.equal(parseChannel('bot\n'), 'bot')
   assert.equal(parseChannel('telegram\n'), 'telegram')
@@ -35,9 +36,9 @@ test('forwards unmarked open questions with canal trigger and parses valid chann
 
 test('an existing mark or linked item suppresses forwarding even when it cannot authenticate an answer', () => {
   const questions = [question]
-  assert.deepEqual(dueForward(questions, new Map([[question.msg_id, sent]]), []), [])
-  assert.deepEqual(dueForward(questions, new Map([[question.msg_id, undefined as unknown as Sent]]), []), [])
-  assert.deepEqual(dueForward(questions, new Map(), [{ ...item, chatId: 'other' }]), [])
+  assert.deepEqual(dueForward(questions, new Map([[question.msg_id, sent]]), [], legacy), [])
+  assert.deepEqual(dueForward(questions, new Map([[question.msg_id, undefined as unknown as Sent]]), [], legacy), [])
+  assert.deepEqual(dueForward(questions, new Map(), [{ ...item, chatId: 'other' }], legacy), [])
   assert.equal(canAnswer({ ...item, chatId: 'other' }, sent), false)
   assert.equal(canAnswer(item, { ...sent, chatId: undefined }), false)
   assert.equal(canAnswer({ ...item, description: 'Mensaje original: msg_other' }, sent), false)
@@ -241,4 +242,14 @@ test('rejects a made from another question, missing creation fields and edited h
   assert.equal(linkedItem(question.msg_id, [{ ...item, number: 1 }, valid], item.chatId, brief), valid)
   assert.deepEqual(ownerChoice({ ...valid, events: [made, published, { ...choice, text: ' a) Seguir ' }] },
     question, brief, undefined), { eventId: choice.id, rejected: 'opcion_invalida' })
+})
+
+test('cuts by activation and sends earlier ones once on si', () => {
+  const activation = { id: 'a'.repeat(32), desdeMs: now, anteriores: 'pendiente' as const, por: 'menu' as const }
+  const earlier = { ...question, msg_id: 'msg_earlier', created_at: new Date(now - 1).toISOString() }
+  const questions = [earlier, question]
+  assert.deepEqual(dueForward(questions, new Map(), [], activation).map(row => row.msgId), [question.msg_id])
+  const yes = { ...activation, anteriores: 'si' as const }
+  assert.deepEqual(dueForward(questions, new Map(), [], yes).map(row => row.msgId), [earlier.msg_id, question.msg_id])
+  assert.deepEqual(dueForward(questions, new Map([[earlier.msg_id, { ...sent, msgId: earlier.msg_id, activation: 'b'.repeat(32), state: 'envio_sin_confirmar' }]]), [], yes).map(row => row.msgId), [question.msg_id])
 })

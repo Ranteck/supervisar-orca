@@ -33,7 +33,7 @@ const makeSnapshot = (projects: ProjectView[], overrides: Partial<Snapshot> = {}
   projects,
   incomplete: false,
   complete: true,
-  bot: { pending: [] },
+  bot: { stale: [], pending: [] },
   ...overrides
 })
 
@@ -65,7 +65,7 @@ test('REQ-7: answering a folded-group question opened from BotPending advances t
         makeProject('alpha', { questions: [alphaQ] })
       ], {
         channel: { kind: 'bot' },
-        bot: { pending: [{ msgId: alphaQ.msg_id, state: 'sin_chat' }] }
+        bot: { stale: [], pending: [{ msgId: alphaQ.msg_id, state: 'sin_chat' }] }
       }),
       responder: input => {
         replies.push(input)
@@ -267,7 +267,7 @@ test('REQ-7: Anterior and Siguiente skip folded groups, and opening a folded que
       requests: {
         pendientes: () => makeSnapshot(projects, {
           channel: { kind: 'bot' },
-          bot: { pending: [{ msgId: betaQ.msg_id, state: 'sin_chat' }] }
+          bot: { stale: [], pending: [{ msgId: betaQ.msg_id, state: 'sin_chat' }] }
         }),
         responder: () => ({ ok: false, uncertain: true, message: 'Sin confirmar.' })
       }
@@ -327,11 +327,11 @@ test('REQ-6 REQ-8: with all projects folded, BotPending retries and opens questi
     requests: {
       pendientes: () => makeSnapshot([makeProject('alpha', { questions: [alphaQ] })], {
         channel: { kind: 'bot' },
-        bot: { pending: [{ msgId: alphaQ.msg_id, state: 'envio_sin_confirmar' }] }
+        bot: { stale: [], pending: [{ msgId: alphaQ.msg_id, state: 'envio_sin_confirmar' }] }
       }),
       bot: input => {
         retryCalls.push(input)
-        return { pending: [] }
+        return { stale: [], pending: [] }
       }
     }
   })
