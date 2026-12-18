@@ -2740,13 +2740,15 @@ test('menu opens from more button; saved switches and keyboard-operable controls
 })
 
 test('switch shows saved state and reverts on failure with notice', async () => {
+  let channels = channelView('panel')
   const requests: unknown[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot(), channels: channelView('panel') }),
+    pendientes: () => ({ ...snapshot(), channels }),
     canales: input => {
       requests.push(input)
       if (requests.length === 1) throw hostError('action_failed', 'No se pudo guardar.')
-      return input.op === 'apagar' ? channelView('panel') : channelView('panel', 'bot')
+      channels = input.op === 'apagar' ? channelView('panel') : channelView('panel', 'bot')
+      return channels
     }
   } }) })
   const botSwitch = { type: 'Switch', label: 'Bot de Orca' }
@@ -2886,4 +2888,32 @@ test('expired earlier question refreshes without enabling the channel and report
     assert.equal(ui.find(button('Sí')), null)
     assert.deepEqual(requests, [{ op: 'anteriores', canal: 'telegram', id: 'telegram-activation', respuesta: 'si' }])
   } finally { ui.unmount() }
+})
+
+test('a late menu reply must not overwrite a newer refresh after an external disable', { timeout: 4000 }, async () => {
+  const gate = Promise.withResolvers<ChannelsView>()
+  const started = Promise.withResolvers<void>()
+  let reads = 0
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ projects: [], incomplete: false, complete: true, channels: ++reads === 1 ? channelView('panel') : channelView() }),
+    canales: async () => {
+      started.resolve()
+      return gate.promise
+    }
+  } }) })
+  const bot = { type: 'Switch', label: 'Bot de Orca' }
+  try {
+    await ui.press({ type: 'IconButton', label: 'Configuración' })
+    const changing = ui.toggle(bot)
+    await started.promise
+    // canal command read the on state, then chat turned it off before the response arrived.
+    const refreshed = ui.post('pendientes.changed', { ok: true })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(reads, 2)
+    assert.ok(ui.find({ text: 'Sin avisos' }))
+    assert.equal(ui.find(bot)?.props.checked, false)
+    gate.resolve(channelView('bot'))
+    await Promise.all([changing, refreshed])
+    assert.equal(ui.find(bot)?.props.checked, false)
+  } finally { gate.resolve(channelView('bot')); ui.unmount() }
 })

@@ -71,11 +71,13 @@ function currentSelectedId() {
     ? selection.id : null
 }
 
+let refreshSequence = 0
 async function refresh(signal: AbortSignal, requested = false) {
+  const sequence = ++refreshSequence
   set(loading, true)
   try {
     const snapshot = await plugin.request('pendientes', { refresh: requested }, { signal })
-    if (!signal.aborted) {
+    if (!signal.aborted && sequence === refreshSequence) {
       const selectedId = currentSelectedId()
       const entries = openEntries(snapshot)
       const liveEntry = selectedId === null ? undefined : entries.find(entry => entry.id === selectedId)
@@ -138,9 +140,9 @@ async function refresh(signal: AbortSignal, requested = false) {
       set(readAt, Date.now())
     }
   } catch (cause) {
-    if (!signal.aborted) set(error, cause instanceof Error ? cause.message : 'No se pudo actualizar el panel.')
+    if (!signal.aborted && sequence === refreshSequence) set(error, cause instanceof Error ? cause.message : 'No se pudo actualizar el panel.')
   } finally {
-    if (!signal.aborted) {
+    if (!signal.aborted && sequence === refreshSequence) {
       set(confirming, null)
       set(loading, false)
     }
@@ -488,15 +490,8 @@ async function changeChannel(input: ChannelsInput) {
   set(channelsBusy, true)
   set(channelsError, '')
   try {
-    const channels = await plugin.request('canales', input)
-    if (botActivation(read(view)?.channels) !== botActivation(channels)) {
-      set(botError, null)
-      set(botRestartNotice, null)
-    }
-    update(view, snapshot => snapshot && {
-      ...snapshot, channels,
-      bot: botActivation(snapshot.channels) === botActivation(channels) ? snapshot.bot : { pending: [], stale: [] }
-    })
+    await plugin.request('canales', input)
+    await manual()
   } catch (cause) {
     set(settingsOpen, true)
     set(channelsError, cause instanceof Error ? cause.message : 'No se pudo cambiar el estado de canales.')
