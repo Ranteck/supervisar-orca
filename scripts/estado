@@ -619,7 +619,9 @@ def snapshot():
             })
         if run_id not in closed:
             resumable = bool(session and profile)
-            command = (shlex.join([profile, "--resume", session]) if resumable
+            effort = "medium" if re.match(r"\d+/\d+", progress) else "high"
+            command = (shlex.join([profile, "--resume", session, "--effort", effort,
+                                   "--autocompact", "500k"]) if resumable
                        else shlex.join(["orca", "orchestration", "run-use", "--id", run_id]))
             report["sessions"].append(dict(run=run_id, intent=intent, live=live,
                                            directory=str(path), command=command,
