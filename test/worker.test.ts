@@ -4247,3 +4247,78 @@ test('bot sends new question while Telegram is also active', async () => {
     assert.equal(commands(env, 'handoff').length, 1)
   } finally { await worker.deactivate(); env.cleanup() }
 })
+
+function externalCanal(env: ReturnType<typeof setupPanelEnv>, ...args: string[]) {
+  return runFixtureCommand(['python3', fileURLToPath(new URL('../scripts/canal', import.meta.url)), ...args, '--json'].join(' '),
+    env.root, join(env.root, 'bin'), { HOME: env.root })
+}
+
+test('disable during actual handoff stops the remaining batch and survives restart', async () => {
+  const env = setupPanelEnv(undefined, false, true, { beta: true, storage: { 'bot:chat': { id: 'home', count: 1 } } })
+  switchBot(env, true)
+  env.botResponses(openHome)
+  let changed = false
+  env.beforeBot(command => {
+    if (!changed && command.includes('orchestration send')) {
+      changed = true
+      switchBot(env, false)
+    }
+  })
+  let worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.ok(changed)
+    assert.equal(commands(env, 'handoff').length, 1)
+    await worker.deactivate()
+    worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    await readAfterBotRefresh(worker)
+    assert.equal(commands(env, 'handoff').length, 1)
+    switchBot(env, true, activationB, 'pendiente', Date.now())
+    assert.deepEqual(await refreshBotCycle(worker), { pending: [], stale: [] })
+    assert.equal(commands(env, 'handoff').length, 1)
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('panel confirmation competes with chat and Telegram, old yes is rejected', async () => {
+  const env = setupPanelEnv(undefined, false, true, { canal: 'panel\n' })
+  env.botResponses(openHome)
+  let worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const first = await worker.request('canales', { op: 'prender', canal: 'bot' })
+    assert.equal(first.kind, 'ok')
+    const id = first.activos.bot!.id
+    externalCanal(env, 'prender', 'telegram', '--por', 'telegram')
+    const decision = { op: 'anteriores', canal: 'bot', id, respuesta: 'si' } as const
+    await worker.request('canales', decision)
+    await assert.rejects(worker.request('canales', decision), /venció/)
+    externalCanal(env, 'apagar', 'bot', '--por', 'chat')
+    externalCanal(env, 'prender', 'bot', '--por', 'telegram')
+    await assert.rejects(worker.request('canales', decision), /venció/)
+    await worker.deactivate()
+    worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    const state = (await worker.request('pendientes')).channels!
+    assert.equal(state.kind, 'ok')
+    assert.notEqual(state.activos.bot!.id, id)
+    assert.equal(state.activos.bot!.anteriores, 'pendiente')
+    assert.ok(state.activos.telegram)
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('off legacy bot still answers published item once after migration and restart', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: {
+    [key]: markFor(alphaQuestion, { item: 9 })
+  } })
+  const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV', 'done')
+  env.botResponses({ ...openHome, 'item:9': { result: item }, 'page:': page(item) })
+  externalCanal(env, 'apagar', 'bot', '--por', 'chat')
+  let worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot, { pending: [], stale: [] })
+    assert.equal(env.readCommands().filter(args => args.includes('reply')).length, 1)
+    await worker.deactivate()
+    worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    await readAfterBotRefresh(worker)
+    assert.equal(env.readCommands().filter(args => args.includes('reply')).length, 1)
+    assert.equal(commands(env, 'handoff').length, 0)
+  } finally { await worker.deactivate(); env.cleanup() }
+})
