@@ -526,7 +526,7 @@ function ChannelSettings({ channels, bot, entries }: { channels: ChannelsView; b
         </Stack>
       })}
       {channels.kind === 'ok' && channels.pendientes.map(({ canal, id, cantidad }) => {
-        if (canal !== 'bot' && canal !== 'telegram') return null
+        if (cantidad === 0 || (canal !== 'bot' && canal !== 'telegram')) return null
         if (!channels.activos[canal] || channels.activos[canal]?.id !== id) return null
         return <Stack key={'anteriores:' + id} gap="xs">
           <Text>{`¿Mandar las ${cantidad} anteriores a ${channelLabels[canal]}?`}</Text>

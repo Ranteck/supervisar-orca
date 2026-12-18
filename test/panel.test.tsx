@@ -2765,6 +2765,35 @@ test('switch shows saved state and reverts on failure with notice', async () => 
   } finally { ui.unmount() }
 })
 
+test('menu hides earlier question prompt when zero are waiting', async () => {
+  const channels = channelView('telegram')
+  channels.pendientes = [{ canal: 'telegram', id: 'telegram-activation', cantidad: 0 }]
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), channels })
+  } }) })
+  try {
+    await ui.press(settingsButton)
+    assert.ok(ui.find({ type: 'Switch', label: 'Telegram' }))
+    assert.equal(ui.find({ type: 'Text', text: /anteriores/ }), null)
+    assert.equal(ui.find(button('Sí')), null)
+    assert.equal(ui.find(button('No')), null)
+  } finally { ui.unmount() }
+})
+
+test('menu shows earlier question prompt when two are waiting', async () => {
+  const channels = channelView('telegram')
+  channels.pendientes = [{ canal: 'telegram', id: 'telegram-activation', cantidad: 2 }]
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), channels })
+  } }) })
+  try {
+    await ui.press(settingsButton)
+    assert.ok(ui.find({ type: 'Text', text: '¿Mandar las 2 anteriores a Telegram?' }))
+    assert.ok(ui.find(button('Sí')))
+    assert.ok(ui.find(button('No')))
+  } finally { ui.unmount() }
+})
+
 test('pending earlier question answers si and no with activation id', async () => {
   const channels = channelView('bot', 'telegram')
   channels.pendientes = [{ canal: 'bot', id: 'bot-activation', cantidad: 2 }, { canal: 'telegram', id: 'telegram-activation', cantidad: 3 }]
