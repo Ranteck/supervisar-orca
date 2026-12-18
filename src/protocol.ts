@@ -56,13 +56,22 @@ export type ChannelsState =
   | { kind: 'ok'; activos: Partial<Record<Channel, Activation>>; legacyWritten: boolean }
   | { kind: 'invalid'; errorCode: string }
 
+export type ChannelsInput =
+  | { op: 'prender' | 'apagar'; canal: Channel }
+  | { op: 'anteriores'; canal: Channel; id: string; respuesta: 'si' | 'no' }
+
+export type ChannelsView = ChannelsState & {
+  entrega: Partial<Record<'bot' | 'telegram', 'si' | 'no' | 'sin verificar'>>
+  pendientes: { canal: string; id: string; cantidad: number }[]
+}
+
 export type ChannelStatus =
   | { kind: 'panel'; defaulted: boolean }
   | { kind: 'bot'; delivering?: false }
   | { kind: 'telegram'; delivering: boolean }
   | { kind: 'invalid' }
 
-export type Snapshot = { projects: ProjectView[]; incomplete: boolean; complete: boolean; channel?: ChannelStatus; bot?: BotStatus }
+export type Snapshot = { projects: ProjectView[]; incomplete: boolean; complete: boolean; channel?: ChannelStatus; channels?: ChannelsView; bot?: BotStatus }
 
 // Bot relay contract, mapped from `orca bot item … --json` by the item reader.
 export type BotEvent = {
@@ -100,6 +109,7 @@ export type BotStatus = {
 
 declare module 'orca' {
   interface PluginRequests {
+    canales: { input: ChannelsInput; output: ChannelsView }
     bot: { input: { retry?: string; newChat?: true }; output: BotStatus }
     pendientes: { input: { refresh?: boolean }; output: Snapshot }
     responder: { input: ReplyInput; output: { ok: true } | { ok: false; uncertain: true; message: string } }

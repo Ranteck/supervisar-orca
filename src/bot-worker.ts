@@ -111,19 +111,32 @@ export async function readChannelStatus(stateDir = defaultStateDir(), now = Date
   if (channels.kind === 'invalid') return { channels, status: { kind: 'invalid' }, errorCode: channels.errorCode }
   if (channels.activos.bot) return { channels, status: { kind: 'bot' } }
   if (!channels.activos.telegram) return { channels, status: { kind: 'panel', defaulted } }
+  const { delivering, errorCode } = await readTelegramDelivery(stateDir, now)
+  return { channels, status: { kind: 'telegram', delivering }, ...(errorCode && { errorCode }) }
+}
+
+export async function readTelegramDelivery(stateDir: string, now = Date.now()): Promise<{ delivering: boolean; errorCode?: string }> {
   try {
     const path = join(stateDir, 'telegram', 'latido')
     const info = await stat(path)
-    const delivering = info.isFile() && now - info.mtimeMs <= TELEGRAM_HEARTBEAT_MAX_AGE_MS &&
+    const age = now - info.mtimeMs
+    const delivering = info.isFile() && age >= -minute && age <= TELEGRAM_HEARTBEAT_MAX_AGE_MS &&
       (await readFile(path, 'utf8')).split('\n').includes('contrato 2')
-    return { channels, status: { kind: 'telegram', delivering } }
+    return { delivering }
   } catch (cause) {
     // Missing or unreadable heartbeat is treated as not delivering without switching channels.
     const code = errnoCode(cause)
-    return {
-      channels, status: { kind: 'telegram', delivering: false },
-      ...(code && code !== 'ENOENT' && { errorCode: code })
-    }
+    return { delivering: false, ...(code !== 'ENOENT' && { errorCode: code ?? 'heartbeat_read_failed' }) }
+  }
+}
+
+export async function telegramPublished(stateDir: string): Promise<Set<string>> {
+  try {
+    const map = record(JSON.parse(await readFile(join(stateDir, 'telegram', 'mensajes.json'), 'utf8')))
+    return new Set(Object.values(record(map.messages)).map(entry => string(record(entry).msg_id)))
+  } catch (cause) {
+    if (errnoCode(cause) === 'ENOENT') return new Set()
+    throw cause
   }
 }
 
@@ -213,6 +226,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
   answered: ReadonlySet<string>, stateDir = defaultStateDir()) {
   let status: BotStatus = { pending: [], stale: [] }
   let statusActivation: string | undefined
+  let verifiedHome: { activation: string; delivering: boolean | undefined } | undefined
   let lastChannel: ChannelStatus | undefined
   let poll = false
   const set = (key: string, value: JsonValue) =>
@@ -362,14 +376,16 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         try {
           const found = await homeChat(...args)
           if (!found) throw new SourceError('orca bot chats', 'home_unavailable', 'No se encontró un Inicio abierto para el bot.')
+          if (activation) verifiedHome = { activation: activation.id, delivering: true }
           return found
         } catch (cause) {
+          if (activation) verifiedHome = { activation: activation.id, delivering: cause instanceof SourceError && cause.code === 'home_unavailable' ? false : undefined }
           homeFailure = issue(cause, 'orca bot chats')
           if (lastChannel?.kind === 'bot') lastChannel = { kind: 'bot', delivering: false }
           return undefined
         }
       }
-      if (possible.length) {
+      if (possible.length || (activation && activation.id !== legacyId)) {
         home = await readHome()
         if (!home) {
           failure = homeFailure
@@ -727,5 +743,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       })
     }
   }
-  return { refresh, request, status: () => status, channelStatus: () => lastChannel, needsPoll: () => poll }
+  return {
+    refresh, request, status: () => status, channelStatus: () => lastChannel,
+    statusFor: (id: string | undefined): BotStatus => id && statusActivation === id ? status : { pending: [], stale: [] },
+    delivery: (id: string) => verifiedHome?.activation === id ? verifiedHome.delivering : undefined,
+    needsPoll: () => poll
+  }
 }

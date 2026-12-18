@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import type { HostErrorCode, OrcaWorkerApi } from 'orca/worker'
-import { identifier, readProjectState, sendPanelResponse, snapshot, SourceError } from './fuentes'
+import { changeChannels, identifier, record, readProjectState, sendPanelResponse, snapshot, SourceError } from './fuentes'
 import { updateQuestionsStatus, vigilar } from './vigia-worker'
-import { botRelay, defaultStateDir, readChannelStatus, type AnswerQuestion, type AnswerResult } from './bot-worker'
+import { botRelay, defaultStateDir, readChannelStatus, readChannels, readTelegramDelivery, telegramPublished, type AnswerQuestion, type AnswerResult } from './bot-worker'
 import { replyBodyError } from './bot'
-import type { Snapshot } from './protocol'
+import type { ChannelsInput, ChannelsState, ChannelsView, Snapshot } from './protocol'
 
 const minute = 60_000
 const debounce = 5_000
@@ -112,6 +112,21 @@ function validateReplyInput(input: unknown, meta: { msgId?: string; action?: 're
     throw new PanelError('invalid_params', 'Los datos del envío no son válidos.', 'invalid_input', operation)
   }
   return { project: raw.project, msgId, action, body }
+}
+
+function validateChannelsInput(input: unknown): ChannelsInput {
+  const invalid = () => new PanelError('invalid_params', 'Los datos del canal no son válidos.', 'invalid_input', 'validar canales')
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid()
+  const raw = input as Record<string, unknown>
+  const { op, canal, id, respuesta } = raw
+  if (canal !== 'panel' && canal !== 'bot' && canal !== 'telegram') throw invalid()
+  if (op === 'prender' || op === 'apagar') {
+    if (Object.keys(raw).some(key => key !== 'op' && key !== 'canal')) throw invalid()
+    return { op, canal }
+  }
+  if (op !== 'anteriores' || Object.keys(raw).some(key => !['op', 'canal', 'id', 'respuesta'].includes(key)) ||
+    typeof id !== 'string' || !/^[0-9a-f]{32}$/.test(id) || (respuesta !== 'si' && respuesta !== 'no')) throw invalid()
+  return { op, canal, id, respuesta }
 }
 
 export default function activate(
@@ -238,6 +253,80 @@ export default function activate(
     }, Math.max(wait, started + minute - performance.now()))
   }
 
+  async function channelsView(view: Snapshot, channels: ChannelsState): Promise<ChannelsView> {
+    const result: ChannelsView = { ...channels, entrega: {}, pendientes: [] }
+    if (channels.kind === 'invalid') return result
+    const { bot: botActivation, telegram } = channels.activos
+    if (botActivation) {
+      const delivering = bot.delivery(botActivation.id)
+      result.entrega.bot = delivering === undefined ? 'sin verificar' : delivering ? 'si' : 'no'
+    }
+    if (telegram) {
+      const { delivering, errorCode } = await readTelegramDelivery(stateDir)
+      result.entrega.telegram = errorCode ? 'sin verificar' : delivering ? 'si' : 'no'
+    }
+    const questions = view.projects.flatMap(project => project.questions)
+    for (const canal of ['bot', 'telegram'] as const) {
+      const activation = channels.activos[canal]
+      if (!activation || activation.anteriores !== 'pendiente') continue
+      const earlier = questions.filter(question => Date.parse(question.created_at) < activation.desdeMs)
+      let published = new Set<string>()
+      try {
+        if (canal === 'bot') {
+          for (const question of earlier) {
+            const { value } = await orca.host.call('storage.get', { key: 'bot:sent:' + question.msg_id })
+            if (value != null && record(value).state === 'enviado') published.add(question.msg_id)
+          }
+        } else if (earlier.length) {
+          published = await telegramPublished(stateDir)
+        }
+      } catch {
+        orca.log(JSON.stringify({ event: 'panel.channels', id: randomUUID(), outcome: 'degraded',
+          operation: 'leer publicaciones anteriores', code: 'publication_read_failed', canal }))
+      }
+      result.pendientes.push({ canal, id: activation.id, cantidad: earlier.filter(question => !published.has(question.msg_id)).length })
+    }
+    return result
+  }
+
+  orca.panels.handle('canales', async input => {
+    const id = randomUUID()
+    let parsed: ChannelsInput | undefined
+    try {
+      parsed = validateChannelsInput(input)
+      const args = [parsed.op, parsed.canal]
+      if (parsed.op === 'anteriores') args.push(parsed.id, parsed.respuesta)
+      const exitCode = await changeChannels(orca, own, args, id)
+      if (exitCode === 3) throw new PanelError('conflict', 'La pregunta de anteriores venció.', 'expired_activation', 'cambiar canales')
+      if (exitCode !== 0) throw new PanelError('action_failed', 'No se pudo guardar el estado de canales.', 'canal_command_failed', 'cambiar canales')
+      // The saved channel state can be returned without waiting for another project read.
+      let view: Snapshot = recent && 'view' in recent ? filterSnapshot(recent.view, answered, settled)
+        : { projects: [], incomplete: true, complete: false }
+      clearTimeout(timer)
+      const refresh = inflight ?? read()
+      if (recent && 'view' in recent) {
+        // read() reports any failure and publishes the new counts when it finishes.
+        void refresh.catch(() => undefined)
+      } else {
+        try {
+          view = await refresh
+        } catch {
+          // read() reported the refresh failure.
+        }
+      }
+      const channels = await channelsView(view, await readChannels(stateDir))
+      orca.panels.post('pendientes.changed', { ok: true })
+      orca.log(JSON.stringify({ event: 'panel.channels', id, outcome: 'success', op: parsed.op, canal: parsed.canal }))
+      return channels
+    } catch (cause) {
+      const error = toPanelError(cause, 'cambiar canales', 'No se pudo cambiar el estado de canales.')
+      orca.log(JSON.stringify({ event: 'panel.channels', id,
+        outcome: error.code === 'conflict' || error.code === 'invalid_params' ? 'rejected' : 'error',
+        operation: error.operation, code: error.logCode, ...(parsed && { op: parsed.op, canal: parsed.canal }) }))
+      throw error
+    }
+  })
+
   orca.panels.handle('pendientes', async input => {
     let view: Snapshot
     if (inflight) view = await inflight
@@ -249,14 +338,14 @@ export default function activate(
       if ('error' in recent) throw recent.error
       view = filterSnapshot(recent.view, answered, settled)
     }
-    if (view.channel) return view
-    // Fallback read: the relay has not run yet, so it has no channel status to reuse.
-    const { status: channel, errorCode } = await readChannelStatus(stateDir)
+    const { status, channels, errorCode } = await readChannelStatus(stateDir)
     if (errorCode) orca.log(JSON.stringify({ event: 'panel.channel', outcome: 'degraded', operation: 'leer canal', code: errorCode }))
+    const channel = view.channel ?? status
     if (recent && 'view' in recent && !recent.view.channel) {
       recent = { ...recent, view: { ...recent.view, channel } }
     }
-    return { ...view, channel }
+    const botStatus = bot.statusFor(channels.kind === 'ok' ? channels.activos.bot?.id : undefined)
+    return { ...view, channel, channels: await channelsView(view, channels), bot: botStatus }
   })
 
   function closureError(result: Extract<AnswerResult, { closed: unknown }>) {

@@ -23,6 +23,7 @@ def frame(marker, data):
 `
 
 const bundledEstadoPath = fileURLToPath(new URL('../scripts/estado', import.meta.url))
+const bundledCanalPath = fileURLToPath(new URL('../scripts/canal', import.meta.url))
 const bundledResponderPath = fileURLToPath(new URL('../scripts/responder', import.meta.url))
 
 const readEstado = pythonFrame + `import importlib.machinery, importlib.util, pathlib, stat, subprocess, sys
@@ -815,7 +816,7 @@ async function runOrcaCommand(
   onSuccess?: () => Promise<unknown>,
   onUncertain?: () => void,
   onCreateAttempt?: () => void,
-  onNonZero?: () => void
+  onNonZero?: (exitCode: number) => void
 ): Promise<number> {
   const marker = prefix + '_' + randomUUID().replaceAll('-', '')
   const command = 'sh -c ' + quote(args.map(quote).join(' ') + ' >/dev/null 2>&1; printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
@@ -833,7 +834,7 @@ async function runOrcaCommand(
     }
     // Record delivery before cleanup, whose failure cannot undo a successful send.
     if (batch.exitCode === 0 && onSuccess) await onSuccess()
-    else if (batch.exitCode !== 0) onNonZero?.()
+    else if (batch.exitCode !== 0) onNonZero?.(batch.exitCode)
     return batch.exitCode
   }, onCreateAttempt)
 }
@@ -874,6 +875,21 @@ function parseWakeReceipt(exitCode: number, payload: unknown): WakeReceipt {
     : undefined
   const held = parseHeldReason(result.warnings)
   return { exitCode, ...(messageId ? { messageId } : {}), ...(held ? { held } : {}) }
+}
+
+export async function changeChannels(orca: OrcaWorkerApi, own: Set<string>, args: string[], id: string): Promise<number> {
+  const { workspace } = await loadHostContext(orca, false)
+  if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'No hay un workspace disponible para cambiar los canales.')
+  let exitCode: number | undefined
+  try {
+    exitCode = await runOrcaCommand(orca, workspace.id, own, 'Supervisar · canales', 'CANALES',
+      'cambiar canales', ['python3', bundledCanalPath, ...args, '--por', 'menu', '--json'],
+      async () => { exitCode = 0 }, undefined, undefined, code => { exitCode = code })
+  } catch (cause) {
+    if (exitCode === undefined || !(cause instanceof SourceError) || cause.code !== 'terminal_close_failed') throw cause
+    orca.log(JSON.stringify({ event: 'panel.channels.cleanup', id, outcome: 'degraded', operation: cause.operation, code: cause.code }))
+  }
+  return exitCode
 }
 
 export async function sendWake(

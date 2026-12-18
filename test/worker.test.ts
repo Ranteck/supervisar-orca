@@ -420,7 +420,9 @@ test('refresh reads the bundled estado even with a stale skill path', async () =
   const worker = await mountWorker(isolatedWorker(join(root, 'state')), { host })
   try {
     assert.deepEqual(await worker.request('pendientes'), {
-      projects: [], incomplete: false, complete: true, channel: { kind: 'panel', defaulted: true }, bot: { pending: [], stale: [] }
+      projects: [], incomplete: false, complete: true, channel: { kind: 'panel', defaulted: true },
+      channels: { kind: 'ok', activos: { panel: { id: '0'.repeat(32), desdeMs: 0, anteriores: 'no', por: 'chat' } }, legacyWritten: false, entrega: {}, pendientes: [] },
+      bot: { pending: [], stale: [] }
     })
     assert.equal(host.callsOf('terminal.create').length, 1)
     assert.ok(worker.logs.some(line => line.includes('project_directory_missing')))
@@ -577,6 +579,8 @@ function setupPanelEnv(supervisorRun = 'run_sup_alpha', includeMissing = false, 
   const root = mkdtempSync(join(tmpdir(), 'supervisar-panel-'))
   const stateDir = join(root, 'state')
   mkdirSync(stateDir, { recursive: true })
+  mkdirSync(join(root, '.local/state'), { recursive: true })
+  symlinkSync(stateDir, join(root, '.local/state/supervisar'))
   const setCanal = (content: string | null) => {
     const path = join(stateDir, 'canal')
     if (content === null) rmSync(path, { force: true })
@@ -668,12 +672,12 @@ ${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
       }),
       'terminal.create': async ({ command, title }: { command: string; title: string }) => {
         const sending = title === 'Supervisar · respuesta' || title === 'Supervisar · resuelta'
-        fixtureTerminal(root, sending || title === 'Supervisar · lectura' || title === 'Supervisar · bot')
+        fixtureTerminal(root, sending || title === 'Supervisar · lectura' || title === 'Supervisar · bot' || title === 'Supervisar · canales')
         if (sending && beforeSend) await beforeSend()
         if (title === 'Supervisar · bot' && beforeBot) await beforeBot(command)
         const terminalId = 'term_tmp_' + Math.random().toString(16).slice(2, 8)
         terminals.set(terminalId, {
-          lines: runFixtureCommand(command, root, binDir, { ORCA_LOG: orcaLog, ORCA_EXIT: String(sendExit) }),
+          lines: runFixtureCommand(command, root, binDir, { ORCA_LOG: orcaLog, ORCA_EXIT: String(sendExit), ...(title === 'Supervisar · canales' && { HOME: root }) }),
           readFails: sending && failSendRead, closeFails: sending && failSendClose
         })
         return { terminalId }
@@ -4016,5 +4020,120 @@ test('respects QUESTIONS_PER_CHAT with bot activation', async () => {
     assert.equal(commands(env, 'handoff').length, 1)
     assert.equal(commands(env, 'new-chat').length, 0)
     assert.deepEqual(env.host.data().storage['bot:chat'], { id: 'home', count: 12 })
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('rejects unknown canales input', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    for (const input of [
+      { op: 'prender', canal: 'panel', extra: 'private-input' },
+      { op: 'apagar', canal: 'unknown' },
+      { op: 'anteriores', canal: 'bot', id: 'bad', respuesta: 'si' },
+      { op: 'prender', canal: 'bot', id: '0'.repeat(32) }
+    ]) await assert.rejects(worker.request('canales', input as never), { code: 'invalid_params' })
+    assert.equal(existsSync(join(env.stateDir, 'canales.json')), false)
+    const events = worker.logs.map(line => JSON.parse(line)).filter(event => event.event === 'panel.channels')
+    assert.equal(events.length, 4)
+    assert.ok(events.every(event => event.outcome === 'rejected' && event.code === 'invalid_input' && event.id))
+    assert.equal(worker.logs.some(line => line.includes('private-input')), false)
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('runs bundled canal with --por menu and returns reread state', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const result = await worker.request('canales', { op: 'prender', canal: 'telegram' })
+    assert.equal(result.kind, 'ok')
+    assert.equal(result.activos.telegram?.por, 'menu')
+    assert.equal(result.activos.telegram?.anteriores, 'pendiente')
+    assert.equal(result.entrega.telegram, 'no')
+    assert.ok(result.activos.panel)
+    assert.equal(JSON.parse(readFileSync(join(env.stateDir, 'canales.json'), 'utf8')).activos.telegram.id, result.activos.telegram?.id)
+    assert.deepEqual((await worker.request('pendientes')).channels?.activos, result.activos)
+    const off = await worker.request('canales', { op: 'apagar', canal: 'telegram' })
+    assert.equal(off.activos.telegram, undefined)
+    const events = worker.logs.map(line => JSON.parse(line)).filter(event => event.event === 'panel.channels')
+    assert.deepEqual(events.map(({ op, canal, outcome }) => ({ op, canal, outcome })), [
+      { op: 'prender', canal: 'telegram', outcome: 'success' },
+      { op: 'apagar', canal: 'telegram', outcome: 'success' }
+    ])
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('reports failure when canal exits non-zero', async () => {
+  const env = setupPanelEnv()
+  writeFileSync(join(env.stateDir, 'canales.json'), '{')
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await assert.rejects(worker.request('canales', { op: 'prender', canal: 'panel' }), { code: 'action_failed' })
+    assert.equal(readFileSync(join(env.stateDir, 'canales.json'), 'utf8'), '{')
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('exit 3 reports vencida', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await assert.rejects(worker.request('canales', { op: 'anteriores', canal: 'telegram', id: '0'.repeat(32), respuesta: 'si' }), /venció/)
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('snapshot counts earlier open questions per pending activation', async () => {
+  const env = setupPanelEnv(undefined, false, false, { beta: true })
+  const id = '1'.repeat(32)
+  writeFileSync(join(env.stateDir, 'canales.json'), JSON.stringify({ version: 2, activos: {
+    telegram: { id, desde_ms: Date.parse('2026-12-08T14:00:00Z'), anteriores: 'pendiente', por: 'menu' }
+  }}))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await worker.request('pendientes')).channels?.pendientes, [{ canal: 'telegram', id, cantidad: 1 }])
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('pending counts exclude published questions and verify both active external channels', async () => {
+  const env = setupPanelEnv(undefined, false, true, { beta: true, storage: {
+    'bot:sent:msg_alpha': markFor(alphaQuestion)
+  }})
+  const id = '2'.repeat(32)
+  const cut = Date.parse('2026-12-08T14:00:00Z')
+  writeFileSync(join(env.stateDir, 'canal'), 'panel\n')
+  writeFileSync(join(env.stateDir, 'canales.json'), JSON.stringify({ version: 2, activos: {
+    bot: { id, desde_ms: cut + 1, anteriores: 'pendiente', por: 'menu' },
+    telegram: { id: '3'.repeat(32), desde_ms: cut + 1, anteriores: 'pendiente', por: 'menu' }
+  }}))
+  env.setLatido(0)
+  writeFileSync(join(env.stateDir, 'telegram/latido'), 'contrato 2\n')
+  writeFileSync(join(env.stateDir, 'telegram/mensajes.json'), JSON.stringify({ messages: {
+    '123:1': { msg_id: 'msg_alpha' }
+  }}))
+  env.botResponses(openHome)
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const initial = await worker.request('pendientes')
+    assert.deepEqual(initial.channels?.pendientes, [
+      { canal: 'bot', id, cantidad: 1 },
+      { canal: 'telegram', id: '3'.repeat(32), cantidad: 1 }
+    ])
+    const updated = await readAfterBotRefresh(worker)
+    assert.deepEqual(updated.channels?.entrega, { bot: 'si', telegram: 'si' })
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('snapshot hides bot notices immediately after an activation changes', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: {
+    'bot:sent:msg_alpha': markFor(alphaQuestion, { state: 'envio_sin_confirmar' })
+  } })
+  env.botResponses(openHome)
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.equal((await readAfterBotRefresh(worker)).bot?.pending.length, 1)
+    env.setCanal('panel\n')
+    writeFileSync(join(env.stateDir, 'canales.json'), JSON.stringify({ version: 2, activos: {
+      bot: { id: '4'.repeat(32), desde_ms: Date.now(), anteriores: 'pendiente', por: 'menu' }
+    }}))
+    assert.deepEqual((await worker.request('pendientes')).bot, { pending: [], stale: [] })
   } finally { await worker.deactivate(); env.cleanup() }
 })
