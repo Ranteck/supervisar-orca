@@ -1,6 +1,7 @@
+import { channelFixture } from './channel-fixture'
 import { assert, hostError, mockHost, mount, test } from 'orca/testing'
 import * as panel from '../src/panel'
-import type { BotStatus, ReplyInput } from '../src/protocol'
+import type { BotStatus, Channel, ChannelsView, ReplyInput } from '../src/protocol'
 
 const first = {
   msg_id: 'msg_alpha', question: '¿Importamos los datos?\nLa pregunta completa incluye esta segunda línea.',
@@ -179,7 +180,7 @@ test('a bot notice can open a question in a folded project', async () => {
   const ui = await mount(panel, {
     host: mockHost({ requests: { pendientes: () => ({
       ...projectSnapshot(),
-      channel: { kind: 'bot' },
+      channels: channelFixture({ kind: 'bot' }),
       bot: { stale: [], pending: [{ msgId: first.msg_id, state: 'sin_chat' }] }
     }) } }),
     persisted: foldedAlpha
@@ -223,7 +224,7 @@ test('REQ-7: replying from the bot notice returns to the list when every project
     host: mockHost({ requests: {
       pendientes: () => ({
         ...projectSnapshot(), projects: [alpha],
-        channel: { kind: 'bot' },
+        channels: channelFixture({ kind: 'bot' }),
         bot: { stale: [], pending: [{ msgId: first.msg_id, state: 'sin_chat' }] }
       }),
       responder: () => ({ ok: true })
@@ -521,7 +522,7 @@ test('REQ-13: the successor of a folded question skips an earlier question whose
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, complete: true, channel: { kind: 'bot' as const },
+    pendientes: () => ({ incomplete: false, complete: true, channels: channelFixture({ kind: 'bot' as const }),
       bot: { stale: [], pending: [{ msgId: 'msg_a1', state: 'sin_chat' as const }] },
       projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [a1] }, { ...empty, id: 'beta', name: 'beta', questions: [b1, b2] }] }),
     responder: async input => { if (input.msg_id === 'msg_b1') await gate; return { ok: true } }
@@ -1251,22 +1252,22 @@ for (const action of ['Enviar', 'Ya resuelta']) {
   })
 }
 
-const botCollapsible = { type: 'Collapsible', label: 'Bot del celular' }
+const settingsButton = { type: 'IconButton', label: 'Configuración' }
 const restartButton = button('Reiniciar chat del bot')
 const retryBotButton = button('Reintentar')
 
 test('REQ-5 REQ-7 REQ-10 shows Avisos por line, hides away controls and channel selector, and warns on invalid or stalled telegram', async () => {
   let channel: import('../src/protocol').ChannelStatus = { kind: 'panel', defaulted: true }
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel, bot: { stale: [], pending: [{ msgId: 'msg_a', state: 'envio_sin_confirmar' }] } })
+    pendientes: () => ({ ...snapshot([a]), channels: channelFixture(channel), bot: { stale: [], pending: [{ msgId: 'msg_a', state: 'envio_sin_confirmar' }] } })
   } }) })
   try {
-    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: panel (por defecto)' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: panel' }))
     assert.ok(ui.find(row(a)))
     assert.equal(ui.find({ type: 'Switch' }), null)
     assert.equal(ui.find({ type: 'Select' }), null)
     assert.equal(ui.find(button('Volví')), null)
-    assert.equal(ui.find(botCollapsible), null)
+    assert.equal(ui.find(restartButton), null)
     assert.equal(ui.find(retryBotButton), null)
     assert.equal(ui.find({ type: 'Callout' }), null)
 
@@ -1280,42 +1281,43 @@ test('REQ-5 REQ-7 REQ-10 shows Avisos por line, hides away controls and channel 
     assert.ok(ui.find({ type: 'Text', text: 'Avisos por: telegram' }))
     assert.ok(ui.find(row(a)))
     assert.equal(ui.find({ type: 'Callout' }), null)
-    assert.equal(ui.find(botCollapsible), null)
+    assert.equal(ui.find(restartButton), null)
 
     channel = { kind: 'telegram', delivering: false }
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Text', text: 'Avisos por: telegram' }))
     assert.ok(ui.find(row(a)))
     assert.equal(ui.find({ type: 'Callout', title: 'Telegram no está entregando' })?.props.tone, 'warning')
-    assert.equal(ui.find(botCollapsible), null)
+    assert.equal(ui.find(restartButton), null)
 
     channel = { kind: 'invalid' }
     await ui.post('pendientes.changed', { ok: true })
-    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: elección inválida' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Sin avisos' }))
     assert.ok(ui.find(row(a)))
     assert.equal(ui.find({ type: 'Callout', title: 'Canal de avisos inválido' })?.props.tone, 'warning')
-    assert.equal(ui.find(botCollapsible), null)
+    assert.equal(ui.find(restartButton), null)
 
     channel = { kind: 'bot' }
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Text', text: 'Avisos por: bot' }))
-    assert.ok(ui.find(botCollapsible))
+    await ui.press(settingsButton)
+    assert.ok(ui.find(restartButton))
     assert.ok(ui.find(retryBotButton))
   } finally { ui.unmount() }
 })
 
-test('A4: bot pending items stay visible after switching channel, but unsent rows and Reintentar need the bot channel', async () => {
+test('REQ-6: all bot pending items and retries disappear when bot is off', async () => {
   let channel: import('../src/protocol').ChannelStatus = { kind: 'telegram', delivering: true }
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel, bot: { stale: [], pending: [
+    pendientes: () => ({ ...snapshot([a]), channels: channelFixture(channel), bot: { stale: [], pending: [
       { msgId: 'msg_a', state: 'rechazada', reason: 'respondida' },
       { msgId: 'msg_other', state: 'envio_sin_confirmar' }
     ] } })
   } }) })
   try {
-    assert.equal(ui.find({ type: 'Callout', title: 'El bot necesita que revises 1 pregunta' })?.props.tone, 'warning')
+    assert.equal(ui.find({ type: 'Callout', title: 'El bot necesita que revises 1 pregunta' }), null)
     assert.equal(ui.find(retryBotButton), null)
-    assert.equal(ui.find(botCollapsible), null)
+    assert.equal(ui.find(restartButton), null)
 
     channel = { kind: 'bot' }
     await ui.post('pendientes.changed', { ok: true })
@@ -1326,7 +1328,7 @@ test('A4: bot pending items stay visible after switching channel, but unsent row
 
 test('A7: warns that the bot is not delivering when the relay found no open Home', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot', delivering: false }, bot: { stale: [], pending: [] } })
+    pendientes: () => ({ ...snapshot([a]), channels: channelFixture({ kind: 'bot', delivering: false }), bot: { stale: [], pending: [] } })
   } }) })
   try {
     assert.equal(ui.find({ type: 'Callout', title: 'El bot no está entregando' })?.props.tone, 'warning')
@@ -1337,7 +1339,7 @@ test('A7: warns that the bot is not delivering when the relay found no open Home
 test('requests a Home restart when bot channel is active and shows request errors', async () => {
   const requests: unknown[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot(), channel: { kind: 'bot' }, bot: { stale: [], pending: [] } }),
+    pendientes: () => ({ ...snapshot(), channels: channelFixture({ kind: 'bot' }), bot: { stale: [], pending: [] } }),
     bot: input => {
       requests.push(input)
       if (requests.length === 1) throw new Error('No se pudo actualizar el bot.')
@@ -1345,7 +1347,7 @@ test('requests a Home restart when bot channel is active and shows request error
     }
   } }) })
   try {
-    await ui.toggle(botCollapsible)
+    await ui.press(settingsButton)
     await ui.press(restartButton)
     assert.ok(ui.find({ text: 'No se pudo actualizar el bot.' }))
     await ui.press(restartButton)
@@ -1364,7 +1366,7 @@ test('shows all pending bot states and only retries an unconfirmed forward', asy
   ] }
   const requests: unknown[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot(), channel: { kind: 'bot' }, bot }),
+    pendientes: () => ({ ...snapshot(), channels: channelFixture({ kind: 'bot' }), bot }),
     bot: input => {
       requests.push(input)
       return { ...bot, pending: bot.pending.filter(item => item.msgId !== input.retry) }
@@ -1391,7 +1393,7 @@ test('shows all pending bot states and only retries an unconfirmed forward', asy
 })
 
 test('review 5: the panel applies channel and bot status even if its change event arrives during the project request', async () => {
-  const initial = { ...snapshot(), channel: { kind: 'panel' as const, defaulted: true }, bot: { stale: [], pending: [] } }
+  const initial = { ...snapshot(), channels: channelFixture({ kind: 'panel' as const, defaulted: true }), bot: { stale: [], pending: [] } }
   const gate = Promise.withResolvers<typeof initial>()
   const entered = Promise.withResolvers<void>()
   let reads = 0
@@ -1402,7 +1404,7 @@ test('review 5: the panel applies channel and bot status even if its change even
         return gate.promise
       }
       return reads > 2
-        ? { ...initial, channel: { kind: 'bot' as const }, bot: { stale: [], pending: [] } }
+        ? { ...initial, channels: channelFixture({ kind: 'bot' as const }), bot: { stale: [], pending: [] } }
         : initial
     }
   } }) })
@@ -1415,7 +1417,8 @@ test('review 5: the panel applies channel and bot status even if its change even
     await Promise.all([projectsChanged, botChanged])
     assert.equal(reads, 3)
     assert.ok(ui.find({ type: 'Text', text: 'Avisos por: bot' }))
-    assert.ok(ui.find(botCollapsible))
+    await ui.press(settingsButton)
+    assert.ok(ui.find(restartButton))
   } finally {
     gate.resolve(initial)
     ui.unmount()
@@ -2130,43 +2133,34 @@ test('REQ-4 renders two-line rows with up to 90 characters without truncate and 
   }
 })
 
-test('keeps Bot del celular below the queue only for bot channel without switch or threshold text', async () => {
+test('configuration is beside refresh and opens above the queue', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot' }, bot: { stale: [], pending: [] } })
+    pendientes: () => ({ ...snapshot([a]), channels: channelFixture({ kind: 'bot' }), bot: { stale: [], pending: [] } })
   } }) })
   try {
-    const tree = ui.tree() as { children: { type: string; props?: { title?: string } }[] }
-    const headingIdx = tree.children.findIndex(node => node.type === 'Stack')
-    const listGroupIdx = tree.children.findIndex(node => node.type === 'Collapsible' && node.props?.title === 'Demo · 1')
-    assert.ok(listGroupIdx > headingIdx)
-    const between = tree.children.slice(headingIdx + 1, listGroupIdx).filter(node => typeof node !== 'string')
-    assert.deepEqual(between, [])
-    const collIdx = tree.children.findIndex(node => node.type === 'Collapsible' && node.props?.title === botCollapsible.label)
-    assert.ok(collIdx > listGroupIdx)
-    assert.equal(ui.find(botCollapsible)?.props.open, false)
-    assert.equal(ui.find(botCollapsible)?.props.description, undefined)
-
-    await ui.toggle(botCollapsible)
-    assert.equal(ui.find({ type: 'Switch' }), null)
-    assert.equal(ui.find({ text: /Al celular:/ }), null)
+    const buttons = ui.findAll({ type: 'IconButton' })
+    assert.deepEqual(buttons.map(node => node.props.label), ['Actualizar', 'Configuración'])
+    assert.equal(ui.find(restartButton), null)
+    await ui.press(settingsButton)
+    assert.equal(ui.findAll({ type: 'Switch' }).length, 3)
     assert.ok(ui.find(restartButton))
-  } finally {
-    ui.unmount()
-  }
+    assert.equal(ui.find({ text: /Al celular:/ }), null)
+    assert.ok(ui.find(row(a)))
+  } finally { ui.unmount() }
 })
 
 test('shows top retry error above the queue even when collapsible is closed', async () => {
   let failRetry = true
   const bot: BotStatus = { stale: [], pending: [{ msgId: 'msg_a', state: 'envio_sin_confirmar' }] }
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot' }, bot }),
+    pendientes: () => ({ ...snapshot([a]), channels: channelFixture({ kind: 'bot' }), bot }),
     bot: () => {
       if (failRetry) throw new Error('Sin conexión con el bot.')
       return { stale: [], pending: [] }
     }
   } }) })
   try {
-    assert.equal(ui.find(botCollapsible)?.props.open, false)
+    assert.equal(ui.find(restartButton), null)
     await ui.press(retryBotButton)
     const errCallout = ui.find({ type: 'Callout', text: /Sin conexión con el bot\./ })
     assert.equal(errCallout?.props.tone, 'danger')
@@ -2190,7 +2184,7 @@ test('REQ-7 uses singular title for one pending item, opens queued items only, a
   let failRetry = false
   const requests: unknown[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot' }, bot: currentBot }),
+    pendientes: () => ({ ...snapshot([a]), channels: channelFixture({ kind: 'bot' }), bot: currentBot }),
     bot: input => {
       requests.push(input)
       if (failRetry) throw new Error('No se pudo reintentar.')
@@ -2239,7 +2233,7 @@ test('REQ-7 uses singular title for one pending item, opens queued items only, a
 test('REQ-8 shows restart tooltip and distinguishes saved, timeout, and failed restart responses', async () => {
   let mode: 'saved' | 'timeout' | 'error' = 'saved'
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot' }, bot: { stale: [], pending: [] } }),
+    pendientes: () => ({ ...snapshot([a]), channels: channelFixture({ kind: 'bot' }), bot: { stale: [], pending: [] } }),
     bot: () => {
       if (mode === 'timeout') throw hostError('timeout', 'El plugin aún no pudo confirmar el cambio del bot.')
       if (mode === 'error') throw new Error('Error al reiniciar.')
@@ -2247,7 +2241,7 @@ test('REQ-8 shows restart tooltip and distinguishes saved, timeout, and failed r
     }
   } }) })
   try {
-    await ui.toggle(botCollapsible)
+    await ui.press(settingsButton)
     const btn = ui.find(restartButton)
     assert.ok(btn)
     const tip = String(btn.props.tooltip ?? '')
@@ -2346,7 +2340,7 @@ test('N4 keys the scrollable detail Box by question id so each question opens wi
 test('N5 labels Reintentar with the question title whenever the bot has multiple pending items, even with one retryable', async () => {
   let pending: BotStatus['pending'] = [{ msgId: 'msg_a', state: 'envio_sin_confirmar' }]
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a, b]), channel: { kind: 'bot' }, bot: { stale: [], pending } })
+    pendientes: () => ({ ...snapshot([a, b]), channels: channelFixture({ kind: 'bot' }), bot: { stale: [], pending } })
   } }) })
   try {
     const findRetryRow = () => {
@@ -2472,7 +2466,7 @@ test('N6 shows Sacando… during Ya resuelta and disables Reiniciar chat del bot
   let resolveBot!: () => void
   const botGate = new Promise<void>(resolve => { resolveBot = resolve })
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a, b]), channel: { kind: 'bot' }, bot: { stale: [], pending: [] } }),
+    pendientes: () => ({ ...snapshot([a, b]), channels: channelFixture({ kind: 'bot' }), bot: { stale: [], pending: [] } }),
     responder: async () => { await responderGate; return { ok: true } },
     bot: async () => {
       await botGate
@@ -2482,7 +2476,7 @@ test('N6 shows Sacando… during Ya resuelta and disables Reiniciar chat del bot
   let botPending: Promise<void> | undefined
   let resolvePending: Promise<void> | undefined
   try {
-    await ui.toggle(botCollapsible)
+    await ui.press(settingsButton)
     botPending = ui.press(restartButton)
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.equal(ui.find(restartButton)?.disabled, true)
@@ -2558,29 +2552,19 @@ test('REQ-12 puts the last project first when it holds the oldest question', asy
   }
 })
 
-test('REQ-7 keeps Bot del celular collapsible free of threshold text and shows ghost Reiniciar chat del bot', async () => {
+test('restart in configuration preserves ghost button and hides when menu closes', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel: { kind: 'bot' }, bot: { stale: [], pending: [] } })
+    pendientes: () => ({ ...snapshot([a]), channels: channelFixture({ kind: 'bot' }), bot: { stale: [], pending: [] } })
   } }) })
   try {
-    assert.equal(ui.find(botCollapsible)?.props.open, false)
-    assert.equal(ui.find(botCollapsible)?.props.description, undefined)
-
-    await ui.toggle(botCollapsible)
-    assert.equal(ui.find(botCollapsible)?.props.open, true)
-    assert.equal(ui.find(botCollapsible)?.props.description, undefined)
-    assert.equal(ui.find({ type: 'Switch' }), null)
-
-    const restartRow = ui.find({ type: 'Row', text: 'Reiniciar chat del bot' })
-    assert.equal(restartRow?.props.justify, 'end')
+    assert.equal(ui.find(restartButton), null)
+    await ui.press(settingsButton)
+    assert.equal(ui.find({ type: 'Row', text: 'Reiniciar chat del bot' })?.props.justify, 'end')
     assert.equal(ui.find(restartButton)?.props.variant, 'ghost')
     assert.equal(ui.find(restartButton)?.props.icon, undefined)
-
-    await ui.toggle(botCollapsible)
-    assert.equal(ui.find(botCollapsible)?.props.description, undefined)
-  } finally {
-    ui.unmount()
-  }
+    await ui.press(settingsButton)
+    assert.equal(ui.find(restartButton), null)
+  } finally { ui.unmount() }
 })
 
 test('REQ-11 (A): closed question without draft or with whitespace-only draft shows Pregunta cerrada common notice without warning', async () => {
@@ -2643,7 +2627,7 @@ test('REQ-7: while Reiniciar chat del bot is in flight, button is disabled witho
   const restartGate = new Promise<void>(resolve => { resolveRestart = resolve })
   let channel: import('../src/protocol').ChannelStatus = { kind: 'bot' }
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ ...snapshot([a]), channel, bot: { stale: [], pending: [] } }),
+    pendientes: () => ({ ...snapshot([a]), channels: channelFixture(channel), bot: { stale: [], pending: [] } }),
     bot: async () => {
       await restartGate
       return { stale: [], pending: [] }
@@ -2651,7 +2635,7 @@ test('REQ-7: while Reiniciar chat del bot is in flight, button is disabled witho
   } }) })
   let restartPending: Promise<void> | undefined
   try {
-    await ui.toggle(botCollapsible)
+    await ui.press(settingsButton)
     restartPending = ui.press(restartButton)
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.equal(ui.find(restartButton)?.disabled, true)
@@ -2665,7 +2649,7 @@ test('REQ-7: while Reiniciar chat del bot is in flight, button is disabled witho
 
     channel = { kind: 'telegram', delivering: true }
     await ui.post('pendientes.changed', { ok: true })
-    assert.equal(ui.find(botCollapsible), null)
+    assert.equal(ui.find(restartButton), null)
     assert.equal(ui.find(restartButton), null)
   } finally {
     resolveRestart?.()
@@ -2728,4 +2712,135 @@ test('REQ-11 (E): successful reply on a returning question clears its stale clos
   } finally {
     ui.unmount()
   }
+})
+
+test('menu opens from more button; saved switches and keyboard-operable controls follow header order', async () => {
+  const channels = channelView('panel', 'telegram')
+  channels.entrega.telegram = 'no'
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), channels })
+  } }) })
+  try {
+    assert.equal(ui.find({ type: 'Switch' }), null)
+    const more = { type: 'IconButton', label: 'Configuración' }
+    assert.equal(ui.find(more)?.props.icon, 'more')
+    await ui.press(more)
+    const switches = ui.findAll({ type: 'Switch' })
+    assert.deepEqual(switches.map(node => [node.props.label, node.props.checked]), [
+      ['Diálogo en la PC', true], ['Bot de Orca', false], ['Telegram', true]
+    ])
+    assert.ok(ui.find({ text: 'Avisos por: panel, telegram' }))
+    assert.ok(ui.find({ text: 'Entrega: sí' }))
+    assert.ok(ui.find({ text: 'Entrega: no' }))
+    assert.equal(ui.find({ type: 'Collapsible', label: 'Bot del celular' }), null)
+    assert.equal(ui.find(restartButton), null)
+    await ui.press(more)
+    assert.equal(ui.find({ type: 'Switch' }), null)
+  } finally { ui.unmount() }
+})
+
+test('switch shows saved state and reverts on failure with notice', async () => {
+  const requests: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), channels: channelView('panel') }),
+    canales: input => {
+      requests.push(input)
+      if (requests.length === 1) throw hostError('action_failed', 'No se pudo guardar.')
+      return input.op === 'apagar' ? channelView('panel') : channelView('panel', 'bot')
+    }
+  } }) })
+  const botSwitch = { type: 'Switch', label: 'Bot de Orca' }
+  try {
+    await ui.press({ type: 'IconButton', label: 'Configuración' })
+    await ui.toggle(botSwitch)
+    assert.equal(ui.find(botSwitch)?.props.checked, false)
+    assert.ok(ui.find({ text: 'No se pudo guardar.' }))
+    await ui.toggle(botSwitch)
+    assert.equal(ui.find(botSwitch)?.props.checked, true)
+    assert.ok(ui.find(restartButton))
+    await ui.toggle(botSwitch)
+    assert.equal(ui.find(botSwitch)?.props.checked, false)
+    assert.equal(ui.find(restartButton), null)
+    assert.deepEqual(requests, [{ op: 'prender', canal: 'bot' }, { op: 'prender', canal: 'bot' }, { op: 'apagar', canal: 'bot' }])
+  } finally { ui.unmount() }
+})
+
+test('pending earlier question answers si and no with activation id', async () => {
+  const channels = channelView('bot', 'telegram')
+  channels.pendientes = [{ canal: 'bot', id: 'bot-activation', cantidad: 2 }, { canal: 'telegram', id: 'telegram-activation', cantidad: 3 }]
+  const requests: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), channels }),
+    canales: input => {
+      requests.push(input)
+      channels.pendientes = channels.pendientes.filter(p => p.canal !== input.canal)
+      return { ...channels }
+    }
+  } }) })
+  try {
+    await ui.press({ type: 'IconButton', label: 'Configuración' })
+    assert.ok(ui.find({ type: 'Text', text: '¿Mandar las 2 anteriores a Bot de Orca?' }))
+    await ui.press({ type: 'Button', testId: 'bot-activation:si' })
+    assert.ok(ui.find({ text: '¿Mandar las 3 anteriores a Telegram?' }))
+    await ui.press({ type: 'Button', testId: 'telegram-activation:no' })
+    assert.deepEqual(requests, [
+      { op: 'anteriores', canal: 'bot', id: 'bot-activation', respuesta: 'si' },
+      { op: 'anteriores', canal: 'telegram', id: 'telegram-activation', respuesta: 'no' }
+    ])
+  } finally { ui.unmount() }
+})
+
+test('stale line retries only when bot is on; legacy canal warning and sin avisos line', async () => {
+  let channels = channelView('bot')
+  channels.legacyWritten = true
+  const requests: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), channels, bot: { stale: ['msg_a'], pending: [] } }),
+    bot: input => { requests.push(input); return { stale: [], pending: [] } }
+  } }) })
+  try {
+    assert.ok(ui.find({ text: /skill vieja/i }))
+    await ui.press({ type: 'IconButton', label: 'Configuración' })
+    assert.ok(ui.find({ text: '1 no se reenviaron: envío anterior sin confirmar' }))
+    await ui.press(retryBotButton)
+    assert.deepEqual(requests, [{ retry: 'msg_a' }])
+    channels = channelView()
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ text: 'Sin avisos' }))
+    assert.equal(ui.find(restartButton), null)
+    assert.equal(ui.find(retryBotButton), null)
+    assert.ok(ui.find(row(a)))
+  } finally { ui.unmount() }
+})
+
+function channelView(...active: Channel[]): Extract<ChannelsView, { kind: 'ok' }> {
+  return {
+    kind: 'ok',
+    activos: Object.fromEntries(active.map(canal => [canal, { id: canal + '-activation', desdeMs: 0, anteriores: 'no', por: 'menu' }])),
+    legacyWritten: false,
+    entrega: {},
+    pendientes: []
+  }
+}
+
+test('expired earlier question refreshes without enabling the channel and reports venció', async () => {
+  let channels = channelView('telegram')
+  channels.pendientes = [{ canal: 'telegram', id: 'telegram-activation', cantidad: 1 }]
+  const requests: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), channels }),
+    canales: input => {
+      requests.push(input)
+      channels = channelView()
+      throw hostError('conflict', 'La pregunta de anteriores venció.')
+    }
+  } }) })
+  try {
+    await ui.press(settingsButton)
+    await ui.press({ type: 'Button', testId: 'telegram-activation:si' })
+    assert.ok(ui.find({ text: 'La pregunta de anteriores venció.' }))
+    assert.equal(ui.find({ type: 'Switch', label: 'Telegram' })?.props.checked, false)
+    assert.equal(ui.find(button('Sí')), null)
+    assert.deepEqual(requests, [{ op: 'anteriores', canal: 'telegram', id: 'telegram-activation', respuesta: 'si' }])
+  } finally { ui.unmount() }
 })

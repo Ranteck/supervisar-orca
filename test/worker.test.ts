@@ -420,7 +420,7 @@ test('refresh reads the bundled estado even with a stale skill path', async () =
   const worker = await mountWorker(isolatedWorker(join(root, 'state')), { host })
   try {
     assert.deepEqual(await worker.request('pendientes'), {
-      projects: [], incomplete: false, complete: true, channel: { kind: 'panel', defaulted: true },
+      projects: [], incomplete: false, complete: true,
       channels: { kind: 'ok', activos: { panel: { id: '0'.repeat(32), desdeMs: 0, anteriores: 'no', por: 'chat' } }, legacyWritten: false, entrega: {}, pendientes: [] },
       bot: { pending: [], stale: [] }
     })
@@ -1449,16 +1449,18 @@ test('forwards open questions only when canal is bot, ignores panel/telegram/inv
   env.botResponses({ 'page:': page(), chats: chatList('home'), 'new-chat': sendOk, send: sendOk })
   let worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    assert.deepEqual((await readAfterBotRefresh(worker)).channel, { kind: 'panel', defaulted: true })
+    assert.deepEqual(activeChannels((await readAfterBotRefresh(worker)).channels), ['panel'])
     assert.equal(commands(env, 'handoff').length, 0)
 
     for (const content of ['panel\n', 'telegram\n', 'bot', 'bot\r\n', 'otro\n', '']) {
       env.setCanal(content)
       const view = await (async () => { await refreshBotCycle(worker); return worker.request('pendientes') })()
       assert.equal(commands(env, 'handoff').length, 0, JSON.stringify(content))
-      if (content === 'panel\n') assert.deepEqual(view.channel, { kind: 'panel', defaulted: false })
-      else if (content === 'telegram\n') assert.deepEqual(view.channel, { kind: 'telegram', delivering: false })
-      else assert.deepEqual(view.channel, { kind: 'invalid' })
+      if (content === 'panel\n') assert.deepEqual(activeChannels(view.channels), ['panel'])
+      else if (content === 'telegram\n') {
+        assert.deepEqual(activeChannels(view.channels), ['telegram'])
+        assert.equal(view.channels?.entrega.telegram, 'no')
+      } else assert.equal(view.channels?.kind, 'invalid')
     }
 
     env.setCanal('bot\n')
@@ -1477,7 +1479,7 @@ test('forwards open questions only when canal is bot, ignores panel/telegram/inv
     env.botResponses({ 'page:': page(item), 'item:9': { result: item }, send: sendOk })
     worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
     const updated = await readAfterBotRefresh(worker)
-    assert.deepEqual(updated.channel, { kind: 'bot' })
+    assert.deepEqual(activeChannels(updated.channels), ['bot'])
     assert.equal(updated.projects[0].questions.length, 0)
     assert.equal(env.readCommands().filter(args => args.includes('reply')).length, 1)
     assert.ok(env.readCommands()[0].includes('b) JSON'))
@@ -1577,12 +1579,22 @@ test('A7: with the bot chosen and no open Home, the channel status says the bot 
   env.botResponses({ 'page:': page(), chats: { error: 'not_found' } })
   let worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    assert.deepEqual((await readAfterBotRefresh(worker)).channel, { kind: 'bot', delivering: false })
+    const unverified = await readAfterBotRefresh(worker)
+    assert.deepEqual(activeChannels(unverified.channels), ['bot'])
+    assert.equal(unverified.channels?.entrega.bot, 'sin verificar')
+
+    env.botResponses({ 'page:': page(), chats: { result: { chats: [] } } })
+    await refreshBotCycle(worker)
+    const unavailable = await worker.request('pendientes')
+    assert.deepEqual(activeChannels(unavailable.channels), ['bot'])
+    assert.equal(unavailable.channels?.entrega.bot, 'no')
     await worker.deactivate()
 
     env.botResponses({ 'page:': page(), chats: chatList('home'), 'new-chat': sendOk, send: sendOk })
     worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
-    assert.deepEqual((await readAfterBotRefresh(worker)).channel, { kind: 'bot' })
+    const recovered = await readAfterBotRefresh(worker)
+    assert.deepEqual(activeChannels(recovered.channels), ['bot'])
+    assert.equal(recovered.channels?.entrega.bot, 'si')
   } finally {
     await worker.deactivate()
     env.cleanup()
@@ -3236,37 +3248,45 @@ test('reports channel status from canal and telegram latido, ignores botThreshol
   const worker = await mountWorker(isolatedWorker(stateDir), { host })
   try {
     const first = await worker.request('pendientes')
-    assert.deepEqual(first.channel, { kind: 'panel', defaulted: true })
+    assert.deepEqual(activeChannels(first.channels), ['panel'])
     assert.deepEqual(first.bot, { pending: [], stale: [] })
     await waitForBotRefresh(worker)
 
     writeFileSync(canalPath, 'panel\n')
     await refreshBotCycle(worker)
-    assert.deepEqual((await worker.request('pendientes')).channel, { kind: 'panel', defaulted: false })
+    assert.deepEqual(activeChannels((await worker.request('pendientes')).channels), ['panel'])
 
     writeFileSync(canalPath, 'telegram\n')
     await refreshBotCycle(worker)
-    assert.deepEqual((await worker.request('pendientes')).channel, { kind: 'telegram', delivering: false })
+    let telegramView = await worker.request('pendientes')
+    assert.deepEqual(activeChannels(telegramView.channels), ['telegram'])
+    assert.equal(telegramView.channels?.entrega.telegram, 'no')
 
     mkdirSync(tgDir, { recursive: true })
     writeFileSync(latidoPath, '2026-12-16T12:00:00Z\n')
     await refreshBotCycle(worker)
-    assert.deepEqual((await worker.request('pendientes')).channel, { kind: 'telegram', delivering: false })
+    telegramView = await worker.request('pendientes')
+    assert.deepEqual(activeChannels(telegramView.channels), ['telegram'])
+    assert.equal(telegramView.channels?.entrega.telegram, 'no')
     writeFileSync(latidoPath, '2026-12-16T12:00:00Z\ncontrato 2\n')
     const fresh = new Date(Date.now() - 2 * 60_000)
     utimesSync(latidoPath, fresh, fresh)
     await refreshBotCycle(worker)
-    assert.deepEqual((await worker.request('pendientes')).channel, { kind: 'telegram', delivering: true })
+    telegramView = await worker.request('pendientes')
+    assert.deepEqual(activeChannels(telegramView.channels), ['telegram'])
+    assert.equal(telegramView.channels?.entrega.telegram, 'si')
 
     const stale = new Date(Date.now() - 181_000)
     utimesSync(latidoPath, stale, stale)
     await refreshBotCycle(worker)
-    assert.deepEqual((await worker.request('pendientes')).channel, { kind: 'telegram', delivering: false })
+    telegramView = await worker.request('pendientes')
+    assert.deepEqual(activeChannels(telegramView.channels), ['telegram'])
+    assert.equal(telegramView.channels?.entrega.telegram, 'no')
 
     rmSync(canalPath)
     mkdirSync(canalPath)
     await refreshBotCycle(worker)
-    assert.deepEqual((await worker.request('pendientes')).channel, { kind: 'invalid' })
+    assert.equal((await worker.request('pendientes')).channels?.kind, 'invalid')
   } finally {
     await worker.deactivate()
     rmSync(stateDir, { recursive: true, force: true })
@@ -3283,7 +3303,7 @@ test('reports channel status from canal and telegram latido, ignores botThreshol
     const defaultWorker = await mountWorker(main, { host })
     try {
       const view = await defaultWorker.request('pendientes')
-      assert.deepEqual(view.channel, { kind: 'bot' })
+      assert.deepEqual(activeChannels(view.channels), ['bot'])
     } finally {
       await defaultWorker.deactivate()
     }
@@ -3983,7 +4003,7 @@ test('invalid canales.json sends nothing', async () => {
   writeFileSync(join(env.stateDir, 'canales.json'), '{')
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
   try {
-    assert.deepEqual((await readAfterBotRefresh(worker)).channel, { kind: 'invalid' })
+    assert.equal((await readAfterBotRefresh(worker)).channels?.kind, 'invalid')
     assert.equal(commands(env, 'handoff').length, 0)
     writeFileSync(join(env.stateDir, 'canales.json'), JSON.stringify({ version: 3, activos: {} }))
     await refreshBotCycle(worker)
@@ -4137,3 +4157,7 @@ test('snapshot hides bot notices immediately after an activation changes', async
     assert.deepEqual((await worker.request('pendientes')).bot, { pending: [], stale: [] })
   } finally { await worker.deactivate(); env.cleanup() }
 })
+
+function activeChannels(channels: import('../src/protocol').ChannelsView | undefined) {
+  return channels?.kind === 'ok' ? Object.keys(channels.activos) : undefined
+}

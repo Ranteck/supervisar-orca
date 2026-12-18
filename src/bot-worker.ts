@@ -744,7 +744,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     }
   }
   return {
-    refresh, request, status: () => status, channelStatus: () => lastChannel,
+    refresh, request, status: () => status,
     statusFor: (id: string | undefined): BotStatus => id && statusActivation === id ? status : { pending: [], stale: [] },
     delivery: (id: string) => verifiedHome?.activation === id ? verifiedHome.delivering : undefined,
     needsPoll: () => poll

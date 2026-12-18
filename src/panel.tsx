@@ -1,8 +1,8 @@
 import { atom, Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Field, Heading, IconButton, Input,
   KeyValue, List, ListItem, Markdown, plugin, read, RelativeTime, Row, Separator, set, Spinner, Stack,
-  Text, Toolbar, update } from 'orca'
+  Switch, Text, Toolbar, update } from 'orca'
 import type { PanelContext, PluginRequests, Tone } from 'orca'
-import type { BotStatus, ChannelStatus, Conflict, ProjectView, Question, Reason, ReplyInput, Snapshot } from './protocol'
+import type { BotStatus, Channel, ChannelsInput, ChannelsView, Conflict, ProjectView, Question, Reason, ReplyInput, Snapshot } from './protocol'
 
 type PanelQuestion = Question & { recommended?: number | null; options_text?: string }
 type PanelFallen = ProjectView['caidos'][number] & { questions?: Question[] }
@@ -20,7 +20,9 @@ const loading = atom(false)
 const error = atom('')
 const readAt = atom<number | null>(null)
 const fallenOpen = atom(false)
-const botOpen = atom(false)
+const settingsOpen = atom(false)
+const channelsBusy = atom(false)
+const channelsError = atom('')
 // Persist so folds survive remounts and Orca restarts; panel.check.ts seeds this atom and only readFoldedProjects reads it.
 const foldedProjects = atom<string[]>('foldedProjects', [], { persist: 'plugin' })
 // Named and persisted so a remounted panel keeps the open question; panel.check.ts seeds it.
@@ -126,6 +128,10 @@ async function refresh(signal: AbortSignal, requested = false) {
           set(selected, null)
           set(openEntry, null)
         }
+      }
+      if (botActivation(read(view)?.channels) !== botActivation(snapshot.channels)) {
+        set(botError, null)
+        set(botRestartNotice, null)
       }
       set(view, snapshot)
       set(error, '')
@@ -383,32 +389,34 @@ const botReasons: Record<Reason, string> = {
 }
 
 async function controlBot(input: PluginRequests['bot']['input'], place: 'top' | 'collapsible') {
-  if (read(botBusy)) return
+  const activation = botActivation(read(view)?.channels)
+  if (!activation || read(botBusy) || read(channelsBusy)) return
   set(botBusy, true)
   set(botError, null)
   if (input.newChat) set(botRestartNotice, null)
   try {
     const bot = await plugin.request('bot', input)
+    if (botActivation(read(view)?.channels) !== activation) return
     update(view, snapshot => snapshot && { ...snapshot, bot })
     if (input.newChat) {
       set(botRestartNotice, 'Reinicio pedido: el bot empezará un chat nuevo cuando ninguna pregunta espere su ítem.')
     }
   } catch (cause) {
+    if (botActivation(read(view)?.channels) !== activation) return
     set(botError, {
       message: cause instanceof Error ? cause.message : 'No se pudo actualizar el bot.',
       place
     })
-    if (place === 'collapsible') set(botOpen, true)
+    if (place === 'collapsible') set(settingsOpen, true)
   } finally {
     set(botBusy, false)
   }
 }
 
 function BotPending({ pending: all, entries, isBot }: { pending: BotStatus['pending']; entries: Entry[]; isBot: boolean }) {
-  // After a channel switch old items are still answered (REQ-6), but unsent ones cannot be retried.
-  const pending = isBot ? all : all.filter(item => item.state !== 'envio_sin_confirmar')
+  const pending = isBot ? all : []
   if (pending.length === 0) return null
-  const busy = read(botBusy)
+  const busy = read(botBusy) || read(channelsBusy)
   const retryItems = pending.filter(item => item.state === 'envio_sin_confirmar')
   const titleText = pending.length === 1
     ? 'El bot necesita que revises 1 pregunta'
@@ -441,54 +449,113 @@ function BotPending({ pending: all, entries, isBot }: { pending: BotStatus['pend
   </Callout>
 }
 
-function channelLine(channel: ChannelStatus): string {
-  switch (channel.kind) {
-    case 'panel': return channel.defaulted ? 'Avisos por: panel (por defecto)' : 'Avisos por: panel'
-    case 'bot': return 'Avisos por: bot'
-    case 'telegram': return 'Avisos por: telegram'
-    case 'invalid': return 'Avisos por: elección inválida'
-  }
+const channelLabels: Record<Channel, string> = {
+  panel: 'Diálogo en la PC', bot: 'Bot de Orca', telegram: 'Telegram'
+}
+const channelOrder: Channel[] = ['panel', 'bot', 'telegram']
+
+function botActivation(channels: ChannelsView | undefined) {
+  return channels?.kind === 'ok' ? channels.activos.bot?.id : undefined
 }
 
-function ChannelWarning({ channel }: { channel: ChannelStatus }) {
-  if (channel.kind === 'invalid') {
+function channelLine(channels: ChannelsView): string {
+  if (channels.kind === 'invalid') return 'Sin avisos'
+  const active = channelOrder.filter(canal => channels.activos[canal])
+  return active.length ? 'Avisos por: ' + active.join(', ') : 'Sin avisos'
+}
+
+function ChannelWarning({ channels }: { channels: ChannelsView }) {
+  if (channels.kind === 'invalid') {
     return <Callout tone="warning" title="Canal de avisos inválido">
-      <Text>El archivo ~/.local/state/supervisar/canal no tiene un valor válido. No se envían avisos por bot ni por Telegram; pedile al supervisor que elija un canal.</Text>
+      <Text>El estado de canales no es válido. No se envían avisos; revisá canales.json.</Text>
     </Callout>
   }
-  if (channel.kind === 'telegram' && !channel.delivering) {
-    return <Callout tone="warning" title="Telegram no está entregando">
-      <Text>El servicio de Telegram lleva más de 3 min sin latido o no dejó latido. Las preguntas siguen disponibles acá.</Text>
-    </Callout>
-  }
-  if (channel.kind === 'bot' && channel.delivering === false) {
-    return <Callout tone="warning" title="El bot no está entregando">
+  return <>
+    {channels.legacyWritten && <Callout tone="warning" title="Una skill vieja cambió el archivo canal">
+      <Text>Actualizá la skill para que use los interruptores guardados.</Text>
+    </Callout>}
+    {channels.activos.telegram && channels.entrega.telegram === 'no' && <Callout tone="warning" title="Telegram no está entregando">
+      <Text>Revisá el servicio de Telegram. Las preguntas siguen disponibles acá.</Text>
+    </Callout>}
+    {channels.activos.bot && channels.entrega.bot === 'no' && <Callout tone="warning" title="El bot no está entregando">
       <Text>No hay un Inicio abierto del bot en Orca. Las preguntas siguen disponibles acá.</Text>
-    </Callout>
-  }
-  return null
+    </Callout>}
+  </>
 }
 
-function BotSettings() {
-  const busy = read(botBusy)
+async function changeChannel(input: ChannelsInput) {
+  if (read(channelsBusy)) return
+  set(channelsBusy, true)
+  set(channelsError, '')
+  try {
+    const channels = await plugin.request('canales', input)
+    if (botActivation(read(view)?.channels) !== botActivation(channels)) {
+      set(botError, null)
+      set(botRestartNotice, null)
+    }
+    update(view, snapshot => snapshot && {
+      ...snapshot, channels,
+      bot: botActivation(snapshot.channels) === botActivation(channels) ? snapshot.bot : { pending: [], stale: [] }
+    })
+  } catch (cause) {
+    set(settingsOpen, true)
+    set(channelsError, cause instanceof Error ? cause.message : 'No se pudo cambiar el estado de canales.')
+    if (typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === 'conflict') {
+      await manual()
+    }
+  } finally {
+    set(channelsBusy, false)
+  }
+}
+
+function ChannelSettings({ channels, bot, entries }: { channels: ChannelsView; bot?: BotStatus; entries: Entry[] }) {
+  const busy = read(channelsBusy)
+  const isBot = Boolean(botActivation(channels))
   const err = read(botError)
   const restart = read(botRestartNotice)
-  const open = read(botOpen)
-  return <Collapsible title="Bot del celular" open={open} onChange={next => {
-    set(notice, null)
-    if (!next) set(botRestartNotice, null)
-    set(botOpen, next)
-  }}>
-    {open && <Stack gap="xs">
-      <Row justify="end">
-        <Button size="sm" variant="ghost" disabled={busy}
-          tooltip="El bot empieza un chat nuevo para renovar su contexto cuando ninguna pregunta espera su ítem; las abiertas del chat anterior se siguen respondiendo."
-          onPress={() => controlBot({ newChat: true }, 'collapsible')}>Reiniciar chat del bot</Button>
-      </Row>
-      {restart && <Callout tone="success"><Text>{restart}</Text></Callout>}
-      {err?.place === 'collapsible' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{err.message}</Text></Callout>}
-    </Stack>}
-  </Collapsible>
+  return <Card>
+    <Stack gap="xs">
+      <Heading level={2}>Canales</Heading>
+      {channelOrder.map(canal => {
+        const active = channels.kind === 'ok' && Boolean(channels.activos[canal])
+        return <Stack key={canal} gap="none">
+          <Switch label={channelLabels[canal]} checked={active} disabled={busy || channels.kind === 'invalid'}
+            onChange={checked => changeChannel({ op: checked ? 'prender' : 'apagar', canal })} />
+          {active && <Text muted size="sm">{canal === 'panel' || channels.entrega[canal] === 'si'
+            ? 'Entrega: sí' : channels.entrega[canal] === 'no' ? 'Entrega: no' : 'Entrega: sin verificar'}</Text>}
+        </Stack>
+      })}
+      {channels.kind === 'ok' && channels.pendientes.map(({ canal, id, cantidad }) => {
+        if (canal !== 'bot' && canal !== 'telegram') return null
+        if (!channels.activos[canal] || channels.activos[canal]?.id !== id) return null
+        return <Stack key={'anteriores:' + id} gap="xs">
+          <Text>{`¿Mandar las ${cantidad} anteriores a ${channelLabels[canal]}?`}</Text>
+          <Row>
+            <Button key={id + ':si'} size="sm" disabled={busy} onPress={() => changeChannel({ op: 'anteriores', canal, id, respuesta: 'si' })}>Sí</Button>
+            <Button key={id + ':no'} size="sm" disabled={busy} onPress={() => changeChannel({ op: 'anteriores', canal, id, respuesta: 'no' })}>No</Button>
+          </Row>
+        </Stack>
+      })}
+      {isBot && bot && bot.stale.length > 0 && <>
+        <Text>{bot.stale.length} no se reenviaron: envío anterior sin confirmar</Text>
+        {bot.stale.map(msgId => <Row key={msgId} justify="between" align="center">
+          <Text muted size="sm" truncate>{title(entries.find(entry => entry.item.msg_id === msgId)?.item.question ?? msgId)}</Text>
+          <Button size="sm" disabled={busy || read(botBusy)} onPress={() => controlBot({ retry: msgId }, 'collapsible')}>Reintentar</Button>
+        </Row>)}
+      </>}
+      <Heading level={2}>Acciones</Heading>
+      {isBot && <>
+        <Row justify="end">
+          <Button size="sm" variant="ghost" disabled={busy || read(botBusy)}
+            tooltip="El bot empieza un chat nuevo para renovar su contexto cuando ninguna pregunta espera su ítem; las abiertas del chat anterior se siguen respondiendo."
+            onPress={() => controlBot({ newChat: true }, 'collapsible')}>Reiniciar chat del bot</Button>
+        </Row>
+        {restart && <Callout tone="success"><Text>{restart}</Text></Callout>}
+        {err?.place === 'collapsible' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{err.message}</Text></Callout>}
+      </>}
+      {read(channelsError) && <Callout tone="danger" title="No se pudo cambiar el estado de canales"><Text>{read(channelsError)}</Text></Callout>}
+    </Stack>
+  </Card>
 }
 
 function QuestionRow({ entry }: { entry: Entry }) {
@@ -756,7 +823,8 @@ export default function Panel() {
   const failed = projects.filter(project => project.error)
   const partial = Boolean(snapshot?.incomplete) || failed.length > 0
   const at = read(readAt)
-  const isBotChannel = snapshot?.channel?.kind === 'bot'
+  const channels = snapshot?.channels
+  const isBotChannel = Boolean(botActivation(channels))
 
   return <Stack gap="md">
     <Notice />
@@ -767,11 +835,16 @@ export default function Panel() {
         <Heading level={1}>
           {!snapshot || count === 0 ? 'Preguntas pendientes' : count === 1 ? 'Te necesita 1' : 'Te necesitan ' + count}
         </Heading>
-        <IconButton icon="refresh" label="Actualizar" variant="ghost" disabled={read(loading)}
-          onPress={() => { set(notice, null); void manual() }} />
+        <Row gap="xs">
+          <IconButton icon="refresh" label="Actualizar" variant="ghost" disabled={read(loading)}
+            onPress={() => { set(notice, null); void manual() }} />
+          <IconButton icon="more" label="Configuración" variant="ghost" disabled={!channels}
+            onPress={() => { set(settingsOpen, !read(settingsOpen)); set(notice, null) }} />
+        </Row>
       </Row>
       {at !== null && <Text muted size="sm">Actualizado <RelativeTime at={at} muted /></Text>}
-      {snapshot?.channel && <Text muted size="sm">{channelLine(snapshot.channel)}</Text>}
+      {channels && <Text muted size="sm">{channelLine(channels)}</Text>}
+      {channels && read(settingsOpen) && <ChannelSettings channels={channels} bot={snapshot?.bot} entries={entries} />}
     </Stack>
     {!snapshot && read(loading) && <Spinner label="Leyendo proyectos" />}
     {read(error) && <Callout tone="danger" title="No se pudo actualizar">
@@ -786,7 +859,7 @@ export default function Panel() {
         {failed.map(project => <Text key={project.id}>{project.name} · {project.error}</Text>)}
       </Stack>
     </Callout>}
-    {snapshot?.channel && <ChannelWarning channel={snapshot.channel} />}
+    {channels && <ChannelWarning channels={channels} />}
     {isBotChannel && read(botError)?.place === 'top' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{read(botError)!.message}</Text></Callout>}
     {snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} isBot={isBotChannel} />}
     {/* Folded projects still have pending work, so an all-folded queue is not an empty state. */}
@@ -811,6 +884,5 @@ export default function Panel() {
         </Stack>
       )}
     </Collapsible>}
-    {isBotChannel && snapshot?.bot && <BotSettings />}
   </Stack>
 }

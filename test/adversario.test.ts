@@ -761,7 +761,8 @@ test('channel switch mid-restart aborts bot send before marking or sending, and 
     assert.equal(commands(env, 'new-chat').length, 1)
     assert.equal(forwards(env).length, 0)
     assert.equal(env.host.data().storage['bot:sent:msg_alpha'], undefined)
-    assert.equal(view.channel?.kind, 'telegram')
+    assert.equal(view.channels?.kind, 'ok')
+    assert.deepEqual(view.channels?.kind === 'ok' && Object.keys(view.channels.activos), ['telegram'])
 
     await assert.rejects(() => worker.request('bot', { newChat: true }), { code: 'conflict' })
     await assert.rejects(() => worker.request('bot', { retry: 'msg_alpha' }), { code: 'conflict' })

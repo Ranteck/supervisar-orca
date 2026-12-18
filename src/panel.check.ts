@@ -11,7 +11,7 @@ const question = (msg_id: string, fields: Partial<Question>): Question => ({
 const project = (id: string, fields: Partial<ProjectView>): ProjectView =>
   ({ id, name: id, questions: [], conflicts: [], caidos: [], ...fields })
 const snapshot = (...projects: ProjectView[]): Snapshot => ({
-  projects, incomplete: false, complete: true, channel: { kind: 'panel', defaulted: true }, bot: { stale: [], pending: [] }
+  projects, incomplete: false, complete: true, channels: { kind: 'ok', activos: { panel: { id: 'panel', desdeMs: 0, anteriores: 'no', por: 'menu' } }, legacyWritten: false, entrega: {}, pendientes: [] }, bot: { stale: [], pending: [] }
 })
 // Same id the panel builds for each entry.
 const entryId = (projectId: string, msgId: string) => JSON.stringify([projectId, msgId])
@@ -92,7 +92,7 @@ export default defineCheck({
     requests: {
       pendientes: {
         ...lista,
-        channel: { kind: 'bot' },
+        channels: { kind: 'ok', activos: { bot: { id: 'bot', desdeMs: 0, anteriores: 'no', por: 'menu' } }, legacyWritten: false, entrega: { bot: 'sin verificar' }, pendientes: [] },
         bot: { stale: [], pending: [
           { msgId: 'msg_largo', state: 'envio_sin_confirmar' },
           { msgId: 'msg_ruta', state: 'respuesta_sin_confirmar', reason: 'fallo_envio' },
@@ -106,7 +106,7 @@ export default defineCheck({
     requests: {
       pendientes: {
         ...lista,
-        channel: { kind: 'telegram', delivering: false }
+        channels: { kind: 'ok', activos: { telegram: { id: 'telegram', desdeMs: 0, anteriores: 'no', por: 'menu' } }, legacyWritten: false, entrega: { telegram: 'no' }, pendientes: [] }
       }
     }
   },
@@ -114,7 +114,7 @@ export default defineCheck({
     requests: {
       pendientes: {
         ...lista,
-        channel: { kind: 'invalid' }
+        channels: { kind: 'invalid', errorCode: 'invalid_channel_file', entrega: {}, pendientes: [] }
       }
     }
   },

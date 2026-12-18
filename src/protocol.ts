@@ -71,7 +71,7 @@ export type ChannelStatus =
   | { kind: 'telegram'; delivering: boolean }
   | { kind: 'invalid' }
 
-export type Snapshot = { projects: ProjectView[]; incomplete: boolean; complete: boolean; channel?: ChannelStatus; channels?: ChannelsView; bot?: BotStatus }
+export type Snapshot = { projects: ProjectView[]; incomplete: boolean; complete: boolean; channels?: ChannelsView; bot?: BotStatus }
 
 // Bot relay contract, mapped from `orca bot item … --json` by the item reader.
 export type BotEvent = {

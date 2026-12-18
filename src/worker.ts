@@ -175,8 +175,7 @@ export default function activate(
           failures, skipped }))
         watchDeadline = stopped ? undefined : await vigilar(orca, { ...source, view, projects }, own,
           terminal => !stopped && !unsafe.get(terminal), id)
-        const channel = bot.channelStatus()
-        const updated = { ...filterSnapshot(view, answered, settled), ...(channel && { channel }), bot: bot.status() }
+        const updated = { ...filterSnapshot(view, answered, settled), bot: bot.status() }
         recent = { view: updated, complete: source.complete }
         if (!stopped) {
           orca.panels.post('pendientes.changed', { ok: true })
@@ -220,7 +219,6 @@ export default function activate(
           ...recent,
           view: {
             ...filterSnapshot(recent.view, answered, settled),
-            channel: bot.channelStatus() ?? recent.view.channel,
             bot: bot.status()
           }
         }
@@ -338,14 +336,10 @@ export default function activate(
       if ('error' in recent) throw recent.error
       view = filterSnapshot(recent.view, answered, settled)
     }
-    const { status, channels, errorCode } = await readChannelStatus(stateDir)
+    const { channels, errorCode } = await readChannelStatus(stateDir)
     if (errorCode) orca.log(JSON.stringify({ event: 'panel.channel', outcome: 'degraded', operation: 'leer canal', code: errorCode }))
-    const channel = view.channel ?? status
-    if (recent && 'view' in recent && !recent.view.channel) {
-      recent = { ...recent, view: { ...recent.view, channel } }
-    }
     const botStatus = bot.statusFor(channels.kind === 'ok' ? channels.activos.bot?.id : undefined)
-    return { ...view, channel, channels: await channelsView(view, channels), bot: botStatus }
+    return { ...view, channels: await channelsView(view, channels), bot: botStatus }
   })
 
   function closureError(result: Extract<AnswerResult, { closed: unknown }>) {

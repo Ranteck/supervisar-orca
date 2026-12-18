@@ -1,3 +1,4 @@
+import { channelFixture } from './channel-fixture'
 import { assert, hostError, mockHost, mount, test } from 'orca/testing'
 import * as panel from '../src/panel'
 import type { BotStatus, Conflict, ProjectView, Question, ReplyInput, Snapshot } from '../src/protocol'
@@ -33,7 +34,7 @@ const makeSnapshot = (projects: ProjectView[], overrides: Partial<Snapshot> = {}
   projects,
   incomplete: false,
   complete: true,
-  channel: { kind: 'panel', defaulted: true },
+  channels: channelFixture({ kind: 'panel', defaulted: true }),
   bot: { stale: [], pending: [] },
   ...overrides
 })
@@ -47,7 +48,7 @@ const tabSel = { type: 'Button', text: 'Ir a la pestaña' }
 const prevSel = { type: 'IconButton', label: 'Anterior' }
 const nextSel = { type: 'IconButton', label: 'Siguiente' }
 const backSel = { type: 'Button', text: '← Pendientes' }
-const botCollapsible = { type: 'Collapsible', label: 'Bot del celular' }
+const settingsButton = { type: 'IconButton', label: 'Configuración' }
 const restartBotBtn = { type: 'Button', text: 'Reiniciar chat del bot' }
 const retryBotBtn = { type: 'Button', text: 'Reintentar' }
 
@@ -916,7 +917,7 @@ test('REQ-5 REQ-7 REQ-10: restart errors stay inside collapsible while retry err
   const ui = await mount(panel, {
     host: mockHost({
       requests: {
-        pendientes: () => makeSnapshot([makeProject('alpha', { questions: [baseQuestion] })], { channel, bot: botState }),
+        pendientes: () => makeSnapshot([makeProject('alpha', { questions: [baseQuestion] })], { channels: channelFixture(channel), bot: botState }),
         bot: () => {
           if (failBot) throw new Error('Error del bot.')
           return { stale: [], pending: [] }
@@ -925,10 +926,10 @@ test('REQ-5 REQ-7 REQ-10: restart errors stay inside collapsible while retry err
     })
   })
   try {
-    await ui.toggle(botCollapsible)
+    await ui.press(settingsButton)
     await ui.press(restartBotBtn)
     assert.ok(ui.find({ type: 'Callout', text: /Error del bot\./ }))
-    await ui.toggle(botCollapsible)
+    await ui.press(settingsButton)
     assert.equal(ui.find({ type: 'Callout', text: /Error del bot\./ }), null)
 
     await ui.press(retryBotBtn)
@@ -936,7 +937,7 @@ test('REQ-5 REQ-7 REQ-10: restart errors stay inside collapsible while retry err
 
     channel = { kind: 'telegram', delivering: false }
     await ui.post('pendientes.changed', { ok: true })
-    assert.equal(ui.find(botCollapsible), null)
+    assert.equal(ui.find(restartBotBtn), null)
     assert.equal(ui.find(retryBotBtn), null)
     assert.equal(ui.find({ type: 'Callout', text: /Error del bot\./ }), null)
     assert.ok(ui.find({ type: 'Callout', title: 'Telegram no está entregando' }))
@@ -946,14 +947,14 @@ test('REQ-5 REQ-7 REQ-10: restart errors stay inside collapsible while retry err
   }
 })
 
-test('REQ-7: failing restart reopens Bot del celular when collapsed while request was in flight', { timeout: 3000 }, async () => {
+test('REQ-7: failing restart reopens configuration when closed while request was in flight', { timeout: 3000 }, async () => {
   let rejectBot!: (err: Error) => void
   const botGate = () => new Promise<never>((_resolve, reject) => { rejectBot = reject })
   const ui = await mount(panel, {
     host: mockHost({
       requests: {
         pendientes: () => makeSnapshot([makeProject('alpha', { questions: [baseQuestion] })], {
-          channel: { kind: 'bot' },
+          channels: channelFixture({ kind: 'bot' }),
           bot: { stale: [], pending: [] }
         }),
         bot: botGate
@@ -963,16 +964,16 @@ test('REQ-7: failing restart reopens Bot del celular when collapsed while reques
   let pending: Promise<void> | undefined
   let collapse: Promise<void> | undefined
   try {
-    await ui.toggle(botCollapsible)
+    await ui.press(settingsButton)
     pending = ui.press(restartBotBtn)
     await new Promise<void>(resolve => setImmediate(resolve))
-    collapse = ui.toggle(botCollapsible)
+    collapse = ui.press(settingsButton)
     await new Promise<void>(resolve => setImmediate(resolve))
-    assert.equal(ui.find(botCollapsible)?.props.open, false)
+    assert.equal(ui.find(restartBotBtn), null)
 
     rejectBot(hostError('action_failed', 'No se pudo reiniciar.'))
     await Promise.all([pending, collapse])
-    assert.equal(ui.find(botCollapsible)?.props.open, true)
+    assert.ok(ui.find(restartBotBtn))
     assert.ok(ui.find({ type: 'Callout', text: /No se pudo reiniciar\./ }))
   } finally {
     rejectBot?.(new Error('cleanup'))
