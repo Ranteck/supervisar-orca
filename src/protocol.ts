@@ -62,7 +62,7 @@ export type ChannelsInput =
 
 export type ChannelsView = ChannelsState & {
   entrega: Partial<Record<'bot' | 'telegram', 'si' | 'no' | 'sin verificar'>>
-  pendientes: { canal: string; id: string; cantidad: number }[]
+  pendientes: { canal: string; id: string; cantidad: number | null }[]
 }
 
 export type ChannelStatus =

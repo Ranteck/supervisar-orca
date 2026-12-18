@@ -262,6 +262,8 @@ export default function activate(
     if (telegram) {
       const { delivering, errorCode } = await readTelegramDelivery(stateDir)
       result.entrega.telegram = errorCode ? 'sin verificar' : delivering ? 'si' : 'no'
+      if (errorCode) orca.log(JSON.stringify({ event: 'panel.channels', id: randomUUID(), outcome: 'degraded',
+        operation: 'leer entrega de Telegram', code: errorCode, canal: 'telegram' }))
     }
     const questions = view.projects.flatMap(project => project.questions)
     for (const canal of ['bot', 'telegram'] as const) {
@@ -278,9 +280,14 @@ export default function activate(
         } else if (earlier.length) {
           published = await telegramPublished(stateDir)
         }
-      } catch {
+      } catch (cause) {
+        const code = cause instanceof Error
+          ? 'code' in cause && typeof cause.code === 'string' ? cause.code : cause.name
+          : 'publication_read_failed'
         orca.log(JSON.stringify({ event: 'panel.channels', id: randomUUID(), outcome: 'degraded',
-          operation: 'leer publicaciones anteriores', code: 'publication_read_failed', canal }))
+          operation: 'leer publicaciones anteriores', code, canal }))
+        result.pendientes.push({ canal, id: activation.id, cantidad: null })
+        continue
       }
       result.pendientes.push({ canal, id: activation.id, cantidad: earlier.filter(question => !published.has(question.msg_id)).length })
     }
@@ -296,6 +303,7 @@ export default function activate(
       if (parsed.op === 'anteriores') args.push(parsed.id, parsed.respuesta)
       const exitCode = await changeChannels(orca, own, args, id)
       if (exitCode === 3) throw new PanelError('conflict', 'La pregunta de anteriores venció.', 'expired_activation', 'cambiar canales')
+      if (exitCode === 4) throw new PanelError('action_failed', 'El estado de canales no es válido; elegí un canal desde el chat del supervisor.', 'invalid_channels', 'cambiar canales')
       if (exitCode !== 0) throw new PanelError('action_failed', 'No se pudo guardar el estado de canales.', 'canal_command_failed', 'cambiar canales')
       // The saved channel state can be returned without waiting for another project read.
       let view: Snapshot = recent && 'view' in recent ? filterSnapshot(recent.view, answered, settled)

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../src/worker.ts'
-import { botRelay } from '../src/bot-worker.ts'
+import { botRelay, readChannels } from '../src/bot-worker.ts'
 import { readAfterBotRefresh, waitForBotRefresh } from './bot-refresh.fixture.ts'
 import * as fuentes from '../src/fuentes.ts'
 import { botBrief } from '../src/bot.ts'
@@ -4161,3 +4161,89 @@ test('snapshot hides bot notices immediately after an activation changes', async
 function activeChannels(channels: import('../src/protocol').ChannelsView | undefined) {
   return channels?.kind === 'ok' ? Object.keys(channels.activos) : undefined
 }
+
+test('idle active bot without Inicio verifies delivery without polling or failing', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  switchBot(env, true)
+  env.botResponses({ chats: { result: { chats: [] } } })
+  const logs: string[] = []
+  let lines: string[] = []
+  const relay = botRelay({
+    host: { call: async (method: string, params: { command: string }) => {
+      if (method === 'storage.keys') return { keys: [] }
+      if (method === 'storage.get') return { value: null }
+      if (method === 'terminal.create') {
+        lines = runFixtureCommand(params.command, env.root, join(env.root, 'bin'))
+        return { terminalId: 'term_test' }
+      }
+      if (method === 'terminal.read') return { lines, truncated: false }
+      if (method === 'terminal.close') return { closed: true }
+      throw new Error('unexpected host call: ' + method)
+    } },
+    log: (line: string) => logs.push(line)
+  } as unknown as OrcaWorkerApi, new Set(), async () => { throw new Error('unexpected answer') },
+  () => { throw new Error('unexpected read') }, new Set(), env.stateDir)
+  try {
+    await relay.refresh({ view: { projects: [], incomplete: false, complete: true },
+      settings: {}, watched: [], workspaceId: 'local-folder', unreadable: new Set(),
+      projects: [], mail: [], complete: true }, 'idle')
+    assert.equal(relay.delivery(activationA), false)
+    assert.equal(relay.needsPoll(), false)
+    assert.equal(logs.map(line => JSON.parse(line)).find(event => event.event === 'bot.refresh').outcome, 'success')
+  } finally { env.cleanup() }
+})
+
+test('channels reject extra fields at root and activation', async () => {
+  const env = setupPanelEnv()
+  const bot = { id: activationA, desde_ms: 0, anteriores: 'no', por: 'menu' }
+  try {
+    for (const data of [
+      { version: 2, activos: { bot }, extra: true },
+      { version: 2, activos: { bot: { ...bot, extra: true } } }
+    ]) {
+      writeFileSync(join(env.stateDir, 'canales.json'), JSON.stringify(data))
+      assert.equal((await readChannels(env.stateDir)).kind, 'invalid')
+    }
+  } finally { env.cleanup() }
+})
+
+test('invalid channel state has distinct message and log code', async () => {
+  const env = setupPanelEnv()
+  writeFileSync(join(env.stateDir, 'canales.json'), '{')
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await assert.rejects(worker.request('canales', { op: 'prender', canal: 'panel' }), /El estado de canales no es válido; elegí un canal desde el chat del supervisor./)
+    assert.ok(worker.logs.map(line => JSON.parse(line)).some(event => event.event === 'panel.channels' && event.code === 'invalid_channels'))
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('unreadable Telegram delivery and publication log causes and leave count unknown', async () => {
+  const env = setupPanelEnv()
+  writeFileSync(join(env.stateDir, 'canales.json'), JSON.stringify({ version: 2, activos: {
+    telegram: { id: activationA, desde_ms: Date.now(), anteriores: 'pendiente', por: 'menu' }
+  } }))
+  writeFileSync(join(env.stateDir, 'telegram'), '')
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const channels = (await worker.request('pendientes')).channels
+    assert.equal(channels?.entrega.telegram, 'sin verificar')
+    assert.deepEqual(channels?.pendientes, [{ canal: 'telegram', id: activationA, cantidad: null }])
+    const events = worker.logs.map(line => JSON.parse(line)).filter(event => event.event === 'panel.channels' && event.outcome === 'degraded')
+    assert.ok(events.some(event => event.operation === 'leer publicaciones anteriores' && event.code === 'ENOTDIR'))
+    assert.ok(events.some(event => event.operation !== 'leer publicaciones anteriores' && event.code === 'ENOTDIR'))
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('bot sends new question while Telegram is also active', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  const bot = { id: activationA, desde_ms: Date.parse(alphaQuestion.created_at), anteriores: 'pendiente', por: 'menu' }
+  writeFileSync(join(env.stateDir, 'canales.json'), JSON.stringify({ version: 2, activos: {
+    bot, telegram: { ...bot, id: activationB }
+  } }))
+  env.botResponses(openHome)
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.equal(commands(env, 'handoff').length, 1)
+  } finally { await worker.deactivate(); env.cleanup() }
+})

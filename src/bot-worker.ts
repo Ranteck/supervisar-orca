@@ -78,12 +78,15 @@ async function readChannelsFile(stateDir: string): Promise<{ channels: ChannelsS
   }
   try {
     const value = record(JSON.parse(raw))
-    if (value.version !== 2) throw new TypeError('invalid channels version')
+    if (value.version !== 2 || Object.keys(value).some(key => key !== 'version' && key !== 'activos')) {
+      throw new TypeError('invalid channels content')
+    }
     const activos: Partial<Record<Channel, Activation>> = {}
     for (const [name, data] of Object.entries(record(value.activos))) {
       const channel = channelNames.find(channel => channel === name)
-      const { id, desde_ms, anteriores, por } = record(data)
-      if (!channel || typeof id !== 'string' || !activationId.test(id) ||
+      const entry = record(data)
+      const { id, desde_ms, anteriores, por } = entry
+      if (Object.keys(entry).some(key => !['id', 'desde_ms', 'anteriores', 'por'].includes(key)) || !channel || typeof id !== 'string' || !activationId.test(id) ||
         typeof desde_ms !== 'number' || !Number.isSafeInteger(desde_ms) || desde_ms < 0 ||
         (anteriores !== 'pendiente' && anteriores !== 'si' && anteriores !== 'no') ||
         (channel === 'panel' && anteriores !== 'no') ||
@@ -247,10 +250,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     if (retry === undefined && raw.newChat !== true) return { refresh: false }
     const canal = await readChannels(stateDir)
     if (canal.kind === 'invalid') {
-      throw new SourceError('leer canal', canal.errorCode, 'La elección de canal no es válida: pedile al supervisor que elija un canal (bot, telegram o panel).')
+      throw new SourceError('leer canal', canal.errorCode, 'La elección de canal no es válida; elegí un canal con «usá X» en el chat del supervisor.')
     }
     if (!canal.activos.bot) {
-      throw new SourceError('validar canal del bot', 'channel_not_bot', 'Solo podés hacer esto cuando el canal elegido es bot.')
+      throw new SourceError('validar canal del bot', 'channel_not_bot', 'Solo podés hacer esto cuando el bot está prendido.')
     }
     if (raw.newChat) await set('bot:restart', 'manual')
     return { refresh: true, retry }
@@ -387,7 +390,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       }
       if (possible.length || (activation && activation.id !== legacyId)) {
         home = await readHome()
-        if (!home) {
+        if (!home && possible.length) {
           failure = homeFailure
           for (const { msgId } of possible) pendingSend(msgId)
         }

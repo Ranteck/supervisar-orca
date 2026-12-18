@@ -2794,6 +2794,20 @@ test('menu shows earlier question prompt when two are waiting', async () => {
   } finally { ui.unmount() }
 })
 
+test('menu asks about earlier questions without an unknown count', async () => {
+  const channels = channelView('telegram')
+  channels.pendientes = [{ canal: 'telegram', id: 'telegram-activation', cantidad: null }]
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), channels })
+  } }) })
+  try {
+    await ui.press(settingsButton)
+    assert.ok(ui.find({ type: 'Text', text: '¿Mandar las anteriores a Telegram?' }))
+    assert.ok(ui.find(button('Sí')))
+    assert.ok(ui.find(button('No')))
+  } finally { ui.unmount() }
+})
+
 test('pending earlier question answers si and no with activation id', async () => {
   const channels = channelView('bot', 'telegram')
   channels.pendientes = [{ canal: 'bot', id: 'bot-activation', cantidad: 2 }, { canal: 'telegram', id: 'telegram-activation', cantidad: 3 }]

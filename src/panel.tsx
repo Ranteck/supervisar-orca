@@ -467,7 +467,7 @@ function channelLine(channels: ChannelsView): string {
 function ChannelWarning({ channels }: { channels: ChannelsView }) {
   if (channels.kind === 'invalid') {
     return <Callout tone="warning" title="Canal de avisos inválido">
-      <Text>El estado de canales no es válido. No se envían avisos; revisá canales.json.</Text>
+      <Text>El estado de canales no es válido. No se envían avisos; elegí un canal con «usá X» en el chat del supervisor.</Text>
     </Callout>
   }
   return <>
@@ -529,7 +529,7 @@ function ChannelSettings({ channels, bot, entries }: { channels: ChannelsView; b
         if (cantidad === 0 || (canal !== 'bot' && canal !== 'telegram')) return null
         if (!channels.activos[canal] || channels.activos[canal]?.id !== id) return null
         return <Stack key={'anteriores:' + id} gap="xs">
-          <Text>{`¿Mandar las ${cantidad} anteriores a ${channelLabels[canal]}?`}</Text>
+          <Text>{`¿Mandar las ${cantidad === null ? "" : cantidad + " "}anteriores a ${channelLabels[canal]}?`}</Text>
           <Row>
             <Button key={id + ':si'} size="sm" disabled={busy} onPress={() => changeChannel({ op: 'anteriores', canal, id, respuesta: 'si' })}>Sí</Button>
             <Button key={id + ':no'} size="sm" disabled={busy} onPress={() => changeChannel({ op: 'anteriores', canal, id, respuesta: 'no' })}>No</Button>
