@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Consulta o cambia el canal elegido para avisar a Denis las preguntas de los supervisores."""
+"""Consulta o cambia los canales de aviso. Código 4: estado inválido; recuperalo con canal <canal>."""
 
 import argparse
 from contextvars import ContextVar
@@ -230,7 +230,7 @@ def _mostrar(args, estado, latido_path, orca, anterior=None):
                    else "estado de canales inválido")
         print(f"Error: {mensaje}; no se modificó.", file=sys.stderr)
         evento("leer canal", estado.invalido, logging.ERROR, outcome="error", origen=estado.origen)
-        return 1
+        return 4
     if not args.json:
         titulo = "Canales: " + _etiqueta(estado)
         if anterior is not None:
@@ -252,7 +252,8 @@ def _mostrar(args, estado, latido_path, orca, anterior=None):
 
 
 def main(argv=None, *, orca="orca", home=None):
-    parser = _Parser(description="Consulta o cambia los canales de aviso.")
+    parser = _Parser(description="Consulta o cambia los canales de aviso.",
+                     epilog="Código 4: estado inválido; recuperalo con canal <canal>.")
     parser.add_argument("orden", nargs="*")
     parser.add_argument("--por", choices=canales.PROCEDENCIAS, default="chat")
     parser.add_argument("--json", action="store_true")
@@ -286,7 +287,7 @@ def main(argv=None, *, orca="orca", home=None):
         except canales.Invalido as error:
             print("Error: estado de canales inválido; no se modificó.", file=sys.stderr)
             evento("cambiar canal", str(error), logging.ERROR, outcome="error", canal=canal)
-            return 1
+            return 4
         except OSError as error:
             print("No se pudo guardar el estado de canales.", file=sys.stderr)
             evento("escribir canal", type(error).__name__, logging.ERROR, outcome="error", canal=canal)

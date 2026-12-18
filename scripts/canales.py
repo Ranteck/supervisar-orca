@@ -15,6 +15,7 @@ import uuid
 CANALES = ("panel", "bot", "telegram")
 CONTRATO = 2
 MAX_BYTES_CANAL = 64
+MAX_BYTES_CANALES = 4096
 PROCEDENCIAS = ("menu", "chat", "telegram")
 
 
@@ -127,7 +128,10 @@ def leer(home=None) -> Estado:
         with open(archivo, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as fuente:
             if not stat.S_ISREG(os.fstat(fuente.fileno()).st_mode):
                 raise Invalido("not_regular_file")
-            activos = _activaciones(json.load(fuente))
+            crudo = fuente.read(MAX_BYTES_CANALES + 1)
+            if len(crudo) > MAX_BYTES_CANALES:
+                raise Invalido("invalid_canales")
+            activos = _activaciones(json.loads(crudo))
     except FileNotFoundError:
         canal, origen, _, codigo = leer_canal(legado)
         if codigo:
@@ -143,7 +147,7 @@ def leer(home=None) -> Estado:
         return Estado({}, "json", type(error).__name__, False)
 
     canal, origen, _, _ = leer_canal(legado)
-    return Estado(activos, "json", None, origen != "archivo" or canal != "panel")
+    return Estado(activos, "json", None, origen != "defecto" and (origen != "archivo" or canal != "panel"))
 
 
 def cambiar(op: str, canal: str | None, *, por: str, id: str | None = None,
@@ -160,7 +164,7 @@ def cambiar(op: str, canal: str | None, *, por: str, id: str | None = None,
     with os.fdopen(fd, "r+b") as bloqueo:
         fcntl.flock(bloqueo, fcntl.LOCK_EX)
         estado = leer(home)
-        if estado.invalido and not (estado.origen == "canal" and estado.invalido == "invalid_canal" and op == "usar"):
+        if estado.invalido and not (op == "usar" and estado.invalido in ("invalid_canal", "invalid_canales")):
             raise Invalido(estado.invalido)
         activos = dict(estado.activos)
         if op == "anteriores":
@@ -179,6 +183,6 @@ def cambiar(op: str, canal: str | None, *, por: str, id: str | None = None,
 
         payload = {"version": CONTRATO, "activos": {c: asdict(a) for c, a in activos.items()}}
         _escribir_atomico(archivo, (json.dumps(payload) + "\n").encode("utf-8"))
-        if estado.origen != "json" or estado.canal_viejo:
+        if estado.origen != "json" or estado.canal_viejo or estado.invalido:
             _escribir_atomico(legado, b"panel\n")
         return Estado(activos, "json", None, False)
