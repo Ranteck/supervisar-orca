@@ -59,7 +59,7 @@ con el run y el resultado. Si falla el despertar, registra el fallo y avisa ense
 | `storage:own` | Recordar las causas ya notificadas mientras sigan presentes y guardar los episodios de la condición g hasta notificar su resultado. |
 | `settings:own` | Leer el umbral y el modo de prueba. |
 
-El worker también lee del disco `~/.local/state/supervisar/canal` y `~/.local/state/supervisar/telegram/latido` para saber el canal de avisos elegido y si Telegram entrega.
+El worker también lee del disco `~/.local/state/supervisar/canales.json`, el archivo legado `canal` y `~/.local/state/supervisar/telegram/latido` para saber qué canales están activos y si Telegram entrega.
 
 La lectura de estado agrupa los proyectos Git locales en una terminal temporal, en el primer workspace local que devuelve Orca. Cada consulta usa su propio directorio de trabajo. El comando comprueba `supervisar/run` en el directorio común de cada repo y ejecuta `estado --json` en los registrados. Cuando el vigía tiene proyectos que observar, consulta el correo en otra terminal temporal. El panel muestra las preguntas y los conflictos que devuelve `estado`. Un error de estado o una salida que no entra en el búfer aparece en el proyecto afectado. El worker conserva la última vista en memoria durante la ventana de refresco. Al responder desde el panel o el bot, el worker corre `scripts/responder`, que manda el reply y anota el canal en `supervisar/respuestas.jsonl` del directorio común de git.
 
@@ -72,21 +72,20 @@ orca plugin check . --json
 
 ## Preguntas en el celular
 
-Arriba, debajo del título y de la hora de actualización, el panel muestra la línea **Avisos por:** (`panel (por defecto)`, `panel`, `bot`, `telegram` o `elección inválida`) leída de `~/.local/state/supervisar/canal`. Cuando no hay elección guardada, rige `panel`. Aunque esté elegido otro canal, el panel sigue mostrando y dejando responder todas las preguntas y conflictos abiertos.
+Arriba, el panel muestra **Avisos por:** con los canales activos o **Sin avisos**. El menú de tres puntos junto a **Actualizar** tiene un interruptor por canal (Diálogo en la PC, Bot de Orca, Telegram) y muestra si cada prendido entrega. Los cambios valen para todos los proyectos y perfiles; si fallan, el menú muestra el error y conserva el estado guardado. Aunque todos estén apagados, el panel muestra y deja responder todas las preguntas y conflictos abiertos.
 
-Si la configuración o la entrega fallan, el panel muestra una advertencia sin cambiar de canal:
+La configuración se guarda en `~/.local/state/supervisar/canales.json`. Antes del primer cambio se usa la elección del archivo legado `canal`, o `panel` por defecto. El panel advierte si el estado es inválido (sin avisos), si una skill vieja vuelve a cambiar `canal` (se mantienen los interruptores guardados) o si un externo prendido no entrega. Telegram necesita un latido reciente (hasta 3 minutos) con contrato 2; el bot necesita un Inicio abierto.
 
-- **Canal de avisos inválido:** `~/.local/state/supervisar/canal` no tiene un valor válido; no se envían avisos por bot ni por Telegram y hay que pedirle al supervisor que elija un canal.
-- **Telegram no está entregando:** con `telegram` elegido, `~/.local/state/supervisar/telegram/latido` lleva más de 3 minutos sin actualizarse o no existe; las preguntas siguen disponibles en el panel.
+Al prender bot o Telegram, las preguntas nuevas llegan desde ese momento. Si hay abiertas anteriores, el menú ofrece **Sí** o **No** para enviarlas juntas o descartarlas de esa activación. Sin respuesta quedan pendientes mientras siga prendido; al apagarlo vence la oferta. También se puede responder desde el chat donde se ofreció. Apagar un canal detiene avisos y reintentos, y permite seguir respondiendo los ítems ya publicados.
 
-El bot reenvía las preguntas al instante únicamente cuando el canal elegido es `bot` (sin umbrales ni interruptores). Debajo de la lista, el plegable **Bot del celular** (con el botón **Reiniciar chat del bot**), los avisos de pendientes del bot y sus errores solo aparecen con `bot` elegido. En **Configuración → Plugins → Supervisar** podés cambiar el **Nombre del bot** (`botName`), que por defecto es `Supervisor`.
+En **Acciones** del menú aparece **Reiniciar chat del bot** cuando el bot está prendido. En **Configuración → Plugins → Supervisar** podés cambiar el **Nombre del bot** (`botName`), que por defecto es `Supervisor`.
 
 Las preguntas llegan al Inicio del bot, sin abrir pestañas nuevas, y aparecen en **Te necesita** en la app de Orca. Cuando la pregunta tiene opciones, respondé tocando el botón de la opción; si no tiene opciones, podés responder en el ítem en una línea de hasta 500 caracteres. El mensaje al bot lleva la regla de solo publicar y cerrar estos ítems (`done`), sin usar `reply` ni `send`. El worker lee tu elección y la manda al orquestador.
 
 El worker reinicia el Inicio la primera vez que lo usa y cada 12 preguntas para renovar el contexto. También podés pedirlo con **Reiniciar chat del bot**. El pedido se guarda y se procesa en una tanda de envíos cuando ninguna pregunta espera su ítem; el automático espera además a que pasen 5 minutos sin actividad en el Inicio.
 
-Con un canal distinto de `bot`, el worker solo relee los ítems del bot de preguntas abiertas y ninguno si `orca bot list` dice que el bot está pausado; si esa consulta falla, sigue leyendo y lo registra como `degraded`.
+Con `bot` apagado, el worker solo relee los ítems del bot de preguntas abiertas y ninguno si `orca bot list` dice que el bot está pausado; si esa consulta falla, sigue leyendo y lo registra como `degraded`.
 
-Con `bot` elegido, si queda un envío o una respuesta sin confirmar, una elección rechazada o un ítem en otro chat, el panel lo muestra con su motivo (y el botón **Reintentar** cuando es `Envío sin confirmar`; si esa pregunta ya cerró, el aviso desaparece solo).
+Con `bot` prendido, si queda un envío o una respuesta sin confirmar, una elección rechazada o un ítem en otro chat, el panel lo muestra con su motivo (y el botón **Reintentar** cuando es `Envío sin confirmar`; si esa pregunta ya cerró, el aviso desaparece solo). Al apagar el bot se ocultan sus avisos; al reactivarlo, el menú muestra las preguntas anteriores que no se reenviaron por un envío sin confirmar, con **Reintentar**.
 
-> **Actualización conjunta:** la skill, el plugin de Orca y el servicio de Telegram se actualizan juntos. Después de traer `main`, ejecutá `orca plugin update ranteck.supervisar-orca --json` (o `orca plugin update --all`) y `systemctl --user restart supervisar-telegram`. Si alguna de las piezas queda vieja, sigue mandando avisos por fuera del canal elegido.
+> **Actualización conjunta:** después de traer `main`, actualizá el marketplace y la skill/plugin `supervisar` en ambos perfiles (`claude` y `claude-personal`), ejecutá `orca plugin update ranteck.supervisar-orca --json` (o `orca plugin update --all`) y `systemctl --user restart supervisar-telegram`. Si cambió la ruta de instalación de la skill, actualizala en la configuración del plugin y abrí nuevas sesiones del supervisor para que usen los interruptores.
