@@ -3938,6 +3938,24 @@ test('off bot shows no pending notices and keeps reading published answers; reac
   } finally { await worker.deactivate(); env.cleanup() }
 })
 
+test('imported bot activation retains legacy pending notices after canales.json is written', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: {
+    [key]: markFor(alphaQuestion, { state: 'envio_sin_confirmar' })
+  } })
+  env.botResponses(openHome)
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const expected = { pending: [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }], stale: [] }
+  try {
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot, expected)
+    env.setCanal('panel\n')
+    writeFileSync(join(env.stateDir, 'canales.json'), JSON.stringify({ version: 2, activos: {
+      bot: { id: '0'.repeat(32), desde_ms: 0, anteriores: 'no', por: 'chat' }
+    } }))
+    assert.deepEqual(await refreshBotCycle(worker), expected)
+    assert.equal(commands(env, 'handoff').length, 0)
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
 test('uncertain earlier send is stale, not resent', async () => {
   const env = setupPanelEnv(undefined, false, true, { storage: {
     [key]: { ...markFor(alphaQuestion, { state: 'envio_sin_confirmar' }), activation: activationA }

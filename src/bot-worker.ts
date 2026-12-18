@@ -49,7 +49,7 @@ export async function readChannel(canalPath: string): Promise<
   }
 }
 
-const legacyId = 'legacy'
+const legacyId = '00000000000000000000000000000000'
 const activationId = /^[0-9a-f]{32}$/
 const channelNames: Channel[] = ['panel', 'bot', 'telegram']
 
@@ -163,7 +163,7 @@ function storedMark(value: JsonValue, key: string): Sent {
   const { at, trigger, state, item, choiceEventId, answer, reason, noted, closedAt } = row
   const activation = row.activation === undefined ? legacyId : row.activation
   if (key !== prefix + msgId || typeof activation !== 'string' ||
-    (activation !== legacyId && !activationId.test(activation)) || typeof at !== 'number' || !Number.isFinite(at) ||
+    !activationId.test(activation) || typeof at !== 'number' || !Number.isFinite(at) ||
     (trigger !== 'canal' && trigger !== 'fuera' && trigger !== 'umbral') ||
     (state !== 'enviando' && state !== 'enviado' && state !== 'envio_sin_confirmar') ||
     (item !== undefined && (typeof item !== 'number' || !Number.isSafeInteger(item) || item <= 0)) ||
