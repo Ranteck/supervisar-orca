@@ -176,7 +176,8 @@ def cambiar(op: str, canal: str | None, *, por: str, id: str | None = None,
             activos.pop(canal, None)
         else:
             if canal not in activos:
-                activos[canal] = Activacion(uuid.uuid4().hex, time.time_ns() // 1_000_000,
+                # Orca emite created_at con resolución de segundos.
+                activos[canal] = Activacion(uuid.uuid4().hex, time.time_ns() // 1_000_000_000 * 1000,
                                           "no" if canal == "panel" else "pendiente", por)
             if op == "usar":
                 activos = {canal: activos[canal]}
