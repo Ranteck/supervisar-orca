@@ -21,11 +21,11 @@
     "panels": [{ "id": "pendientes", "title": "Preguntas pendientes", "icon": "bell", "entry": "src/panel.tsx", "ui": "components" }],
     "statusBarItems": [{ "id": "preguntas", "text": "… preguntas", "icon": "bell" }],
     "settings": [{
-      "key": "thresholdMinutes", "title": "Umbral de espera", "type": "integer", "default": 15, "minimum": 1, "maximum": 1440
+      "key": "thresholdMinutes", "title": "Umbral de espera", "description": "Minutos que espera el vigía antes de avisar.", "type": "integer", "default": 15, "minimum": 1, "maximum": 1440
     }, {
-      "key": "dryRun", "title": "Solo registrar despertares", "type": "boolean", "default": true
+      "key": "dryRun", "title": "Solo registrar despertares", "description": "Con esto prendido, el vigía anota los avisos en el registro y no los manda.", "type": "boolean", "default": true
     }, {
-      "key": "botName", "title": "Nombre del bot", "type": "string", "default": "Supervisor"
+      "key": "botName", "title": "Nombre del bot", "description": "Nombre del bot de Orca que recibe las preguntas.", "type": "string", "default": "Supervisor"
     }]
   }
 }

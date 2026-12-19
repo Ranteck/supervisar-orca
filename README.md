@@ -2,15 +2,15 @@
 
 > **Espejo:** este repositorio es un espejo de la carpeta `supervisar-orca/` en [Ranteck/project-supervisor](https://github.com/Ranteck/project-supervisor). Los cambios y pull requests se hacen allá; el resto de este README sigue valiendo para instalarlo suelto.
 
-**Preguntas pendientes** ("Te necesitan N") cuenta las preguntas y los conflictos de proyectos desplegados; el estado vacío aparece solo si no queda ninguna pregunta ni conflicto, plegado o no, y ninguna lectura falló. Cada proyecto es un plegable con su cantidad que el panel recuerda, y cada fila muestra el inicio de la pregunta, el orquestador y la antigüedad, ordenadas de la más vieja a la más nueva. Las preguntas de orquestadores caídos quedan bajo **Sin nadie esperando**, fuera del contador.
+**Preguntas pendientes** ("Te necesitan N") cuenta las preguntas y los conflictos de proyectos desplegados; el estado vacío aparece solo si no queda ninguna pregunta ni conflicto, plegado o no, y ninguna lectura falló. Si hay preguntas o conflictos en proyectos plegados, debajo del título aparece cuántos son («1 plegada», «3 plegadas»). Cada proyecto es un plegable con su cantidad que el panel recuerda, y cada fila muestra el inicio de la pregunta, el orquestador y la antigüedad, ordenadas de la más vieja a la más nueva. Las preguntas de orquestadores caídos quedan bajo **Sin nadie esperando**, fuera del contador.
 
-Tocá una fila para ver la pregunta completa y su contexto. En un conflicto, el detalle muestra las respuestas recibidas con su origen y te deja tocar la opción que vale o escribir otra respuesta (sale como definitiva), o marcarlo como resuelto. La estrella y "Recomendada" marcan la opción recomendada. Tocá una opción para enviarla. Para dar otra respuesta, escribí una línea de hasta 500 caracteres y mandala con **Enviar** o Enter. **Ya resuelta** retira la pregunta sin avisarle al orquestador después de tocar **Confirmar**. **Ir a la pestaña** la enfoca si sigue abierta. Durante el envío se bloquean los controles. Si se confirma, el panel lo avisa y abre la siguiente pregunta de un proyecto desplegado o vuelve a la lista. Si falla, el panel muestra el error, conserva el borrador y permite reintentar.
+Tocá una fila para ver la pregunta completa y su contexto. En un conflicto, el detalle muestra las respuestas recibidas con su origen y te deja tocar la opción que vale o escribir otra respuesta (sale como definitiva), o marcarlo como resuelto. La estrella y "Recomendada" marcan la opción recomendada. Tocá una opción para enviarla. Para dar otra respuesta, escribí una línea de hasta 500 caracteres y mandala con **Enviar** o Enter. **Ya resuelta** retira la pregunta sin avisarle al orquestador después de tocar **Sacar sin avisar**. **Ir a la pestaña** la enfoca si sigue abierta. Durante el envío se bloquean los controles. Si se confirma, el panel lo avisa y abre la siguiente pregunta de un proyecto desplegado o vuelve a la lista. Si falla, el panel muestra el error, conserva el borrador y permite reintentar.
 
 El panel consulta al abrirse, al pulsar **Actualizar** (⟳) o después de un cambio de estado de un agente. Los eventos se agrupan durante cinco segundos y el worker inicia como máximo una ronda por minuto. Si pedís otra lectura dentro de ese minuto, el panel conserva la vista anterior hasta que llegue la lectura programada. Reiniciar el worker fuerza una lectura nueva.
 
 ## Instalación de desarrollo
 
-Requiere Orca 1.4.260 o posterior, Git y Python 3. El plugin incluye `scripts/estado`, `scripts/avisos` y `scripts/responder`.
+Requiere Orca 1.4.306 o posterior, Git y Python 3. El plugin incluye `scripts/estado`, `scripts/avisos`, `scripts/responder` y `scripts/canal`.
 
 Desde este directorio:
 
@@ -53,6 +53,7 @@ con el run y el resultado. Si falla el despertar, registra el fallo y avisa ense
 | Permiso | Uso |
 | --- | --- |
 | `workspace:read` | Descubrir proyectos Git locales y un workspace local donde abrir la terminal de lectura. |
+| `workspace:write` | Enfocar la pestaña con **Ir a la pestaña**. |
 | `agent:read` | Recibir cambios de estado y programar la actualización. |
 | `terminal:send` | Abrir y cerrar terminales temporales para leer estado y enviar correo cuando está habilitado. |
 | `terminal:read` | Leer el resultado de la terminal temporal. |
