@@ -789,7 +789,7 @@ test('channel switch mid-restart aborts bot send before marking or sending, and 
 })
 
 test('REQ-2: unwritable respuestas.jsonl still delivers panel reply and reports ok', async () => {
-  const env = setupEnv()
+  const env = setupEnv({ canal: 'panel\n' })
   const regPath = join(env.root, 'alpha/.git/supervisar/respuestas.jsonl')
   writeFileSync(regPath, '')
   chmodSync(regPath, 0o444)
@@ -813,7 +813,7 @@ test('REQ-2: unwritable respuestas.jsonl still delivers panel reply and reports 
 })
 
 test('REQ-2: reply text with quotes, newlines, $(), and leading dash reaches orca unchanged and records canal', async () => {
-  const env = setupEnv()
+  const env = setupEnv({ canal: 'panel\n' })
   const multiline = "-$(echo boom) 'uno' \"dos\"\nlínea dos"
   const singleLine = "-$(echo boom) 'uno' \"dos\" `id`"
   const botText = "-$(echo bot) 'tres' \"cuatro\""
