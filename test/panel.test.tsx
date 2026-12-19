@@ -981,6 +981,21 @@ test('F6 F7 F8 F12 F13 F16 F19 refresh chrome, read errors, fallen description, 
   }
 })
 
+for (const [intent, name] of [['intent/menu-canales/intent.md', 'menu-canales'], ['intent/intent.md', 'alpha']]) {
+  test('fallen orchestrator without questions shows its intent: ' + intent, async () => {
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => ({ incomplete: false, complete: true, projects: [{
+        ...alpha, caidos: [{ ...alpha.caidos[0], intent, questions: [] }]
+      }] })
+    } }) })
+    try {
+      await ui.toggle({ type: 'Collapsible', label: 'Sin nadie esperando · 1' })
+      assert.equal(ui.find({ type: 'Text', text: name })?.props.weight, 'medium')
+      assert.ok(ui.find({ type: 'Text', text: 'alpha · run_lost · session-1 · claude' }))
+    } finally { ui.unmount() }
+  })
+}
+
 const titleCases = [
   ['1. ¿Apruebo el plan?\n2. …', '1. ¿Apruebo el plan?'],
   ['1. ¿Apruebo el plan? 2. …', '1. ¿Apruebo el plan? 2. …'],
@@ -1137,7 +1152,7 @@ test('F27 toggling the fallen group clears the success notice', async () => {
   const view = snapshot([a])
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ ...view, projects: view.projects.map(project => ({
-      ...project, caidos: [{ run: 'run_offline', msg_id: 'msg_offline', session: null, profile: null }]
+      ...project, caidos: [{ run: 'run_offline', msg_id: 'msg_offline', session: null, profile: null, intent: 'intent/intent.md' }]
     })) }),
     responder: () => ({ ok: true })
   } }) })

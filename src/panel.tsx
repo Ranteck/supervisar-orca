@@ -872,6 +872,7 @@ export default function Panel() {
       open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>
       {read(fallenOpen) && fallen.map(({ project, item }) =>
         <Stack key={JSON.stringify([project.id, item.msg_id])} gap="xs">
+          <Text weight="medium">{item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name}</Text>
           {(item.questions ?? []).map(question => <Text key={question.msg_id}>{question.question}</Text>)}
           <Text muted size="sm">
             {project.name} · {item.run} · {item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}
