@@ -2797,6 +2797,34 @@ test('menu hides earlier question prompt when zero are waiting', async () => {
   } finally { ui.unmount() }
 })
 
+for (const canal of ['telegram', 'bot'] as const) {
+  test('menu actions heading follows bot activation: ' + canal, async () => {
+    const channels = channelView(canal)
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => ({ ...snapshot(), channels })
+    } }) })
+    try {
+      await ui.press(settingsButton)
+      assert.equal(Boolean(ui.find({ type: 'Heading', text: 'Acciones' })), canal === 'bot')
+      assert.equal(Boolean(ui.find(restartButton)), canal === 'bot')
+    } finally { ui.unmount() }
+  })
+}
+
+test('menu shows earlier question prompt when one is waiting', async () => {
+  const channels = channelView('telegram')
+  channels.pendientes = [{ canal: 'telegram', id: 'telegram-activation', cantidad: 1 }]
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), channels })
+  } }) })
+  try {
+    await ui.press(settingsButton)
+    assert.ok(ui.find({ type: 'Text', text: '¿Mandar la anterior a Telegram?' }))
+    assert.ok(ui.find(button('Sí')))
+    assert.ok(ui.find(button('No')))
+  } finally { ui.unmount() }
+})
+
 test('menu shows earlier question prompt when two are waiting', async () => {
   const channels = channelView('telegram')
   channels.pendientes = [{ canal: 'telegram', id: 'telegram-activation', cantidad: 2 }]
@@ -2839,7 +2867,7 @@ test('pending earlier question answers si and no with activation id', async () =
   } }) })
   try {
     await ui.press({ type: 'IconButton', label: 'Configuración' })
-    assert.ok(ui.find({ type: 'Text', text: '¿Mandar las 2 anteriores a Bot de Orca?' }))
+    assert.ok(ui.find({ type: 'Text', text: '¿Mandar las 2 anteriores al bot de Orca?' }))
     await ui.press({ type: 'Button', testId: 'bot-activation:si' })
     assert.ok(ui.find({ text: '¿Mandar las 3 anteriores a Telegram?' }))
     await ui.press({ type: 'Button', testId: 'telegram-activation:no' })
@@ -2861,7 +2889,7 @@ test('stale line retries only when bot is on; legacy canal warning and sin aviso
   try {
     assert.ok(ui.find({ text: /skill vieja/i }))
     await ui.press({ type: 'IconButton', label: 'Configuración' })
-    assert.ok(ui.find({ text: '1 no se reenviaron: envío anterior sin confirmar' }))
+    assert.ok(ui.find({ text: '1 no se reenvió: envío anterior sin confirmar' }))
     await ui.press(retryBotButton)
     assert.deepEqual(requests, [{ retry: 'msg_a' }])
     channels = channelView()

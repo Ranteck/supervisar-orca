@@ -524,7 +524,7 @@ function ChannelSettings({ channels, bot, entries }: { channels: ChannelsView; b
         if (cantidad === 0 || (canal !== 'bot' && canal !== 'telegram')) return null
         if (!channels.activos[canal] || channels.activos[canal]?.id !== id) return null
         return <Stack key={'anteriores:' + id} gap="xs">
-          <Text>{`¿Mandar las ${cantidad === null ? "" : cantidad + " "}anteriores a ${channelLabels[canal]}?`}</Text>
+          <Text>{`¿Mandar ${cantidad === 1 ? 'la anterior' : `las ${cantidad === null ? '' : cantidad + ' '}anteriores`} ${canal === 'bot' ? 'al bot de Orca' : 'a Telegram'}?`}</Text>
           <Row>
             <Button key={id + ':si'} size="sm" disabled={busy} onPress={() => changeChannel({ op: 'anteriores', canal, id, respuesta: 'si' })}>Sí</Button>
             <Button key={id + ':no'} size="sm" disabled={busy} onPress={() => changeChannel({ op: 'anteriores', canal, id, respuesta: 'no' })}>No</Button>
@@ -532,14 +532,14 @@ function ChannelSettings({ channels, bot, entries }: { channels: ChannelsView; b
         </Stack>
       })}
       {isBot && bot && bot.stale.length > 0 && <>
-        <Text>{bot.stale.length} no se reenviaron: envío anterior sin confirmar</Text>
+        <Text>{`${bot.stale.length} no se ${bot.stale.length === 1 ? 'reenvió' : 'reenviaron'}: envío anterior sin confirmar`}</Text>
         {bot.stale.map(msgId => <Row key={msgId} justify="between" align="center">
           <Text muted size="sm" truncate>{title(entries.find(entry => entry.item.msg_id === msgId)?.item.question ?? msgId)}</Text>
           <Button size="sm" disabled={busy || read(botBusy)} onPress={() => controlBot({ retry: msgId }, 'collapsible')}>Reintentar</Button>
         </Row>)}
       </>}
-      <Heading level={2}>Acciones</Heading>
       {isBot && <>
+        <Heading level={2}>Acciones</Heading>
         <Row justify="end">
           <Button size="sm" variant="ghost" disabled={busy || read(botBusy)}
             tooltip="El bot empieza un chat nuevo para renovar su contexto cuando ninguna pregunta espera su ítem; las abiertas del chat anterior se siguen respondiendo."
