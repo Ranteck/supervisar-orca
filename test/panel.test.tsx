@@ -62,6 +62,30 @@ test('a project header hides its questions and conflicts and restores both on th
   } finally { ui.unmount() }
 })
 
+for (const count of [1, 3]) {
+  test('list separates folded entry count from expanded title: ' + count, async () => {
+    const projects = [
+      { ...alpha, questions: count === 1 ? [] : [first, { ...first, msg_id: 'msg_alpha_extra' }] },
+      { ...beta, questions: [second, { ...second, msg_id: 'msg_beta_extra' }] }
+    ]
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => ({ projects, incomplete: false, complete: true })
+    } }) })
+    const hidden = { type: 'Text', text: /^\d+ plegadas?$/ }
+    try {
+      assert.equal(ui.find(hidden), null)
+      const group = { type: 'Collapsible', label: 'alpha · ' + count }
+      await ui.toggle(group)
+      assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 2' }))
+      assert.equal(ui.find(hidden)?.text, count === 1 ? '1 plegada' : '3 plegadas')
+      assert.equal(ui.find(hidden)?.props.muted, true)
+      assert.equal(ui.find(hidden)?.props.size, 'sm')
+      await ui.toggle(group)
+      assert.equal(ui.find(hidden), null)
+    } finally { ui.unmount() }
+  })
+}
+
 test('all project groups start expanded with no saved fold state', async () => {
   const ui = await mount(panel, { host: projectHost() })
   try {
@@ -1277,7 +1301,7 @@ test('REQ-5 REQ-7 REQ-10 shows Avisos por line, hides away controls and channel 
     pendientes: () => ({ ...snapshot([a]), channels: channelFixture(channel), bot: { stale: [], pending: [{ msgId: 'msg_a', state: 'envio_sin_confirmar' }] } })
   } }) })
   try {
-    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: panel' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: Diálogo en la PC' }))
     assert.ok(ui.find(row(a)))
     assert.equal(ui.find({ type: 'Switch' }), null)
     assert.equal(ui.find({ type: 'Select' }), null)
@@ -1288,19 +1312,19 @@ test('REQ-5 REQ-7 REQ-10 shows Avisos por line, hides away controls and channel 
 
     channel = { kind: 'panel', defaulted: false }
     await ui.post('pendientes.changed', { ok: true })
-    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: panel' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: Diálogo en la PC' }))
     assert.equal(ui.find({ type: 'Callout' }), null)
 
     channel = { kind: 'telegram', delivering: true }
     await ui.post('pendientes.changed', { ok: true })
-    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: telegram' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: Telegram' }))
     assert.ok(ui.find(row(a)))
     assert.equal(ui.find({ type: 'Callout' }), null)
     assert.equal(ui.find(restartButton), null)
 
     channel = { kind: 'telegram', delivering: false }
     await ui.post('pendientes.changed', { ok: true })
-    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: telegram' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: Telegram' }))
     assert.ok(ui.find(row(a)))
     assert.equal(ui.find({ type: 'Callout', title: 'Telegram no está entregando' })?.props.tone, 'warning')
     assert.equal(ui.find(restartButton), null)
@@ -1314,7 +1338,7 @@ test('REQ-5 REQ-7 REQ-10 shows Avisos por line, hides away controls and channel 
 
     channel = { kind: 'bot' }
     await ui.post('pendientes.changed', { ok: true })
-    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: bot' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: Bot de Orca' }))
     await ui.press(settingsButton)
     assert.ok(ui.find(restartButton))
     assert.ok(ui.find(retryBotButton))
@@ -1431,7 +1455,7 @@ test('review 5: the panel applies channel and bot status even if its change even
     gate.resolve(initial)
     await Promise.all([projectsChanged, botChanged])
     assert.equal(reads, 3)
-    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: bot' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: Bot de Orca' }))
     await ui.press(settingsButton)
     assert.ok(ui.find(restartButton))
   } finally {
@@ -2744,7 +2768,7 @@ test('menu opens from more button; saved switches and keyboard-operable controls
     assert.deepEqual(switches.map(node => [node.props.label, node.props.checked]), [
       ['Diálogo en la PC', true], ['Bot de Orca', false], ['Telegram', true]
     ])
-    assert.ok(ui.find({ text: 'Avisos por: panel, telegram' }))
+    assert.ok(ui.find({ text: 'Avisos por: Diálogo en la PC, Telegram' }))
     assert.ok(ui.find({ text: 'Entrega: sí' }))
     assert.ok(ui.find({ text: 'Entrega: no' }))
     assert.equal(ui.find({ type: 'Collapsible', label: 'Bot del celular' }), null)

@@ -463,7 +463,7 @@ function botActivation(channels: ChannelsView | undefined) {
 function channelLine(channels: ChannelsView): string {
   if (channels.kind === 'invalid') return 'Sin avisos'
   const active = channelOrder.filter(canal => channels.activos[canal])
-  return active.length ? 'Avisos por: ' + active.join(', ') : 'Sin avisos'
+  return active.length ? 'Avisos por: ' + active.map(canal => channelLabels[canal]).join(', ') : 'Sin avisos'
 }
 
 function ChannelWarning({ channels }: { channels: ChannelsView }) {
@@ -815,6 +815,7 @@ export default function Panel() {
     : (form?.submittedEntry ?? (read(openEntry)?.id === selectedId ? read(openEntry) ?? undefined : undefined))
   if (retained) return <Detail entries={[retained]} index={0} outsideQueue={folded.includes(retained.project.id)} />
   const count = expanded.length
+  const hidden = entries.length - expanded.length
   const failed = projects.filter(project => project.error)
   const partial = Boolean(snapshot?.incomplete) || failed.length > 0
   const at = read(readAt)
@@ -837,6 +838,7 @@ export default function Panel() {
             onPress={() => { set(settingsOpen, !read(settingsOpen)); set(notice, null) }} />
         </Row>
       </Row>
+      {hidden > 0 && <Text muted size="sm">{hidden} {hidden === 1 ? 'plegada' : 'plegadas'}</Text>}
       {at !== null && <Text muted size="sm">Actualizado <RelativeTime at={at} muted /></Text>}
       {channels && <Text muted size="sm">{channelLine(channels)}</Text>}
       {channels && read(settingsOpen) && <ChannelSettings channels={channels} bot={snapshot?.bot} entries={entries} />}
