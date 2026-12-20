@@ -719,6 +719,46 @@ def is_intent_paused(intent, project, paused_slugs):
     return False
 
 
+def read_undelivered_notices(project_name):
+    control_dir = Path(
+        os.environ.get("SUPERVISAR_CONTROL_DIR") or (Path.home() / ".local/state/supervisar-control")
+    )
+    text, code = _read_state_file(control_dir / "guardia.json", 1_048_576, "invalid_guardia")
+    if code == "missing":
+        return [], None
+    if code is not None:
+        return [], code
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return [], "invalid_guardia"
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        return [], "invalid_guardia"
+    raw = payload.get("avisos_sin_entregar", [])
+    if not isinstance(raw, list):
+        return [], "invalid_guardia"
+    notices = []
+    for row in raw:
+        if not isinstance(row, dict) or not isinstance(row.get("message"), str) or not row["message"].strip():
+            return [], "invalid_guardia"
+        projects = row.get("projects")
+        if projects is not None:
+            if not isinstance(projects, list) or any(not isinstance(p, str) for p in projects):
+                return [], "invalid_guardia"
+            if projects and project_name not in projects:
+                continue
+        item = {
+            "id": row.get("id") if isinstance(row.get("id"), str) else "",
+            "kind": row.get("kind") if isinstance(row.get("kind"), str) else "",
+            "message": row["message"].strip(),
+            "reason": row.get("reason") if isinstance(row.get("reason"), str) else "",
+            "created_at": row.get("created_at") if isinstance(row.get("created_at"), str) else "",
+            "failed_at": row.get("failed_at") if isinstance(row.get("failed_at"), str) else "",
+        }
+        notices.append(item)
+    return notices, None
+
+
 def snapshot():
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
     root = common.parent
@@ -766,11 +806,13 @@ def snapshot():
     stamp = messages[-1]["created_at"] if messages else None
     nivel, nivel_code = read_level(common)
     paused_slugs, pausas_code = read_paused(common)
+    undelivered_notices, guardia_code = read_undelivered_notices(root.name)
     report = {
         "project": root.name, "as_of": stamp,
         "nivel": nivel, "pausados": sorted(paused_slugs),
         "orchestrators": [], "sessions": [], "caidos": [], "duplicates_and_blocks": [],
-        "notices": [], "close_candidates": [], "unarchived_features": [],
+        "notices": [], "undelivered_notices": undelivered_notices,
+        "close_candidates": [], "unarchived_features": [],
     }
     groups = defaultdict(list)
     notice_targets = defaultdict(set)
@@ -832,6 +874,7 @@ def snapshot():
             report["orchestrators"].append({
                 "run": run_id, "intent": intent, "branch": data["rama"],
                 "progress": progress, "status": status, "paused": paused,
+                "open": run_id not in excluded_runs,
             })
         if run_id not in closed:
             resumable = bool(session and profile)
@@ -878,10 +921,10 @@ def snapshot():
         messages, report["questions"], report["conflicts"], fallen, report["closed_questions"]
     )
     report["debt"] = debt(root)
-    return report, unreadable, invalid, nivel_code, pausas_code
+    return report, unreadable, invalid, nivel_code, pausas_code, guardia_code
 
 
-def markdown(report, nivel_code=None, pausas_code=None):
+def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None):
     stamp = report["as_of"]
     date = stamp[:16].replace("T", " ") if stamp else "sin mensajes"
     lines = [f"# Estado de {report['project']}: {date}"]
@@ -892,6 +935,8 @@ def markdown(report, nivel_code=None, pausas_code=None):
         state_parts.append(f"Pausados: {', '.join(report['pausados'])}")
     if pausas_code:
         state_parts.append("aviso: pausas ilegibles")
+    if guardia_code:
+        state_parts.append("aviso: estado de guardia ilegible")
     lines.append(" · ".join(state_parts))
 
     def section(title, rows):
@@ -938,6 +983,13 @@ def markdown(report, nivel_code=None, pausas_code=None):
     section("Orquestadores caídos", fallen)
     section("Duplicados y bloqueos", [f"- {item}" for item in report["duplicates_and_blocks"]])
     section("Avisos", [f"- {item}" for item in report["notices"]])
+    undelivered_rows = []
+    for item in report.get("undelivered_notices", []):
+        stamp_item = (item.get("failed_at") or item.get("created_at") or "")[:16].replace("T", " ")
+        prefix = f"{stamp_item} · " if stamp_item else ""
+        suffix = f" ({item['reason']})" if item.get("reason") else ""
+        undelivered_rows.append(f"- {prefix}{item['message']}{suffix}")
+    section("Avisos sin entregar", undelivered_rows)
     section("Para cerrar", [
         f"- {item['label']}: `{item['command']}`" for item in report["close_candidates"]
     ])
@@ -968,7 +1020,7 @@ def main():
     logging.basicConfig(format="%(message)s", level=logging.INFO)
     event = {"event": "estado", "pid": os.getpid()}
     try:
-        report, unreadable, invalid, nivel_code, pausas_code = snapshot()
+        report, unreadable, invalid, nivel_code, pausas_code, guardia_code = snapshot()
     except (ReadError, OSError, UnicodeError, KeyError, TypeError, ValueError,
             subprocess.TimeoutExpired) as error:
         event.update(outcome="error")
@@ -982,13 +1034,16 @@ def main():
         logging.error(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json
-          else markdown(report, nivel_code=nivel_code, pausas_code=pausas_code))
+          else markdown(report, nivel_code=nivel_code, pausas_code=pausas_code, guardia_code=guardia_code))
     debt = report["debt"] or {}
     unreadable_debt = debt.get("invalid", [])
-    degraded = bool(unreadable or invalid or unreadable_debt or debt.get("unreadable") or nivel_code or pausas_code)
+    degraded = bool(unreadable or invalid or unreadable_debt or debt.get("unreadable")
+                    or nivel_code or pausas_code or guardia_code)
     event.update(outcome="degraded" if degraded else "success", nivel=report["nivel"],
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
-                 conflicts=len(report["conflicts"]), caidos=len(report["caidos"]), unreadable_notices=unreadable)
+                 conflicts=len(report["conflicts"]), caidos=len(report["caidos"]),
+                 unreadable_notices=unreadable,
+                 undelivered_notices=len(report["undelivered_notices"]))
     if unreadable:
         event.update(operation="orca terminal read", code="unreadable_notice")
     if invalid:
@@ -1001,6 +1056,10 @@ def main():
         event.setdefault("operation", "leer pausas")
         event.setdefault("code", pausas_code)
         event["pausas_code"] = pausas_code
+    if guardia_code:
+        event.setdefault("operation", "leer guardia")
+        event.setdefault("code", guardia_code)
+        event["guardia_code"] = guardia_code
     if unreadable_debt:
         event.setdefault("operation", "leer deuda")  # no pisa el de un aviso ilegible ya puesto
         event.setdefault("code", "invalid_debt_row")
