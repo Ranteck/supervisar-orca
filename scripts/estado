@@ -204,15 +204,67 @@ def bare_or_parenthesized_options(raw_options, recommendation):
     return options
 
 
-def question_fields(body):
+_TANDA_RE = re.compile(r"^([^\s@]+)@([0-9a-f]{12})\s+(\d+)/(\d+)$")
+_BATCH_SLUG_BAD_RE = re.compile(r"[\x00-\x1f\x7f\s@]")
+
+
+def _body_fields(body):
     match = re.search(r"(?:^| · |\r?\n)\s*resumen\s*:", body)
     if match:
         summary = body[match.end():].strip()
-        body = body[:match.start()]
+        head = body[:match.start()]
     else:
         summary = ""
-    parts = re.split(r"(?:^| · )\s*([^\W\d][\w-]*)\s*:", body)
+        head = body
+    parts = re.split(r"(?:^| · )\s*([^\W\d][\w-]*)\s*:", head)
     data = dict(zip(parts[1::2], parts[2::2]))
+    return data, summary
+
+
+def _valid_batch_slug(slug):
+    return bool(
+        slug
+        and not _BATCH_SLUG_BAD_RE.search(slug)
+        and not slug.startswith("/")
+        and not slug.endswith("/")
+        and ".." not in PurePosixPath(slug).parts
+    )
+
+
+def question_batch(body):
+    data, _ = _body_fields(body)
+    raw = data.get("tanda")
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return {"valid": False, "raw": text}
+    match = _TANDA_RE.fullmatch(text)
+    if not match:
+        head = text.split(None, 1)[0]
+        id_match = re.fullmatch(r"([^\s@]+)@([0-9a-f]{12})", head)
+        if id_match and _valid_batch_slug(id_match[1]):
+            return {"id": head, "slug": id_match[1], "huella": id_match[2], "valid": False, "raw": text}
+        return {"valid": False, "raw": text}
+    slug, huella, k_raw, n_raw = match.groups()
+    k, n = int(k_raw), int(n_raw)
+    if not _valid_batch_slug(slug) or n < 1 or k < 1 or k > n:
+        if _valid_batch_slug(slug):
+            return {"id": f"{slug}@{huella}", "slug": slug, "huella": huella, "valid": False, "raw": text}
+        return {"valid": False, "raw": text}
+    return {"id": f"{slug}@{huella}", "slug": slug, "huella": huella, "k": k, "n": n, "valid": True}
+
+
+def question_version(body):
+    data, _ = _body_fields(body)
+    for key, value in data.items():
+        if key.casefold() in ("versión", "version"):
+            return value.strip()
+    return None
+
+
+def question_fields(body):
+    data, summary = _body_fields(body)
     raw_options = data.get("opciones", "").strip()
     options = re.split(r" · |\r?\n(?=\s*[a-zA-Z0-9]+\)\s)", raw_options)
     if len(options) == 1:
@@ -269,6 +321,25 @@ def answer_label(answer: str, options: list[str]) -> str | None:
     return matching_separator
 
 
+def _replaced_ids(messages):
+    previous = {}
+    replaced = set()
+    for msg in messages:
+        subject = msg["subject"]
+        if not subject.startswith("pregunta: "):
+            continue
+        msg_id = msg["id"].casefold()
+        for group in re.findall(
+            r"\breemplaza a\s+(msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*)", subject.casefold()
+        ):
+            for target in re.findall(r"msg_[\w-]+", group):
+                earlier = previous.get(target)
+                if earlier is not None and earlier < order(msg):
+                    replaced.add(target)
+        previous[msg_id] = order(msg)
+    return replaced
+
+
 def questions(messages, replies, registrations, excluded_runs, fallen, senders, live_handles, project, supervisor_handle=""):
     answer_messages = defaultdict(list)
     # Junta la marca "ya resuelta (panel)" y el "anulada:" del orquestador.
@@ -287,21 +358,7 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
         if isinstance(thread, str) and reply["subject"].startswith("Re:"):
             answer_messages[thread].append((reply, False))
 
-    previous = {}
-    replaced = set()
-    for msg in messages:
-        subject = msg["subject"]
-        if not subject.startswith("pregunta: "):
-            continue
-        msg_id = msg["id"].casefold()
-        for group in re.findall(
-            r"\breemplaza a\s+(msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*)", subject.casefold()
-        ):
-            for target in re.findall(r"msg_[\w-]+", group):
-                earlier = previous.get(target)
-                if earlier is not None and earlier < order(msg):
-                    replaced.add(target)
-        previous[msg_id] = order(msg)
+    replaced = _replaced_ids(messages)
 
     opened, conflicts, closed_questions = [], [], {}
     for msg in messages:
@@ -365,6 +422,15 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             "options": options, "options_text": options_text, "recommended": recommended,
             "context": context, "summary": summary, "terminal": terminal,
         }
+        batch_info = question_batch(msg["body"])
+        if batch_info and batch_info.get("valid"):
+            question["batch"] = {
+                "id": batch_info["id"], "slug": batch_info["slug"],
+                "huella": batch_info["huella"], "k": batch_info["k"], "n": batch_info["n"],
+            }
+        version_val = question_version(msg["body"])
+        if version_val is not None:
+            question["version"] = version_val
         conflicting = len(answers_by_label) > 1
         if conflicting:
             question["answers"] = [
@@ -378,6 +444,84 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
         else:
             opened.append(dict(question, number=len(opened) + 1))
     return opened, conflicts, closed_questions
+
+
+def batches(messages, opened, conflicts, fallen, closed_questions):
+    replaced = _replaced_ids(messages)
+    opened_ids = {q["msg_id"] for q in opened}
+    conflict_ids = {q["msg_id"] for q in conflicts}
+    fallen_ids = {q["msg_id"] for qs in fallen.values() for q in qs}
+    grouped = {}
+
+    for msg in messages:
+        if not msg["subject"].startswith("pregunta: "):
+            continue
+        info = question_batch(msg["body"])
+        if not info or "id" not in info:
+            continue
+        bid = info["id"]
+        entry = grouped.setdefault(bid, {
+            "id": bid, "slug": info["slug"], "huella": info["huella"],
+            "items": [], "invalid": [], "stamps": [],
+        })
+        entry["stamps"].append(msg["created_at"])
+        msg_id = msg["id"]
+        if msg_id.casefold() in replaced:
+            continue
+        if not info["valid"]:
+            entry["invalid"].append(msg_id)
+            continue
+        if msg_id in opened_ids:
+            status = "open"
+        elif msg_id in conflict_ids:
+            status = "conflict"
+        elif msg_id in fallen_ids:
+            status = "fallen"
+        elif msg_id in closed_questions:
+            reason = closed_questions[msg_id]["reason"]
+            status = "answered" if reason == "answered" else reason
+        else:
+            status = "unknown"
+        entry["items"].append({
+            "k": info["k"], "n": info["n"], "msg_id": msg_id,
+            "status": status, "order": order(msg),
+        })
+
+    result = {}
+    for bid, entry in grouped.items():
+        items = entry["items"]
+        ns = {item["n"] for item in items}
+        total = next(iter(ns)) if len(ns) == 1 else None
+        counts = Counter(item["k"] for item in items)
+        duplicates = sorted(k for k, c in counts.items() if c > 1)
+        missing = sorted(set(range(1, total + 1)) - set(counts)) if total is not None else []
+        valid = total is not None and not duplicates and not missing and not entry["invalid"]
+        complete = (
+            valid
+            and len(items) == total
+            and all(item["status"] == "answered" for item in items)
+        )
+        result[bid] = {
+            "id": bid,
+            "slug": entry["slug"],
+            "huella": entry["huella"],
+            "total": total,
+            "complete": complete,
+            "valid": valid,
+            "answered": sum(1 for item in items if item["status"] == "answered"),
+            "open": sum(1 for item in items if item["status"] == "open"),
+            "conflicts": sum(1 for item in items if item["status"] == "conflict"),
+            "missing": missing,
+            "duplicates": duplicates,
+            "invalid": entry["invalid"],
+            "created_at": min(entry["stamps"]),
+            "last_created_at": max(entry["stamps"]),
+            "questions": [
+                {"k": item["k"], "msg_id": item["msg_id"], "status": item["status"]}
+                for item in sorted(items, key=lambda x: (x["k"], x["order"]))
+            ],
+        }
+    return result
 
 
 def open_status(live, has_sessions):
@@ -729,6 +873,9 @@ def snapshot():
     report["unarchived_features"] = sorted(set(report["unarchived_features"]))
     report["questions"], report["conflicts"], report["closed_questions"] = questions(
         messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name, supervisor_handle
+    )
+    report["batch"] = batches(
+        messages, report["questions"], report["conflicts"], fallen, report["closed_questions"]
     )
     report["debt"] = debt(root)
     return report, unreadable, invalid, nivel_code, pausas_code
