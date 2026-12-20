@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import logging
 import os
@@ -679,8 +680,13 @@ def _read_state_file(path, max_bytes, invalid_code):
         return None, invalid_code
 
 
+def control_dir(common):
+    key = hashlib.sha256(os.fsencode(Path(common).resolve())).hexdigest()
+    return Path.home() / ".local/state/supervisar-control/repos" / key
+
+
 def read_level(common):
-    text, code = _read_state_file(common / "supervisar/nivel", 64, "invalid_nivel")
+    text, code = _read_state_file(control_dir(common) / "nivel", 64, "invalid_nivel")
     if code == "missing":
         return "foco", None
     if code is not None:
