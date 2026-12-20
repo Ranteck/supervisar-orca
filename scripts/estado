@@ -759,6 +759,11 @@ def read_undelivered_notices(project_name):
     return notices, None
 
 
+def is_live_terminal(row):
+    # Una pestaña dormida automáticamente tras terminar su turno puede reportar verdict="exited" conservando connected=True.
+    return row.get("verdict") != "exited" or row.get("connected") is True
+
+
 def snapshot():
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
     root = common.parent
@@ -781,18 +786,22 @@ def snapshot():
             historical_closures[intent].append(msg)
     worktrees = orca_rows("worktree", "ps", "--limit", "10000", key="worktrees")
     terminal_rows = orca_rows("terminal", "list", "--limit", "10000", key="terminals")
-    live_handles, terminals = set(), {}
+    live_handles, terminals, existing_terminals = set(), {}, {}
     temporary = Counter()
     for row in terminal_rows:
         path = Path(row["worktreePath"]).resolve() if row.get("worktreePath") else None
         title = row.get("title")
+        live_row = is_live_terminal(row)
         if isinstance(title, str) and title.startswith("Supervisar · "):
-            if path:
+            if path and live_row:
                 temporary[path] += 1
             continue
-        live_handles.add(row["handle"])
         if path:
-            terminals[row["handle"]] = path
+            existing_terminals[row["handle"]] = path
+        if live_row:
+            live_handles.add(row["handle"])
+            if path:
+                terminals[row["handle"]] = path
     superseded = {run_id for run_id, (intent, _, _, alta) in registered.items()
                   if order(alta) < order(latest_intent[intent])}
     excluded_runs = dict.fromkeys(superseded, "superseded") | dict.fromkeys(closed, "closed")
@@ -891,7 +900,7 @@ def snapshot():
             report["notices"].append(f"`{run_id}` ({intent}) · avisos sin leer (posible traspaso)")
         if run_id not in closed or len(mixed_intents) > 1:
             continue
-        if live and terminal not in active | own_handles:
+        if path in paths and existing_terminals.get(terminal) == path and terminal not in active | own_handles:
             command = shlex.join(["orca", "terminal", "close", "--terminal", terminal, "--tab"])
             close_candidates[command] = f"pestaña `{terminal}` de {run_id}, cerrado"
         if (tree and path in paths and not has_sessions and not tree.get("isMainWorktree")
