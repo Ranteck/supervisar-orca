@@ -10,6 +10,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -356,8 +357,7 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             closed_questions[msg_id] = dict(reason="resolved", answers=[])
             continue
         intent = registrations[run_id][0] if run_id else None
-        slug = (str(PurePosixPath(intent).parent.relative_to("intent")).replace("/", "-")
-                if intent and intent != "intent/intent.md" else project if intent else "?")
+        slug = intent_slug(intent, project)
         question = {
             "msg_id": msg_id, "run": run_id, "intent": intent,
             "orchestrator": f"orq-{slug}", "created_at": msg["created_at"],
@@ -509,6 +509,72 @@ def debt(root):
     return dict(open=len(pending), top=pending[:3], invalid=invalid)
 
 
+def intent_slug(intent, project):
+    if not intent:
+        return "?"
+    if intent == "intent/intent.md":
+        return project
+    return str(PurePosixPath(intent).parent.relative_to("intent")).replace("/", "-")
+
+
+def _read_state_file(path, max_bytes, invalid_code):
+    try:
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as fuente:
+            if not stat.S_ISREG(os.fstat(fuente.fileno()).st_mode):
+                return None, "not_regular_file"
+            raw = fuente.read(max_bytes + 1)
+    except FileNotFoundError:
+        return None, "missing"
+    except OSError as error:
+        return None, type(error).__name__
+    if len(raw) > max_bytes:
+        return None, invalid_code
+    try:
+        return raw.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, invalid_code
+
+
+def read_level(common):
+    text, code = _read_state_file(common / "supervisar/nivel", 64, "invalid_nivel")
+    if code == "missing":
+        return "foco", None
+    if code is not None:
+        return "foco", code
+    value = text.strip()
+    if value in ("foco", "segundo-plano"):
+        return value, None
+    return "foco", "invalid_nivel"
+
+
+def read_paused(common):
+    text, code = _read_state_file(common / "supervisar/pausas", 65536, "invalid_pausas")
+    if code == "missing":
+        return set(), None
+    if code is not None:
+        return set(), code
+    slugs = set()
+    for line in text.splitlines():
+        slug = line.strip()
+        if not slug:
+            continue
+        if (re.search(r"[\x00-\x1f\x7f\s]", slug) or slug.startswith("/") or slug.endswith("/")
+                or ".." in PurePosixPath(slug).parts):
+            return set(), "invalid_pausas"
+        slugs.add(slug)
+    return slugs, None
+
+
+def is_intent_paused(intent, project, paused_slugs):
+    if not paused_slugs or not intent:
+        return False
+    if intent_slug(intent, project) in paused_slugs:
+        return True
+    if intent != "intent/intent.md":
+        return str(PurePosixPath(intent).parent.relative_to("intent")) in paused_slugs
+    return False
+
+
 def snapshot():
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
     root = common.parent
@@ -554,8 +620,11 @@ def snapshot():
                          if registered_terminal.exists() else "")
     own_handles = {supervisor_handle, os.environ.get("ORCA_TERMINAL_HANDLE")}
     stamp = messages[-1]["created_at"] if messages else None
+    nivel, nivel_code = read_level(common)
+    paused_slugs, pausas_code = read_paused(common)
     report = {
         "project": root.name, "as_of": stamp,
+        "nivel": nivel, "pausados": sorted(paused_slugs),
         "orchestrators": [], "sessions": [], "caidos": [], "duplicates_and_blocks": [],
         "notices": [], "close_candidates": [], "unarchived_features": [],
     }
@@ -580,11 +649,12 @@ def snapshot():
         session, profile = data.get("sesión"), data.get("perfil")
         closure = global_closures.get(run_id)
         archived = is_archived(intent, path, data, root)
+        paused = is_intent_paused(intent, root.name, paused_slugs)
         if archived:
             excluded_runs.setdefault(run_id, "archived")
         elif closure is not None and order(closure) > order(alta):
             excluded_runs.setdefault(run_id, "closed")
-        if tasks is None:
+        if tasks is None and not paused:
             excluded_runs.setdefault(run_id, "fallen")
         if (run_id not in excluded_runs and
                 open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"):
@@ -595,6 +665,8 @@ def snapshot():
             )
             if verified_close:
                 excluded_runs[run_id] = "closed"
+            elif paused:
+                pass  # Un intent pausado no se marca como caído y conserva sus preguntas abiertas.
             # A newer alta may be a resume; only its own registration can diagnose a fall.
             elif latest_alta[run_id] == alta and (
                 datetime.fromisoformat(alta["created_at"].replace("Z", "+00:00")) > fall_cutoff
@@ -615,7 +687,7 @@ def snapshot():
         else:
             report["orchestrators"].append({
                 "run": run_id, "intent": intent, "branch": data["rama"],
-                "progress": progress, "status": status,
+                "progress": progress, "status": status, "paused": paused,
             })
         if run_id not in closed:
             resumable = bool(session and profile)
@@ -625,7 +697,7 @@ def snapshot():
                        else shlex.join(["orca", "orchestration", "run-use", "--id", run_id]))
             report["sessions"].append(dict(run=run_id, intent=intent, live=live,
                                            directory=str(path), command=command,
-                                           new_session=not resumable))
+                                           new_session=not resumable, paused=paused))
         if live and terminal not in own_handles:
             notice_targets[terminal].add(intent)
         elif not live and run_id not in closed and has_sessions:
@@ -659,13 +731,21 @@ def snapshot():
         messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name, supervisor_handle
     )
     report["debt"] = debt(root)
-    return report, unreadable, invalid
+    return report, unreadable, invalid, nivel_code, pausas_code
 
 
-def markdown(report):
+def markdown(report, nivel_code=None, pausas_code=None):
     stamp = report["as_of"]
     date = stamp[:16].replace("T", " ") if stamp else "sin mensajes"
     lines = [f"# Estado de {report['project']}: {date}"]
+    state_parts = [f"Nivel: {report['nivel']}"]
+    if nivel_code:
+        state_parts.append("aviso: nivel inválido (rige foco)")
+    if report["pausados"]:
+        state_parts.append(f"Pausados: {', '.join(report['pausados'])}")
+    if pausas_code:
+        state_parts.append("aviso: pausas ilegibles")
+    lines.append(" · ".join(state_parts))
 
     def section(title, rows):
         if rows:
@@ -741,7 +821,7 @@ def main():
     logging.basicConfig(format="%(message)s", level=logging.INFO)
     event = {"event": "estado", "pid": os.getpid()}
     try:
-        report, unreadable, invalid = snapshot()
+        report, unreadable, invalid, nivel_code, pausas_code = snapshot()
     except (ReadError, OSError, UnicodeError, KeyError, TypeError, ValueError,
             subprocess.TimeoutExpired) as error:
         event.update(outcome="error")
@@ -754,17 +834,26 @@ def main():
                          detail="no se pudo leer el archivo o interpretar los datos del resumen")
         logging.error(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
         return 1
-    print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else markdown(report))
+    print(json.dumps(report, ensure_ascii=False, indent=2) if args.json
+          else markdown(report, nivel_code=nivel_code, pausas_code=pausas_code))
     debt = report["debt"] or {}
     unreadable_debt = debt.get("invalid", [])
-    degraded = bool(unreadable or invalid or unreadable_debt or debt.get("unreadable"))
-    event.update(outcome="degraded" if degraded else "success",
+    degraded = bool(unreadable or invalid or unreadable_debt or debt.get("unreadable") or nivel_code or pausas_code)
+    event.update(outcome="degraded" if degraded else "success", nivel=report["nivel"],
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
                  conflicts=len(report["conflicts"]), caidos=len(report["caidos"]), unreadable_notices=unreadable)
     if unreadable:
         event.update(operation="orca terminal read", code="unreadable_notice")
     if invalid:
         event["invalid_registrations"] = invalid
+    if nivel_code:
+        event.setdefault("operation", "leer nivel")
+        event.setdefault("code", nivel_code)
+        event["nivel_code"] = nivel_code
+    if pausas_code:
+        event.setdefault("operation", "leer pausas")
+        event.setdefault("code", pausas_code)
+        event["pausas_code"] = pausas_code
     if unreadable_debt:
         event.setdefault("operation", "leer deuda")  # no pisa el de un aviso ilegible ya puesto
         event.setdefault("code", "invalid_debt_row")
