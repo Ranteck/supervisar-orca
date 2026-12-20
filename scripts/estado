@@ -765,6 +765,112 @@ def read_undelivered_notices(project_name):
     return notices, None
 
 
+def _parse_utc(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _ahora_utc():
+    raw = os.environ.get("SUPERVISAR_AHORA")
+    dt = _parse_utc(raw) if raw else None
+    return dt if dt is not None else datetime.now(timezone.utc)
+
+
+def read_pilot_notice(common, messages):
+    sup_dir = common / "supervisar"
+    _, aviso_code = _read_state_file(sup_dir / "piloto-aviso", 4096, "invalid_piloto_aviso")
+    if aviso_code is None:
+        return None, None, None
+    if aviso_code != "missing":
+        return None, None, aviso_code
+
+    niveles_raw, niv_code = _read_state_file(sup_dir / "niveles.jsonl", 1_048_576, "invalid_niveles")
+    if niv_code == "missing":
+        return None, None, None
+    if niv_code is not None:
+        return None, None, niv_code
+
+    piloto_inicio = None
+    for line in niveles_raw.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return None, None, "invalid_niveles"
+        if not isinstance(row, dict) or row.get("nuevo") not in ("foco", "segundo-plano"):
+            return None, None, "invalid_niveles"
+        dt = _parse_utc(row.get("fecha"))
+        if dt is None:
+            return None, None, "invalid_niveles"
+        if row.get("nuevo") == "segundo-plano" and (piloto_inicio is None or dt < piloto_inicio):
+            piloto_inicio = dt
+    if piloto_inicio is None:
+        return None, None, None
+
+    ahora = _ahora_utc()
+    cumple_dias = (ahora - piloto_inicio) >= timedelta(days=14)
+
+    firmas_raw, fir_code = _read_state_file(sup_dir / "firmas.jsonl", 16 * 1024 * 1024, "invalid_firmas")
+    if fir_code not in (None, "missing"):
+        return None, None, fir_code
+    signed_routes = set()
+    if firmas_raw:
+        for line in firmas_raw.splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("tipo") == "firma" and isinstance(row.get("ruta"), str):
+                signed_routes.add(row["ruta"])
+
+    cerrados = set()
+    if signed_routes:
+        for msg in messages:
+            subj = msg.get("subject", "")
+            if not subj.startswith("cierre: "):
+                continue
+            intent_rel = subj.removeprefix("cierre: ").strip()
+            if intent_rel not in signed_routes:
+                continue
+            if not msg.get("body", "").strip().startswith("resultado: terminado · "):
+                continue
+            dt = _parse_utc(msg.get("created_at"))
+            if dt is not None and dt >= piloto_inicio:
+                cerrados.add(intent_rel)
+
+    cumple_cierres = len(cerrados) >= 5
+    if not cumple_dias and not cumple_cierres:
+        return None, None, None
+
+    if cumple_dias and cumple_cierres:
+        razon = f"14 días y {len(cerrados)} cierres delegados"
+    elif cumple_dias:
+        razon = "14 días desde el inicio en segundo-plano"
+    else:
+        razon = f"{len(cerrados)} cierres delegados en segundo-plano"
+    msg = f"Piloto: se cumplieron {razon}; corré metricas --piloto."
+    payload = {
+        "fecha": ahora.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "motivo": razon,
+        "cierres": len(cerrados),
+        "inicio": piloto_inicio.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    return msg, payload, None
+
+
 def is_live_terminal(row):
     # Una pestaña dormida automáticamente tras terminar su turno puede reportar verdict="exited" conservando connected=True.
     return row.get("verdict") != "exited" or row.get("connected") is True
@@ -822,6 +928,8 @@ def snapshot():
     nivel, nivel_code = read_level(common)
     paused_slugs, pausas_code = read_paused(common)
     undelivered_notices, guardia_code = read_undelivered_notices(root.name)
+    pilot_msg, pilot_payload, pilot_code = read_pilot_notice(common, messages)
+    pilot_notice_info = (common / "supervisar/piloto-aviso", pilot_msg, pilot_payload) if pilot_msg else None
     report = {
         "project": root.name, "as_of": stamp,
         "nivel": nivel, "pausados": sorted(paused_slugs),
@@ -925,6 +1033,8 @@ def snapshot():
         unreadable += failed
         if notice:
             report["notices"].append(f"`{terminal}` ({', '.join(sorted(intents))}) · {notice}")
+    if pilot_msg:
+        report["notices"].append(pilot_msg)
     report["close_candidates"] = [
         dict(label=label, command=command) for command, label in close_candidates.items()
     ]
@@ -936,10 +1046,10 @@ def snapshot():
         messages, report["questions"], report["conflicts"], fallen, report["closed_questions"]
     )
     report["debt"] = debt(root)
-    return report, unreadable, invalid, nivel_code, pausas_code, guardia_code
+    return report, unreadable, invalid, nivel_code, pausas_code, guardia_code, pilot_code, pilot_notice_info
 
 
-def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None):
+def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot_code=None):
     stamp = report["as_of"]
     date = stamp[:16].replace("T", " ") if stamp else "sin mensajes"
     lines = [f"# Estado de {report['project']}: {date}"]
@@ -952,6 +1062,8 @@ def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None):
         state_parts.append("aviso: pausas ilegibles")
     if guardia_code:
         state_parts.append("aviso: estado de guardia ilegible")
+    if pilot_code:
+        state_parts.append("aviso: historial de niveles ilegible")
     lines.append(" · ".join(state_parts))
 
     def section(title, rows):
@@ -1035,7 +1147,7 @@ def main():
     logging.basicConfig(format="%(message)s", level=logging.INFO)
     event = {"event": "estado", "pid": os.getpid()}
     try:
-        report, unreadable, invalid, nivel_code, pausas_code, guardia_code = snapshot()
+        report, unreadable, invalid, nivel_code, pausas_code, guardia_code, pilot_code, pilot_notice_info = snapshot()
     except (ReadError, OSError, UnicodeError, KeyError, TypeError, ValueError,
             subprocess.TimeoutExpired) as error:
         event.update(outcome="error")
@@ -1048,12 +1160,25 @@ def main():
                          detail="no se pudo leer el archivo o interpretar los datos del resumen")
         logging.error(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
         return 1
+    if not args.json and pilot_notice_info is not None:
+        aviso_path, pilot_msg, pilot_payload = pilot_notice_info
+        aviso_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(aviso_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            report["notices"] = [n for n in report["notices"] if n != pilot_msg]
+        else:
+            try:
+                os.write(fd, (json.dumps(pilot_payload, ensure_ascii=False) + "\n").encode("utf-8"))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json
-          else markdown(report, nivel_code=nivel_code, pausas_code=pausas_code, guardia_code=guardia_code))
+          else markdown(report, nivel_code=nivel_code, pausas_code=pausas_code, guardia_code=guardia_code, pilot_code=pilot_code))
     debt = report["debt"] or {}
     unreadable_debt = debt.get("invalid", [])
     degraded = bool(unreadable or invalid or unreadable_debt or debt.get("unreadable")
-                    or nivel_code or pausas_code or guardia_code)
+                    or nivel_code or pausas_code or guardia_code or pilot_code)
     event.update(outcome="degraded" if degraded else "success", nivel=report["nivel"],
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
                  conflicts=len(report["conflicts"]), caidos=len(report["caidos"]),
@@ -1075,6 +1200,10 @@ def main():
         event.setdefault("operation", "leer guardia")
         event.setdefault("code", guardia_code)
         event["guardia_code"] = guardia_code
+    if pilot_code:
+        event.setdefault("operation", "leer piloto")
+        event.setdefault("code", pilot_code)
+        event["pilot_code"] = pilot_code
     if unreadable_debt:
         event.setdefault("operation", "leer deuda")  # no pisa el de un aviso ilegible ya puesto
         event.setdefault("code", "invalid_debt_row")
