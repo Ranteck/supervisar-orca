@@ -801,11 +801,14 @@ def read_pilot_notice(common, messages):
         try:
             row = json.loads(line)
         except ValueError:
-            continue
-        if isinstance(row, dict) and row.get("nuevo") == "segundo-plano":
-            dt = _parse_utc(row.get("fecha"))
-            if dt is not None and (piloto_inicio is None or dt < piloto_inicio):
-                piloto_inicio = dt
+            return None, None, "invalid_niveles"
+        if not isinstance(row, dict) or row.get("nuevo") not in ("foco", "segundo-plano"):
+            return None, None, "invalid_niveles"
+        dt = _parse_utc(row.get("fecha"))
+        if dt is None:
+            return None, None, "invalid_niveles"
+        if row.get("nuevo") == "segundo-plano" and (piloto_inicio is None or dt < piloto_inicio):
+            piloto_inicio = dt
     if piloto_inicio is None:
         return None, None, None
 
@@ -1040,7 +1043,7 @@ def snapshot():
     return report, unreadable, invalid, nivel_code, pausas_code, guardia_code, pilot_code, pilot_notice_info
 
 
-def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None):
+def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot_code=None):
     stamp = report["as_of"]
     date = stamp[:16].replace("T", " ") if stamp else "sin mensajes"
     lines = [f"# Estado de {report['project']}: {date}"]
@@ -1053,6 +1056,8 @@ def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None):
         state_parts.append("aviso: pausas ilegibles")
     if guardia_code:
         state_parts.append("aviso: estado de guardia ilegible")
+    if pilot_code:
+        state_parts.append("aviso: historial de niveles ilegible")
     lines.append(" · ".join(state_parts))
 
     def section(title, rows):
@@ -1163,7 +1168,7 @@ def main():
             finally:
                 os.close(fd)
     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json
-          else markdown(report, nivel_code=nivel_code, pausas_code=pausas_code, guardia_code=guardia_code))
+          else markdown(report, nivel_code=nivel_code, pausas_code=pausas_code, guardia_code=guardia_code, pilot_code=pilot_code))
     debt = report["debt"] or {}
     unreadable_debt = debt.get("invalid", [])
     degraded = bool(unreadable or invalid or unreadable_debt or debt.get("unreadable")
