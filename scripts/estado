@@ -680,9 +680,14 @@ def _read_state_file(path, max_bytes, invalid_code):
         return None, invalid_code
 
 
+def control_base():
+    raw = os.environ.get("SUPERVISAR_CONTROL_DIR")
+    return Path(raw).expanduser() if raw else (Path.home() / ".local/state/supervisar-control")
+
+
 def control_dir(common):
     key = hashlib.sha256(os.fsencode(Path(common).resolve())).hexdigest()
-    return Path.home() / ".local/state/supervisar-control/repos" / key
+    return control_base() / "repos" / key
 
 
 def read_level(common):
@@ -726,9 +731,7 @@ def is_intent_paused(intent, project, paused_slugs):
 
 
 def read_undelivered_notices(project_name):
-    control_dir = Path(
-        os.environ.get("SUPERVISAR_CONTROL_DIR") or (Path.home() / ".local/state/supervisar-control")
-    )
+    control_dir = control_base()
     text, code = _read_state_file(control_dir / "guardia.json", 1_048_576, "invalid_guardia")
     if code == "missing":
         return [], None
@@ -794,7 +797,7 @@ def read_pilot_notice(common, messages):
     if aviso_code != "missing":
         return None, None, aviso_code
 
-    niveles_raw, niv_code = _read_state_file(sup_dir / "niveles.jsonl", 1_048_576, "invalid_niveles")
+    niveles_raw, niv_code = _read_state_file(control_dir(common) / "niveles.jsonl", 1_048_576, "invalid_niveles")
     if niv_code == "missing":
         return None, None, None
     if niv_code is not None:
