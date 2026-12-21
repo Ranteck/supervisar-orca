@@ -1065,7 +1065,9 @@ def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot
         state_parts.append("aviso: pausas ilegibles")
     if guardia_code:
         state_parts.append("aviso: estado de guardia ilegible")
-    if pilot_code:
+    if pilot_code == "unwritable_piloto_aviso":
+        state_parts.append("aviso: no se pudo guardar piloto-aviso")
+    elif pilot_code:
         state_parts.append("aviso: historial de niveles ilegible")
     lines.append(" · ".join(state_parts))
 
@@ -1165,15 +1167,19 @@ def main():
         return 1
     if not args.json and pilot_notice_info is not None:
         aviso_path, pilot_msg, pilot_payload = pilot_notice_info
-        aviso_path.parent.mkdir(parents=True, exist_ok=True)
         try:
+            aviso_path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(aviso_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         except FileExistsError:
             report["notices"] = [n for n in report["notices"] if n != pilot_msg]
+        except OSError:
+            pilot_code = pilot_code or "unwritable_piloto_aviso"
         else:
             try:
                 os.write(fd, (json.dumps(pilot_payload, ensure_ascii=False) + "\n").encode("utf-8"))
                 os.fsync(fd)
+            except OSError:
+                pilot_code = pilot_code or "unwritable_piloto_aviso"
             finally:
                 os.close(fd)
     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json
@@ -1204,7 +1210,7 @@ def main():
         event.setdefault("code", guardia_code)
         event["guardia_code"] = guardia_code
     if pilot_code:
-        event.setdefault("operation", "leer piloto")
+        event.setdefault("operation", "escribir piloto-aviso" if pilot_code == "unwritable_piloto_aviso" else "leer piloto")
         event.setdefault("code", pilot_code)
         event["pilot_code"] = pilot_code
     if unreadable_debt:
