@@ -40,7 +40,7 @@ const foldedProjects = atom<string[]>('foldedProjects', [], { persist: 'plugin' 
 const selected = atom<{ id: string; at: number } | null>('selected', null, { persist: 'plugin' })
 const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
-type NoticeState = { title: string; tone: Tone; text: string; terminal?: string; orchestrator?: string; below?: boolean; entryId?: string; tabError?: string }
+type NoticeState = { title: string; tone: Tone; text: string; terminal?: string; below?: boolean; entryId?: string; tabError?: string }
 const notice = atom<NoticeState | null>(null)
 type FailedSend = { id: string; title: string; tone: Tone; text: string }
 const failedSends = atom<FailedSend[]>('failedSends', [])
@@ -316,7 +316,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
         ? `${baseNotice}. Ahora: ${nextEntry.item.orchestrator} · ${index + 1} de ${entries.length}`
         : baseNotice,
       ...(input.action === 'reply'
-        ? { below: true, entryId: id, orchestrator: entry.item.orchestrator, ...(terminal ? { terminal } : {}) }
+        ? { below: true, entryId: id, ...(terminal ? { terminal } : {}) }
         : {})
     })
   } catch (cause) {
@@ -413,7 +413,7 @@ function Notice({ placement }: { placement?: 'above' | 'below' }) {
       <Text>{current.text}</Text>
       {current.tabError && <Callout tone="danger" title="No se pudo ir a la pestaña"><Text>{current.tabError}</Text></Callout>}
       <Row justify="end">
-        <Button size="sm" icon="terminal" variant="ghost" onPress={focus}>Ir a la pestaña de {current.orchestrator}</Button>
+        <Button size="sm" icon="terminal" variant="ghost" onPress={focus}>Ir a su pestaña</Button>
       </Row>
     </Stack> : <Text>{current.text}</Text>}
   </Callout>

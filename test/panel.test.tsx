@@ -165,7 +165,7 @@ test('reply advances and numbers only expanded questions, then dismissing the la
     await ui.press({ type: 'ListItem', text: /¿Empezamos el backup\?/ })
     await ui.press({ type: 'ListItem', text: 'a) CSV' })
     assert.ok(ui.find({ type: 'Heading', text: finish.question }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «a) CSV» Ir a la pestaña de orq-importar' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «a) CSV» Ir a su pestaña' })?.props.tone, 'success')
     assert.ok(ui.find({ type: 'Text', text: '1 / 1' }))
     await ui.press({ type: 'Button', text: 'Ya resuelta' })
     await ui.press({ type: 'Button', text: 'Sacar sin avisar' })
@@ -238,7 +238,7 @@ test('REQ-7: replying to the last question of a project skips folded groups and 
       await ui.press({ type: 'ListItem', text: /¿Terminamos la importación\?/ })
       await ui.press({ type: 'ListItem', text: 'a) CSV' })
       assert.ok(ui.find({ type: 'Heading', text: followUp.question }), `Expected gamma with beta created at ${foldedAt}`)
-      assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «a) CSV» Ir a la pestaña de orq-importar' })?.props.tone, 'success')
+      assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «a) CSV» Ir a su pestaña' })?.props.tone, 'success')
     } finally { ui.unmount() }
   }
 })
@@ -264,7 +264,7 @@ test('REQ-7: replying from the bot notice returns to the list when every project
     await ui.press({ type: 'ListItem', text: 'a) CSV' })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
     assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 1' })?.props.open, false)
-    assert.equal(ui.find({ type: 'Callout', text: /^Listo Enviado a orq-importar: «a\) CSV» Ir a la pestaña de orq-importar$/ })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: /^Listo Enviado a orq-importar: «a\) CSV» Ir a su pestaña$/ })?.props.tone, 'success')
   } finally { ui.unmount() }
 })
 
@@ -416,7 +416,7 @@ test('shows a failed option send and retries when touched again', async () => {
     await ui.press(option)
     assert.deepEqual(replies, [reply, reply])
     assert.equal(ui.find(failure), null)
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a la pestaña de orq-importar' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a su pestaña' })?.props.tone, 'success')
   } finally {
     ui.unmount()
   }
@@ -470,7 +470,7 @@ test('REQ-8: a successful option send after the panel moved on shows a success n
     await ui.press(firstRow)
     await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
     assert.ok(ui.find({ type: 'Heading', text: '¿Cuándo hacemos backup?' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a la pestaña de orq-importar' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a su pestaña' })?.props.tone, 'success')
   } finally {
     ui.unmount()
   }
@@ -916,7 +916,7 @@ test('F27 confirms a sent reply and a resolved question on the next screen until
   try {
     await ui.press(firstRow)
     await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
-    const sentNotice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a la pestaña de orq-importar' })
+    const sentNotice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a su pestaña' })
     assert.equal(sentNotice?.props.tone, 'success')
     assert.ok(ui.find({ type: 'Heading', text: '¿Mostramos el aviso?' }))
     await ui.press(nextButton)
@@ -1764,12 +1764,12 @@ test('REQ-2 keeps the success notice after an automatic advance and on the list 
   try {
     await ui.press({ type: 'ListItem', text: /Primera/ })
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-demo: «a) Sí» Ir a la pestaña de orq-demo' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-demo: «a) Sí» Ir a su pestaña' })?.props.tone, 'success')
 
     now += 1000
     await ui.press({ type: 'ListItem', text: 'b) No' })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-beta: «b) No» Ir a la pestaña de orq-beta' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-beta: «b) No» Ir a su pestaña' })?.props.tone, 'success')
     assert.equal(replies.length, 2)
   } finally {
     Date.now = realNow
@@ -2451,7 +2451,7 @@ test('REQ-12 orders project groups by oldest question and updates next item and 
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
     assert.ok(ui.find({ type: 'Heading', text: 'Única beta' }))
     assert.ok(ui.find({ text: '1 / 2' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-alpha: «a) Sí» Ir a la pestaña de orq-alpha' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-alpha: «a) Sí» Ir a su pestaña' })?.props.tone, 'success')
   } finally {
     ui.unmount()
   }
@@ -2777,12 +2777,12 @@ test('REQ-11 (B): closing the auto-advanced question without draft appends the c
     await ui.press({ type: 'ListItem', text: /¿Primera\?/ })
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
     assert.ok(ui.find({ type: 'Heading', text: '¿Segunda?' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí» Ir a la pestaña de orq-uno' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí» Ir a su pestaña' })?.props.tone, 'success')
 
     questions = []
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí». La pregunta de orq-dos se cerró en otro lado. Ir a la pestaña de orq-uno' }))
+    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí». La pregunta de orq-dos se cerró en otro lado. Ir a su pestaña' }))
   } finally {
     ui.unmount()
   }
@@ -3258,13 +3258,13 @@ test('REQ-8: after auto-advance confirmation shows Enviado a below the options w
     assert.ok(callout)
     assert.equal(callout.props.tone, 'success')
     assert.equal(callout.props.title, 'Listo')
-    assert.ok(callout.text.includes('Ir a la pestaña'))
+    assert.ok(callout.text.includes('Ir a su pestaña'))
 
     const serialized = JSON.stringify(ui.tree())
     assert.ok(serialized.indexOf('Opciones: elegir una la envía') < serialized.indexOf('Enviado a orq-uno'), 'Notice must render below the options')
 
     assert.equal(ui.findAll(tab).length, 1)
-    await ui.press({ type: 'Button', text: 'Ir a la pestaña de orq-uno' })
+    await ui.press({ type: 'Button', text: 'Ir a su pestaña' })
     assert.deepEqual(focused, ['term_one'])
     assert.equal(replies.length, 1)
   } finally {
@@ -3286,7 +3286,7 @@ test('REQ-8: confirmed reply without terminal omits the tab button, and failed s
     await ui.press({ type: 'ListItem', text: /^a\) CSV/ })
     const callout = ui.find({ type: 'Callout', text: /Enviado a orq-uno: «a\) CSV»/ })
     assert.ok(callout)
-    assert.equal(callout.text.includes('Ir a la pestaña'), false)
+    assert.equal(callout.text.includes('Ir a su pestaña'), false)
     assert.equal(ui.findAll(tab).length, 1)
   } finally {
     ui.unmount()
@@ -3377,7 +3377,6 @@ test('REQ-1/REQ-3: touching a fallen row sends reabrir once on double-tap, shows
     resolvers.get('run_one')?.({ opened: true, focused: true })
     resolvers.get('run_two')?.({ opened: true, focused: true })
     await Promise.all([firstPress, secondPress, thirdPress, otherPress])
-    assert.equal(ui.findAll({ type: 'Spinner', label: 'Abriendo…' }).length, 0)
     assert.equal(ui.findAll({ type: 'Spinner', label: 'Abriendo…' }).length, 0)
   } finally {
     resolvers.forEach(resolve => resolve({ opened: true, focused: true }))
@@ -3603,13 +3602,13 @@ for (const during of [false, true]) {
       await new Promise<void>(resolve => setImmediate(resolve))
       if (!during) await sending
       if (!during) {
-        focusing = ui.press({ type: 'Button', text: 'Ir a la pestaña de orq-importar' })
+        focusing = ui.press({ type: 'Button', text: 'Ir a su pestaña' })
         await new Promise<void>(resolve => setImmediate(resolve))
       }
       finishFocus({ focused: false })
       await Promise.all([focusing, sending])
       assert.ok(ui.find({ type: 'Callout', text: /Enviado a/ }))
-      assert.ok(ui.find({ type: 'Button', text: 'Ir a la pestaña de orq-importar' }))
+      assert.ok(ui.find({ type: 'Button', text: 'Ir a su pestaña' }))
       assert.ok(ui.find({ type: 'Callout', text: /No se pudo enfocar la pestaña/ }))
     } finally {
       finishFocus?.({ focused: false })
