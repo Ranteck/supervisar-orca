@@ -53,7 +53,7 @@ con el run y el resultado. Si falla el despertar, registra el fallo y avisa ense
 | Permiso | Uso |
 | --- | --- |
 | `workspace:read` | Descubrir proyectos Git locales y un workspace local donde abrir la terminal de lectura. |
-| `workspace:write` | Enfocar la pestaña con **Ir a la pestaña** o al reabrir un trabajo. |
+| `workspace:write` | Enfocar la pestaña con **Ir a la pestaña** o al reabrir un trabajo, y abrir su workspace para despertarla. |
 | `agent:read` | Recibir cambios de estado y programar la actualización. |
 | `terminal:send` | Abrir y cerrar terminales temporales para leer estado, responder y enviar correo cuando está habilitado, y abrir la pestaña que retoma un trabajo cuando tocás su fila en **Pestaña cerrada**. |
 | `terminal:read` | Leer el resultado de la terminal temporal. |
@@ -64,7 +64,7 @@ El worker también lee del disco `~/.local/state/supervisar/canales.json`, el ar
 
 La lectura de estado agrupa los proyectos Git locales en una terminal temporal, en el primer workspace local que devuelve Orca. Cada consulta usa su propio directorio de trabajo. El comando comprueba `supervisar/run` en el directorio común de cada repo y ejecuta `estado --json` en los registrados. Cuando el vigía tiene proyectos que observar, consulta el correo en otra terminal temporal. El panel muestra las preguntas y los conflictos que devuelve `estado`. Un error de estado o una salida que no entra en el búfer aparece en el proyecto afectado. El worker conserva la última vista en memoria durante la ventana de refresco. Al responder desde el panel o el bot, el worker vuelve a verificar el estado mediante un proceso con el CLI de Orca en `$ORCA_USER_DATA_PATH/linux-orca-cli-shim`. Solo si corresponde enviar, abre una terminal temporal propia sin comando, ejecuta el envío en otro proceso con el identificador de esa terminal como remitente y la cierra. Si no hay un CLI ejecutable allí, usa dos terminales temporales, una para verificar y otra para enviar. Para un reply corre `scripts/responder`, que manda el reply y anota el canal en `supervisar/respuestas.jsonl` del directorio común de git. Un envío incierto no se reintenta automáticamente por terminal. El evento `panel.responder` registra `duration_ms` desde la llegada del pedido y `transport` (`process` o `terminal`), sin incluir el texto de la pregunta ni de la respuesta.
 
-El pedido `reabrir` busca la sesión activa en los workspaces locales del proyecto y vuelve a comprobar el estado antes de crear una pestaña con la sesión y el perfil guardados. Si falta la carpeta, usa la principal y avisa al orquestador. El evento `panel.reopen` registra el run, el resultado, si abrió y enfocó la pestaña y si usó la carpeta principal por ausencia de la original; ante un fallo agrega la operación y el código.
+El pedido `reabrir` busca la sesión activa en los workspaces locales del proyecto y vuelve a comprobar el estado antes de crear una pestaña con la sesión y el perfil guardados. Antes de crearla abre el workspace y espera hasta 10 s a que aparezca la sesión o su pestaña `orq-<slug>`, porque las pestañas dormidas tras reiniciar Orca no se listan. Si falta la carpeta, usa la principal y avisa al orquestador. El evento `panel.reopen` registra el run, el resultado, si abrió y enfocó la pestaña, cómo la encontró (`found`) y si usó la carpeta principal por ausencia de la original; ante un fallo agrega la operación y el código.
 
 ## Pruebas
 
