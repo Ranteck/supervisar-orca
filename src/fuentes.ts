@@ -439,11 +439,14 @@ export function orcaCliDirectory(env = process.env): string | null {
   }
 }
 
-function runProcess(args: string[], cliDirectory: string, operation: string) {
+function runProcess(args: string[], cliDirectory: string, operation: string, terminalId?: string) {
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: [cliDirectory, process.env.PATH].filter(Boolean).join(delimiter) }
+  delete env.ORCA_TERMINAL_HANDLE
+  if (terminalId !== undefined) env.ORCA_TERMINAL_HANDLE = terminalId
   return new Promise<{ exitCode: number; stdout: string }>((resolve, reject) => {
     const child = execFile(args[0], args.slice(1), {
       encoding: 'utf8', timeout: 23_000, killSignal: 'SIGKILL',
-      env: { ...process.env, PATH: [cliDirectory, process.env.PATH].filter(Boolean).join(delimiter) }
+      env
     }, (cause, stdout) => {
       if (!cause || typeof cause.code === 'number') {
         resolve({ exitCode: cause ? Number(cause.code) : 0, stdout })
@@ -1020,18 +1023,31 @@ export async function sendPanelResponse(
           ...(replyBody.startsWith('-') ? ['--body=' + replyBody] : ['--body', replyBody])]
       : ['orca', 'orchestration', 'send', '--to', 'run:' + supervisorRun, '--subject', 'decisión: ' + msgId, '--body', 'ya resuelta (panel)']
     if (cliDirectory) {
-      const result = await runProcess(args, cliDirectory, operation)
-      exitCode = result.exitCode
-      if (exitCode === 0 && action === 'reply') {
-        try {
-          const receipt = record(JSON.parse(result.stdout))
-          if (receipt.canal !== origin || typeof receipt.recorded !== 'boolean' ||
-              (receipt.reply_id !== null && typeof receipt.reply_id !== 'string')) throw new TypeError('receipt')
-        } catch (cause) {
-          throw new SourceError(operation, 'invalid_output', 'El proceso no confirmó el envío.', cause)
-        }
-      }
-      if (exitCode === 0) onDelivered()
+      exitCode = await withTemporaryTerminal(orca, workspaceId,
+        action === 'reply' ? 'Supervisar · respuesta' : 'Supervisar · resuelta', undefined, own, async terminalId => {
+          // Creating the sender cannot deliver anything. Only the process can.
+          terminalRequested = true
+          const result = await runProcess(args, cliDirectory, operation, terminalId).catch(cause => {
+            uncertain = !(cause instanceof SourceError && cause.beforeTerminal)
+            throw cause
+          })
+          failedExit = result.exitCode !== 0
+          uncertain = result.exitCode !== 1 && result.exitCode !== 2
+          if (result.exitCode === 0 && action === 'reply') {
+            try {
+              const receipt = record(JSON.parse(result.stdout))
+              if (receipt.canal !== origin || typeof receipt.recorded !== 'boolean' ||
+                  (receipt.reply_id !== null && typeof receipt.reply_id !== 'string')) throw new TypeError('receipt')
+            } catch (cause) {
+              throw new SourceError(operation, 'invalid_output', 'El proceso no confirmó el envío.', cause)
+            }
+          }
+          if (result.exitCode === 0) {
+            onDelivered()
+            delivered = true
+          }
+          return result.exitCode
+        })
     } else exitCode = await runOrcaCommand(
       orca, workspaceId, own,
       action === 'reply' ? 'Supervisar · respuesta' : 'Supervisar · resuelta',
@@ -1057,8 +1073,8 @@ export async function sendPanelResponse(
       )
     }
     if (cause instanceof SourceError) {
-      if (!terminalRequested && (!cliDirectory || cause.code === 'missing_supervisor_run')) cause.beforeTerminal = true
-      else if ((cliDirectory || uncertain) && !cause.beforeTerminal) cause.uncertainDelivery = true
+      if (!terminalRequested) cause.beforeTerminal = true
+      else if (uncertain && !cause.beforeTerminal) cause.uncertainDelivery = true
     }
     throw cause
   }
@@ -1081,7 +1097,7 @@ export async function sendPanelResponse(
 const definiteTerminalErrors = new Set(['not_permitted', 'capability_denied', 'unavailable', 'invalid_argument'])
 
 async function withTemporaryTerminal<T>(
-  orca: OrcaWorkerApi, workspaceId: string, title: string, command: string,
+  orca: OrcaWorkerApi, workspaceId: string, title: string, command: string | undefined,
   own: Set<string>, read: (terminalId: string) => Promise<T>,
   onCreateAttempt?: () => void
 ): Promise<T> {
@@ -1091,7 +1107,7 @@ async function withTemporaryTerminal<T>(
   try {
     onCreateAttempt?.()
     try {
-      ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId, title, command }))
+      ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId, title, ...(command === undefined ? {} : { command }) }))
     } catch (cause) {
       const error = cause instanceof SourceError ? cause : new SourceError(operation, 'terminal_host_error',
         'Orca no pudo ' + operation + '.', cause)
