@@ -614,7 +614,20 @@ export default function activate(
     })
   orca.panels.handle('reabrir', async input => {
     try {
-      return await reopen(input)
+      const result = await reopen(input)
+      if (result.focused && recent && 'view' in recent) {
+        recent = {
+          ...recent,
+          view: {
+            ...recent.view,
+            projects: recent.view.projects.map(project => project.id === input.project
+              ? { ...project, caidos: project.caidos.filter(item => item.run !== input.run) }
+              : project)
+          }
+        }
+        orca.panels.post('pendientes.changed', { ok: true })
+      }
+      return result
     } catch (cause) {
       if (cause instanceof SourceError && cause.code === 'invalid_input') {
         orca.log(JSON.stringify({ event: 'panel.reopen', id: randomUUID(), run: null, outcome: 'rejected',

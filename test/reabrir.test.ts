@@ -99,6 +99,40 @@ test('reabrir creates the original session in its workspace, focuses it and logs
   assert.deepEqual(env.focused, ['term_new_1'])
   assert.ok(env.worker.logs.some(line => line.includes('panel.reopen') && line.includes('"opened":true') && line.includes('"focused":true')))
 }))
+test('focused reopen removes only the selected fallen row until the next read', () => fixture(async env => {
+  const { mock } = await import('node:test')
+  env.report.caidos.push({ ...env.row, run: 'run_other' })
+  const runs = async () => (await env.worker.request('pendientes')).projects[0].caidos.map(row => row.run)
+  assert.deepEqual(await runs(), ['run_lost', 'run_other'])
+  const postsBefore = env.worker.posts.length
+  assert.deepEqual(await env.reopen(), { opened: true, focused: true })
+  assert.deepEqual(await runs(), ['run_other'])
+  assert.ok(env.worker.posts.slice(postsBefore).some(post => post.event === 'pendientes.changed' && post.payload.ok))
+  const now = performance.now()
+  const clock = mock.method(performance, 'now', () => now + 61_000)
+  try {
+    assert.deepEqual(await runs(), ['run_lost', 'run_other'])
+  } finally { clock.mock.restore() }
+}))
+
+test('focusing a live session publishes the cached removal without another read', () => fixture(async env => {
+  const { readAfterBotRefresh } = await import('./bot-refresh.fixture.ts')
+  await readAfterBotRefresh(env.worker)
+  env.agents.push({ terminalId: 'term_live', sessionId: 'session-1', workspace: 'main' })
+  const postsBefore = env.worker.posts.length
+  const readsBefore = env.worker.logs.filter(line => line.includes('"event":"panel.refresh"')).length
+  assert.deepEqual(await env.reopen(), { opened: false, focused: true })
+  assert.deepEqual(env.worker.posts.slice(postsBefore), [{ event: 'pendientes.changed', payload: { ok: true } }])
+  assert.equal((await env.worker.request('pendientes')).projects[0].caidos.length, 0)
+  assert.equal(env.worker.logs.filter(line => line.includes('"event":"panel.refresh"')).length, readsBefore)
+}))
+
+test('unfocused reopen keeps the fallen row', () => fixture(async env => {
+  env.unfocused()
+  assert.deepEqual(await env.reopen(), { opened: true, focused: false })
+  assert.deepEqual((await env.worker.request('pendientes')).projects[0].caidos.map(row => row.run), ['run_lost'])
+}))
+
 test('simultaneous same-run requests share the result and aliases share the terminal', () => fixture(async env => {
   env.report.caidos.push({ ...env.row, run: 'run_alias' })
   const results = await Promise.all([env.reopen(), env.reopen(), env.reopen({ ...input, run: 'run_alias' })])
