@@ -31,6 +31,7 @@ const bundledResponderPath = fileURLToPath(new URL('../scripts/responder', impor
 const readEstado = pythonFrame + `import importlib.machinery, importlib.util, pathlib, stat, subprocess, sys
 script, label_script, batch, roots, watch, reply_to = sys.argv[1:]
 
+sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("supervisar_estado", label_script)
 spec = importlib.util.spec_from_loader("supervisar_estado", loader)
 if spec is None:
@@ -993,7 +994,7 @@ export async function changeChannels(orca: OrcaWorkerApi, own: Set<string>, args
   let exitCode: number | undefined
   try {
     exitCode = await runOrcaCommand(orca, workspace.id, own, 'Supervisar · canales', 'CANALES',
-      'cambiar canales', ['python3', bundledCanalPath, ...args, '--por', 'menu', '--json'],
+      'cambiar canales', ['python3', '-B', bundledCanalPath, ...args, '--por', 'menu', '--json'],
       async () => { exitCode = 0 }, undefined, undefined, code => { exitCode = code })
   } catch (cause) {
     if (exitCode === undefined || !(cause instanceof SourceError) || cause.code !== 'terminal_close_failed') throw cause

@@ -2,7 +2,7 @@ import './isolated-orca.fixture.ts'
 import { mock } from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -841,6 +841,37 @@ async function withResponseTransport(transport: 'process' | 'terminal', run: (
     }
     env.cleanup()
   }
+}
+
+for (const transport of ['process', 'terminal'] as const) {
+  test('bundled scripts stay free of bytecode with ' + transport, async () => {
+    await withResponseTransport(transport, async (env, worker) => {
+      const bundled = fileURLToPath(new URL('../scripts', import.meta.url))
+      const scripts = join(env.root, 'bundled-scripts')
+      cpSync(bundled, scripts, { recursive: true, filter: path => !path.endsWith('__pycache__') })
+      const python = join(env.root, 'bin/python3')
+      rmSync(python)
+      writeFileSync(python, `#!/usr/bin/python3
+import os, sys
+os.environ.pop("PYTHONPYCACHEPREFIX", None)
+os.environ.pop("PYTHONDONTWRITEBYTECODE", None)
+args = [arg.replace(${JSON.stringify(bundled + '/')}, ${JSON.stringify(scripts + '/')}) for arg in sys.argv[1:]]
+os.execv("/usr/bin/python3", ["python3", *args])
+`, { mode: 0o755 })
+      const cache = join(scripts, '__pycache__')
+      assert.equal((await worker.request('pendientes')).projects[0].questions[0].msg_id, 'msg_alpha')
+      const afterRead = existsSync(cache)
+      rmSync(cache, { recursive: true, force: true })
+      assert.deepEqual(await worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'sí'
+      }), { ok: true })
+      const afterReply = existsSync(cache)
+      rmSync(cache, { recursive: true, force: true })
+      assert.equal((await worker.request('canales', { op: 'prender', canal: 'telegram' })).kind, 'ok')
+      assert.deepEqual({ afterRead, afterReply, afterChannels: existsSync(cache) },
+        { afterRead: false, afterReply: false, afterChannels: false })
+    })
+  })
 }
 
 function assertProcessTerminal(env: ReturnType<typeof setupPanelEnv>) {
