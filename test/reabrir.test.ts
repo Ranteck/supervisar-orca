@@ -33,11 +33,14 @@ async function setup() {
     { id: 'lost', projectId: 'alpha', hostId: 'local', path: lost, kind: 'worktree', name: 'lost', branch: 'feat/lost' }
   ]
   const terminals: { id: string; workspace: string }[] = []
-  const agents: { terminalId: string; sessionId: string; workspace: string }[] = []
+  const agents: { terminalId: string | null; sessionId: string; workspace: string }[] = []
   const created: { title: string; command: string; workspaceId: string }[] = []
   const focused: string[] = []
   let lines: string[] = []
   let failList = false
+  let truncateWorkspaces = false
+  let truncateTerminals = false
+  let beforeRead: (() => void) | undefined
   let failCreate = false
   let focusResult = true
   let focusThrows = false
@@ -45,7 +48,7 @@ async function setup() {
     capabilities: ['workspace:read', 'workspace:write', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own'],
     results: {
       'project.list': { projects: [{ id: 'alpha', path: root, name: 'alpha', kind: 'git', hostId: 'local' }], truncated: false },
-      'workspace.list': () => ({ workspaces, truncated: false }),
+      'workspace.list': () => ({ workspaces, truncated: truncateWorkspaces }),
       'settings.get': { settings: {} },
       'storage.keys': { keys: [] },
       'statusBar.update': {},
@@ -55,9 +58,10 @@ async function setup() {
           ...agent, agent: 'claude', title: 'orq-lost', state: 'working', stateStartedAt: 0
         })) }
       },
-      'terminal.list': ({ workspaceId }) => ({ terminals: terminals.filter(terminal => terminal.workspace === workspaceId), truncated: false }),
+      'terminal.list': ({ workspaceId }) => ({ terminals: terminals.filter(terminal => terminal.workspace === workspaceId), truncated: truncateTerminals }),
       'terminal.create': (args) => {
         if (args.title === 'Supervisar · lectura') {
+          beforeRead?.()
           const marker = args.command.match(/SUPERVISAR_[a-f0-9]{32}/)![0]
           lines = [marker + '_0_BEGIN', Buffer.from(JSON.stringify(report)).toString('base64'), marker + '_0_END 0', marker + '_END 0']
           return { terminalId: 'term_read' }
@@ -80,6 +84,8 @@ async function setup() {
   const worker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default(orca, undefined, join(root, 'state')) }, { host })
   return { root, lost, previousHome, worker, report, row, workspaces, terminals, agents, created, focused,
     reopen: (params: unknown = input) => worker.request('reabrir', params),
+    onRead: (callback: () => void) => { beforeRead = callback },
+    truncateWorkspaces: () => { truncateWorkspaces = true }, truncateTerminals: () => { truncateTerminals = true },
     failListing: () => { failList = true }, failCreation: () => { failCreate = true },
     unfocused: () => { focusResult = false }, failFocus: () => { focusThrows = true } }
 }
@@ -249,4 +255,69 @@ test('real readEstado projection preserves effort and readProjectState propagate
   rmSync(join(env.root, '.claude/projects'), { recursive: true })
   writeFileSync(join(env.root, '.claude/projects'), '')
   await assert.rejects(read(), (error: any) => error.code === 'conversation_read_failed')
+}))
+
+
+test('active session without terminal prevents creation', () => fixture(async env => {
+  env.agents.push({ terminalId: null, sessionId: 'session-1', workspace: 'main' })
+  await assert.rejects(env.reopen(), /no identificó su pestaña/)
+  assert.equal(env.created.length, 0)
+}))
+
+test('session starting during fresh state read is focused', () => fixture(async env => {
+  await env.worker.request('pendientes')
+  env.onRead(() => env.agents.push({ terminalId: 'term_live', sessionId: 'session-1', workspace: 'lost' }))
+  assert.deepEqual(await env.reopen(), { opened: false, focused: true })
+  assert.deepEqual(env.focused, ['term_live'])
+  assert.equal(env.created.length, 0)
+}))
+
+for (const [field, value] of [['session', 'session-2'], ['profile', 'claude-personal']] as const) {
+  test('fresh row with changed ' + field + ' prevents creation', () => fixture(async env => {
+    await env.worker.request('pendientes')
+    mkdirSync(join(env.root, '.claude-personal/projects/x'), { recursive: true })
+    writeFileSync(join(env.root, '.claude-personal/projects/x/session-1.jsonl'), '')
+    writeFileSync(join(env.root, '.claude/projects/fixture/session-2.jsonl'), '')
+    env.row[field] = value
+    await assert.rejects(env.reopen(), /ya no está caído/)
+    assert.equal(env.created.length, 0)
+  }))
+}
+
+test('truncated workspace listing prevents creation', () => fixture(async env => {
+  await env.worker.request('pendientes')
+  env.truncateWorkspaces()
+  await assert.rejects(env.reopen(), /listar todos los workspaces/)
+  assert.equal(env.created.length, 0)
+}))
+
+test('truncated terminal listing without remembered terminal prevents recreation', () => fixture(async env => {
+  await env.reopen()
+  env.terminals.length = 0
+  env.truncateTerminals()
+  await assert.rejects(env.reopen(), /listar todas las pestañas/)
+  assert.equal(env.created.length, 1)
+}))
+
+test('personal profile resumes with the personal executable', () => fixture(async env => {
+  mkdirSync(join(env.root, '.claude-personal/projects/x'), { recursive: true })
+  writeFileSync(join(env.root, '.claude-personal/projects/x/session-1.jsonl'), '')
+  env.row.profile = 'claude-personal'
+  await env.reopen()
+  assert.match(env.created[0].command, /^'claude-personal' '--resume'/)
+}))
+
+test('remembered row no longer fallen still focuses live session', () => fixture(async env => {
+  const { mock } = await import('node:test')
+  await env.reopen()
+  env.agents.push({ terminalId: 'term_new_1', sessionId: 'session-1', workspace: 'lost' })
+  env.report.caidos.length = 0
+  const now = performance.now()
+  const clock = mock.method(performance, 'now', () => now + 61_000)
+  try {
+    const view = await env.worker.request('pendientes')
+    assert.equal(view.projects[0].caidos.length, 0)
+    assert.deepEqual(await env.reopen(), { opened: false, focused: true })
+    assert.equal(env.created.length, 1)
+  } finally { clock.mock.restore() }
 }))
