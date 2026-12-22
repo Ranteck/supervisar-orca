@@ -68,19 +68,20 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
         const projects = await orca.host.call('project.list', {})
         const local = projects.projects.find(item => item.id === project && item.hostId === 'local' && item.kind === 'git')
         if (projects.truncated || !local) throw new SourceError(operation, 'project_unavailable', 'No se pudo localizar el proyecto local.')
-        operation = 'workspace.list'
-        const listed = await orca.host.call('workspace.list', {})
-        if (listed.truncated) throw new SourceError(operation, 'truncated', 'No se pudieron listar todos los workspaces del proyecto.')
-        const workspaces = listed.workspaces.filter(item =>
-          (item.hostId === 'local' || (item.hostId === null && item.kind === 'folder' && item.path === local.path)) &&
-          (item.projectId === project || item.path === local.path))
-        if (!workspaces.length) throw new SourceError(operation, 'no_workspace', 'No hay un workspace local para reabrir el trabajo.')
+        async function listWorkspaces() {
+          operation = 'workspace.list'
+          const listed = await orca.host.call('workspace.list', {})
+          if (listed.truncated) throw new SourceError(operation, 'truncated', 'No se pudieron listar todos los workspaces del proyecto.')
+          return listed.workspaces.filter(item =>
+            item.hostId === 'local' || (item.hostId === null && item.kind === 'folder'))
+        }
+        let workspaces = await listWorkspaces()
 
         async function liveTerminal() {
           operation = 'agents.list'
-          const agents = await Promise.all(workspaces.map(workspace =>
-            orca.host.call('agents.list', { workspaceId: workspace.id })))
-          const matching = agents.flatMap(result => result.agents).filter(agent => agent.sessionId === session)
+          const agents = (await Promise.all(workspaces.map(workspace =>
+            orca.host.call('agents.list', { workspaceId: workspace.id })))).flatMap(result => result.agents)
+          const matching = agents.filter(agent => agent.sessionId === session)
           const terminal = matching.find(agent => agent.terminalId)?.terminalId
           if (terminal) {
             unconfirmed.delete(session)
@@ -91,15 +92,20 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
           if (uncertain && Date.now() - uncertain.at < 60_000) throw uncertain.error
           unconfirmed.delete(session)
           const previous = remembered.get(session)
-          if (previous && !listed.workspaces.some(workspace => workspace.id === previous.workspaceId)) {
-            remembered.delete(session)
-            return undefined
-          }
           if (previous) {
-            if (agents.some(result => result.agents.some(agent => agent.terminalId === previous.terminalId))) return previous.terminalId
+            const occupants = agents.filter(agent => agent.terminalId === previous.terminalId)
+            if (occupants.some(agent => agent.sessionId && agent.sessionId !== session)) {
+              remembered.delete(session)
+              return undefined
+            }
+            if (occupants.length) return previous.terminalId
+            if (Date.now() - previous.createdAt >= 60_000 || !workspaces.some(workspace => workspace.id === previous.workspaceId)) {
+              remembered.delete(session)
+              return undefined
+            }
             operation = 'terminal.list'
             const result = await orca.host.call('terminal.list', { workspaceId: previous.workspaceId })
-            if (Date.now() - previous.createdAt < 60_000 && result.terminals.some(item => item.id === previous.terminalId)) return previous.terminalId
+            if (result.terminals.some(item => item.id === previous.terminalId)) return previous.terminalId
             if (result.truncated) throw new SourceError(operation, 'truncated', 'No se pudieron listar todas las pestañas del workspace.')
             remembered.delete(session)
           }
@@ -112,11 +118,14 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
           if (!fresh || fresh.session !== session || fresh.profile !== profile) throw noLongerFallen()
           const freshBlocked = reopenBlocked(fresh.session, fresh.profile)
           if (freshBlocked) throw new SourceError('verificar conversación', freshBlocked, blockedMessages[freshBlocked])
+          workspaces = await listWorkspaces()
           terminalId = await liveTerminal()
           if (!terminalId) {
             fallback_directory = !directoryExists(fresh.worktree)
             const directory = fallback_directory ? local.path : fresh.worktree
-            const workspace = workspaces.find(item => item.path === directory)
+            const workspace = workspaces.find(item => item.path === directory &&
+              (item.projectId === project || item.path === local.path) &&
+              (item.hostId === 'local' || item.path === local.path))
             if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'No se encontró el workspace de la carpeta del trabajo.')
             const slug = fresh.intent === 'intent/intent.md' ? local.name
               : fresh.intent.replace(/^intent\//, '').replace(/\/intent\.md$/, '').replaceAll('/', '-')

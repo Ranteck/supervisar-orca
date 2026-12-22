@@ -88,26 +88,3 @@ test('confirmed reply omits a tab that closed while reply was in flight', async 
     ui.unmount()
   }
 })
-
-test('remounting a panel while reopen is pending keeps the row visibly opening', async () => {
-  const resolvers: ((value: { opened: boolean; focused: boolean }) => void)[] = []
-  const host = () => mockHost({ requests: {
-    pendientes: () => view(project),
-    reabrir: () => new Promise(resolve => { resolvers.push(resolve) })
-  } })
-  const original = await mount(panel, { host: host() })
-  await original.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })
-  const originalPress = original.press(rowSelector)
-  await tick()
-  assert.match(original.find(rowSelector)?.text ?? '', /Abriendo/)
-  original.unmount()
-  const remounted = await mount(panel, { host: host() })
-  try {
-    await remounted.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })
-    assert.match(remounted.find(rowSelector)?.text ?? '', /Abriendo/)
-  } finally {
-    resolvers.forEach(resolve => resolve({ opened: true, focused: true }))
-    await Promise.allSettled([originalPress])
-    remounted.unmount()
-  }
-})

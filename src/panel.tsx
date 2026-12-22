@@ -156,7 +156,7 @@ async function refresh(signal: AbortSignal, requested = false) {
         let changed = false
         const next = { ...previous }
         for (const key of keys) {
-          if (live.has(key)) continue
+          if (live.has(key) || previous[key].opening) continue
           const projectId = entryProjectId(key)
           if (snapshot.complete && (projectId === undefined || presentProjects.has(projectId))) {
             delete next[key]
@@ -307,6 +307,8 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     const baseNotice = input.action === 'reply'
       ? `Enviado a ${entry.item.orchestrator}: «${input.body}»`
       : `Marcada como resuelta: «${title(entry.item.question, 90)}»`
+    const currentEntry = openEntries(read(view), []).find(candidate => candidate.id === id && Boolean(candidate.conflict) === Boolean(entry.conflict))
+    const terminal = currentEntry ? currentEntry.item.terminal : entry.item.terminal
     set(notice, {
       title: 'Listo',
       tone: 'success',
@@ -314,7 +316,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
         ? `${baseNotice}. Ahora: ${nextEntry.item.orchestrator} · ${index + 1} de ${entries.length}`
         : baseNotice,
       ...(input.action === 'reply'
-        ? { below: true, entryId: id, ...(entry.item.terminal ? { terminal: entry.item.terminal } : {}) }
+        ? { below: true, entryId: id, ...(terminal ? { terminal } : {}) }
         : {})
     })
   } catch (cause) {
@@ -679,6 +681,13 @@ async function reopenFallen(project: ProjectView, item: PanelFallen) {
     }))
   } finally {
     openingFallen.delete(key)
+    if (!read(view)?.projects.some(project => project.caidos.some(item => fallenKey(project.id, item.run) === key))) {
+      update(fallenStates, previous => {
+        const next = { ...previous }
+        delete next[key]
+        return next
+      })
+    }
   }
 }
 

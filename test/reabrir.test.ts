@@ -33,7 +33,7 @@ async function setup() {
     { id: 'lost', projectId: 'alpha', hostId: 'local', path: lost, kind: 'worktree', name: 'lost', branch: 'feat/lost' }
   ]
   const terminals: { id: string; workspace: string }[] = []
-  const agents: { terminalId: string | null; sessionId: string; workspace: string }[] = []
+  const agents: { terminalId: string | null; sessionId?: string; workspace: string }[] = []
   const created: { title: string; command: string; workspaceId: string }[] = []
   const focused: string[] = []
   let lines: string[] = []
@@ -193,9 +193,10 @@ test('remembered shell expires after startup unless an agent occupies it', () =>
   try {
     await env.reopen()
     Date.now = () => start + 61_000
-    env.agents.push({ terminalId: 'term_new_1', sessionId: 'other-session', workspace: 'lost' })
+    env.agents.push({ terminalId: 'term_new_1', workspace: 'lost' })
     assert.deepEqual(await env.reopen(), { opened: false, focused: true })
     env.agents.length = 0
+    env.truncateTerminals()
     assert.deepEqual(await env.reopen(), { opened: true, focused: true })
     assert.equal(env.created.length, 2)
   } finally { Date.now = now }
