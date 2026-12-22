@@ -106,6 +106,7 @@ def read_project(root, marker):
                      "questions": project_questions(item["questions"])}
                     for item in report.get("caidos", [])
                 ],
+                **({"nivel": report["nivel"]} if "nivel" in report else {}),
             )
             if reply_to:
                 closed = report.get("closed_questions", {})
@@ -523,7 +524,9 @@ export function directoryExists(path: string): boolean {
   }
 }
 
-export function reopenBlocked(session: Fallen['session'], profile: Fallen['profile']): Fallen['blocked'] {
+export function reopenBlocked(session: Fallen['session'], profile: Fallen['profile'], background: boolean): Fallen['blocked'] {
+  // A tab opened here would run outside `aislado`, past the brakes of a background project.
+  if (background) return 'segundo_plano'
   if (!session) return 'sin_sesion'
   if (!profile) return 'sin_perfil'
   const root = join(homedir(), '.' + profile, 'projects')
@@ -550,7 +553,7 @@ export function reopenBlocked(session: Fallen['session'], profile: Fallen['profi
   }
 }
 
-function fallen(value: unknown): Fallen {
+function fallen(value: unknown, background: boolean): Fallen {
   const row = record(value)
   const created_at = string(row.created_at)
   const worktree = string(row.worktree)
@@ -567,7 +570,7 @@ function fallen(value: unknown): Fallen {
     worktree, status, intent: string(row.intent),
     // Installed estado versions predating reopening omit effort.
     effort: row.effort ?? 'high',
-    blocked: reopenBlocked(session, profile),
+    blocked: reopenBlocked(session, profile, background),
     questions: list(row.questions).map(item => question(record(item)))
   }
 }
@@ -598,9 +601,11 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
     })
   }
 
+  // Installed estado versions predating levels omit nivel; those projects are all in focus.
+  if (data.nivel !== undefined && data.nivel !== 'foco' && data.nivel !== 'segundo-plano') throw new TypeError('nivel')
   const pending: Project['questions'] = []
   const report: Report = {
-    caidos: list(data.caidos === undefined ? [] : data.caidos).map(fallen),
+    caidos: list(data.caidos === undefined ? [] : data.caidos).map(row => fallen(row, data.nivel === 'segundo-plano')),
     questions: parseRows(data.questions, 'invalid_question', row => {
       const parsed = question(row)
       if (data.vigia && row.run != null) {

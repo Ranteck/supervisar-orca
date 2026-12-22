@@ -6,6 +6,7 @@ import type { Fallen, Snapshot } from './protocol'
 type Result = { opened: boolean; focused: boolean }
 
 const blockedMessages = {
+  segundo_plano: 'El proyecto está en segundo plano y tiene que correr aislado. Pedile al supervisor que lo retome.',
   sin_sesion: 'El trabajo no tiene sesión guardada.',
   sin_perfil: 'El trabajo no tiene perfil guardado.',
   sin_conversacion: 'No se encontró la conversación guardada.'
@@ -55,7 +56,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
     try {
       const fallen = findFallen(await current(), project, run) ?? rows.get(key)
       if (!fallen) throw noLongerFallen()
-      const blocked = reopenBlocked(fallen.session, fallen.profile)
+      const blocked = reopenBlocked(fallen.session, fallen.profile, fallen.blocked === 'segundo_plano')
       if (blocked) throw new SourceError('verificar conversación', blocked, blockedMessages[blocked])
       const session = fallen.session!
       const profile = fallen.profile!
@@ -116,7 +117,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
           operation = 'leer estado'
           const fresh = findFallen(await refresh(), project, run)
           if (!fresh || fresh.session !== session || fresh.profile !== profile) throw noLongerFallen()
-          const freshBlocked = reopenBlocked(fresh.session, fresh.profile)
+          const freshBlocked = reopenBlocked(fresh.session, fresh.profile, fresh.blocked === 'segundo_plano')
           if (freshBlocked) throw new SourceError('verificar conversación', freshBlocked, blockedMessages[freshBlocked])
           workspaces = await listWorkspaces()
           terminalId = await liveTerminal()
