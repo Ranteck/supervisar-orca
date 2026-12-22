@@ -6,9 +6,9 @@ import { botBrief, canAnswer, dueForward, eligibleForActivation, ITEM_WAIT, QUES
 import type { RelayChat, Sent } from './bot'
 import { botPaused, homeChat, identifier, noteBotItem, readBotItems, record, restartHome, string, sendToBot, SourceError } from './fuentes'
 import type { ClosedReason, readProjectState, snapshot } from './fuentes'
-import type { Activation, BotItem, BotStatus, Channel, ChannelsState, ChannelStatus, Question, Reason } from './protocol'
+import type { Activation, AnswerOrigin, BotItem, BotStatus, Channel, ChannelsState, ChannelStatus, Question, Reason } from './protocol'
 
-export type AnswerResult = { ok: true } | { busy: true } | { closed: ClosedReason | undefined; answers: string[] }
+export type AnswerResult = { ok: true } | { busy: true } | { closed: ClosedReason | undefined; answers: string[]; origin?: AnswerOrigin }
 export type AnswerQuestion = (project: string, msgId: string, action: 'reply' | 'resuelta',
   body: string | undefined, origin: 'panel' | 'bot') => Promise<AnswerResult>
 

@@ -924,6 +924,40 @@ test('F27 confirms a sent reply and a resolved question on the next screen until
   }
 })
 
+for (const action of ['option', 'draft', 'resolved']) {
+  test('already answered is a dismissible notice after ' + action, async () => {
+    const message = 'Ya tenía una respuesta registrada.'
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, beta] }),
+      responder: () => ({ ok: false, answered: true, message })
+    } }) })
+    const draftKey = JSON.stringify(['alpha', first.msg_id])
+    try {
+      await ui.press(firstRow)
+      if (action === 'option') {
+        await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
+        assert.ok(ui.find({ type: 'Heading', text: second.question }))
+        await ui.press({ type: 'Button', text: '← Pendientes' })
+      } else if (action === 'draft') {
+        await ui.type({ type: 'Input', label: 'Respuesta' }, 'Mi borrador')
+        await ui.press({ type: 'Button', text: 'Enviar' })
+      } else {
+        await ui.press({ type: 'Button', text: 'Ya resuelta' })
+        await ui.press({ type: 'Button', text: 'Sacar sin avisar' })
+      }
+      const text = message + (action === 'draft' ? ' Tu borrador: «Mi borrador»' : '')
+      assert.equal(ui.find({ type: 'Callout', text: 'Se cerró en otro lado ' + text + ' Cerrar' })?.props.tone, 'warning')
+      assert.equal(ui.find(firstRow), null)
+      assert.ok(ui.find(secondRow))
+      assert.ok(ui.findAll({ type: 'Callout' }).every(node => !['danger', 'success'].includes(String(node.props.tone))))
+      if (action === 'draft') assert.equal((ui.persisted.plugin.drafts as Record<string, string>)[draftKey], 'Mi borrador')
+      await ui.press({ type: 'Button', text: 'Cerrar' })
+      assert.equal(ui.find({ type: 'Callout', text: /Se cerró en otro lado/ }), null)
+      assert.equal((ui.persisted.plugin.drafts as Record<string, string> | undefined)?.[draftKey], undefined)
+    } finally { ui.unmount() }
+  })
+}
+
 test('F28 F29 F30 shows sending, titled errors and a conflict explanation with a secondary tab button', async () => {
   let rejectReply!: (error: Error) => void
   let markRequested!: () => void

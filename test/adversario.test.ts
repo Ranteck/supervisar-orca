@@ -259,7 +259,7 @@ print(pathlib.Path("estado.json").read_text())
 
 const alphaQuestion = fixture.alpha.questions[0] as Question
 const betaQuestion = fixture.beta.questions[0] as Question
-const closedAlpha = { ...fixture.alpha, questions: [], closed_questions: { msg_alpha: { reason: 'answered', answers: ['a) CSV'] } } }
+const closedAlpha = { ...fixture.alpha, questions: [], closed_questions: { msg_alpha: { reason: 'answered', answers: ['a) CSV'], origin: 'other' } } }
 const home = (id = 'home') => ({ id, home: true, homeOf: 'owner', closed: false, lastActivityAt: 0 })
 const chatList = (id = 'home') => ({ result: { chats: [home(id)] } })
 const sendOk = { result: {} }

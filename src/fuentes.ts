@@ -108,6 +108,8 @@ def read_project(root, marker):
                 if reply_to in closed:
                     detail = closed[reply_to]
                     data["closed_question"] = {field: detail[field] for field in ("reason", "answers")}
+                    if "origin" in detail:
+                        data["closed_question"]["origin"] = detail["origin"]
             current = run.read_text().strip()
             data["run"] = current
             if watch == "1":
@@ -1061,6 +1063,8 @@ function parseClosedQuestion(value: unknown) {
   const reason = closureReasons.find(item => item === row.reason)
   const answers = list(row.answers).map(string)
   if (!reason || (reason === 'answered') !== (answers.length > 0)) throw new TypeError('closed_question')
+  if (reason === 'answered' && answers.length === 1) return { reason, answers, origin: answerOrigin(row.origin) }
+  if (row.origin !== undefined) throw new TypeError('origin')
   return { reason, answers }
 }
 

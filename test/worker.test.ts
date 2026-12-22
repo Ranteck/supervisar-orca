@@ -848,12 +848,20 @@ test('responder rereads estado and rejects closed questions without running comm
 
 for (const { label, detail, message, code } of [
   {
-    label: 'supervisor reply', detail: { reason: 'answered', answers: ['a) respuesta del supervisor'] },
-    message: 'Ya tiene respuesta: «a) respuesta del supervisor». La tuya no se envió.', code: 'already_closed'
+    label: 'supervisor reply', detail: { reason: 'answered', answers: ['a) respuesta del supervisor'], origin: 'supervisor' },
+    message: 'Ya tenía una respuesta que llegó por otro canal o por un envío anterior: «a) respuesta del supervisor». No hacía falta responderla de nuevo y lo de ahora no se envió.', code: 'already_closed'
   },
   {
-    label: 'tab decision', detail: { reason: 'answered', answers: ['b) decisión de la pestaña'] },
-    message: 'Ya tiene respuesta: «b) decisión de la pestaña». La tuya no se envió.', code: 'already_closed'
+    label: 'tab decision', detail: { reason: 'answered', answers: ['b) decisión de la pestaña'], origin: 'tab' },
+    message: 'Ya la habías respondido en su pestaña: «b) decisión de la pestaña». No hacía falta responderla de nuevo y lo de ahora no se envió.', code: 'already_closed'
+  },
+  {
+    label: 'other reply', detail: { reason: 'answered', answers: ['otro texto'], origin: 'other' },
+    message: 'Ya tenía una respuesta que llegó por otro canal o por un envío anterior: «otro texto». No hacía falta responderla de nuevo y lo de ahora no se envió.', code: 'already_closed'
+  },
+  {
+    label: 'multiple responses', detail: { reason: 'answered', answers: ['respuesta uno', 'respuesta dos'] },
+    message: 'Ya tiene respuestas en conflicto: «respuesta uno», «respuesta dos». La tuya no se envió.', code: 'already_closed'
   },
   {
     label: 'orchestrator closure', detail: { reason: 'closed', answers: [] },
@@ -892,15 +900,18 @@ for (const { label, detail, message, code } of [
         closed_questions: { msg_alpha: detail }
       }))
       const body = 'mi respuesta sin enviar'
-      await assert.rejects(
-        () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body }),
-        { code: 'conflict', message }
-      )
+      const request = () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body })
+      if (detail.reason === 'answered' && detail.answers.length === 1) {
+        assert.deepEqual(await request(), { ok: false, answered: true, message })
+      } else {
+        await assert.rejects(request, { code: 'conflict', message })
+      }
       assert.deepEqual(env.readCommands(), [])
       const events = worker.logs.map(line => JSON.parse(line)).filter(event => event.event === 'panel.responder')
       assert.equal(events.length, 1)
       assert.deepEqual(Object.keys(events[0]).sort(), ['action', 'code', 'event', 'id', 'msg_id', 'operation', 'outcome'])
       assert.equal(events[0].code, code)
+      assert.equal(events[0].outcome, 'rejected')
       const logs = worker.logs.join('\n')
       for (const answer of [body, ...detail.answers]) {
         assert.equal(logs.includes(answer), false)
@@ -911,6 +922,26 @@ for (const { label, detail, message, code } of [
     }
   })
 }
+
+test('responder rejects a single closed answer with missing or invalid origin', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    for (const origin of [undefined, 'unknown']) {
+      writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+        ...fixture.alpha, questions: [], conflicts: [],
+        closed_questions: { msg_alpha: { reason: 'answered', answers: ['registered'], origin } }
+      }))
+      await assert.rejects(() => worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'new'
+      }), /informe inválido/)
+    }
+    assert.deepEqual(env.readCommands(), [])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
 
 test('responder reply sends reply, posts pendientes.changed, and hides msg_id even if estado still returns it', async () => {
   let now = 0
@@ -1487,6 +1518,15 @@ test('forwards open questions only when canal is bot, ignores panel/telegram/inv
     assert.ok(worker.logs.some(log => log.includes('"event":"bot.answer"') && log.includes('"outcome":"success"')))
     assert.ok(worker.logs.every(log => !log.includes('b) JSON')))
     assert.equal(worker.logs.some(log => log.includes('panel.responder')), false)
+    sourceState(env, { ...fixture.alpha, questions: [], conflicts: [],
+      closed_questions: { msg_alpha: { reason: 'answered', answers: ['b) JSON'], origin: 'other' } } })
+    const before = env.readCommands()
+    assert.deepEqual(await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }), {
+      ok: false, answered: true,
+      message: 'Ya tenía una respuesta que llegó por otro canal o por un envío anterior: «b) JSON». No hacía falta responderla de nuevo y lo de ahora no se envió.'
+    })
+    assert.deepEqual(env.readCommands(), before)
+    assert.ok(worker.logs.every(log => !log.includes('b) JSON') && !log.includes('a) CSV')))
   } finally {
     await worker.deactivate()
     env.cleanup()
@@ -1532,7 +1572,7 @@ const openHome = { 'page:': page(), chats: chatList('home'), 'new-chat': sendOk,
 const sourceState = (env: ReturnType<typeof setupPanelEnv>, report: unknown, project = 'alpha') =>
   writeFileSync(join(env.root, project, 'estado.json'), JSON.stringify(report))
 const closedAlpha = {
-  ...fixture.alpha, questions: [], closed_questions: { msg_alpha: { reason: 'answered', answers: ['a) CSV'] } }
+  ...fixture.alpha, questions: [], closed_questions: { msg_alpha: { reason: 'answered', answers: ['a) CSV'], origin: 'other' } }
 }
 
 test('with open questions under panel, 60s polling forwards once after switching to bot and never resends on return', async () => {
@@ -3668,7 +3708,7 @@ test('REQ-12: closed unconfirmed send marks stay retained for 24h without appear
   })
   sourceState(preservedEnv, {
     ...closedAlpha,
-    closed_questions: { ...closedAlpha.closed_questions, msg_gamma: { reason: 'answered', answers: ['b) JSON'] } }
+    closed_questions: { ...closedAlpha.closed_questions, msg_gamma: { reason: 'answered', answers: ['b) JSON'], origin: 'other' } }
   })
   preservedEnv.botResponses({
     ...openHome,

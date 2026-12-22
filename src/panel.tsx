@@ -238,7 +238,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     early = typeof source === 'number' ? successor(entry) : undefined
     if (early?.nextEntry) go(early.nextEntry.id, true)
     const result = await plugin.request('responder', input)
-    if (!result.ok) {
+    if (!result.ok && 'uncertain' in result) {
       changeForm(id, {
         sending: false,
         source: undefined,
@@ -251,15 +251,21 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     }
     const { nextEntry, index, entries } = early?.nextEntry ? early : successor(entry)
     update(sent, previous => [...previous, sentKey(id, entry.conflict)])
-    update(closedNotices, previous =>
-      previous.some(item => item.id === id) ? previous.filter(item => item.id !== id) : previous
-    )
-    update(drafts, previous => {
+    update(forms, previous => {
       const next = { ...previous }
       delete next[id]
       return next
     })
-    update(forms, previous => {
+    if (!result.ok && 'answered' in result) {
+      const text = result.message + (source === 'draft' ? ` Tu borrador: «${input.body}»` : '')
+      update(closedNotices, previous => [...previous.filter(item => item.id !== id), { id, text }])
+      if (!early?.nextEntry) go(null)
+      return
+    }
+    update(closedNotices, previous =>
+      previous.some(item => item.id === id) ? previous.filter(item => item.id !== id) : previous
+    )
+    update(drafts, previous => {
       const next = { ...previous }
       delete next[id]
       return next
