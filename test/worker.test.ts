@@ -1,3 +1,4 @@
+import './isolated-orca.fixture.ts'
 import { mock } from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -383,13 +384,16 @@ test('the manifest grants only the permissions Supervisar uses', () => {
   assert.deepEqual(manifest.contributes.events, [{ on: 'agent.status.changed' }])
 })
 
-test('only the bot request transport may import filesystem APIs, and sources avoid direct process imports', () => {
+test('filesystem and process imports stay within their designated transport modules', () => {
   const sources = new URL('../src/', import.meta.url)
   for (const file of readdirSync(sources, { recursive: true, encoding: 'utf8' })) {
     if (!/\.tsx?$/.test(file)) continue
     const source = readFileSync(new URL(file, sources), 'utf8')
     const imports = source.match(/['"]node:(?:child_process|fs)(?:\/[^'"]*)?['"]/g) ?? []
-    assert.deepEqual(imports, file === 'fuentes.ts' || file === 'bot-worker.ts' ? ["'node:fs/promises'"] : [], file)
+    const allowed = file === 'fuentes.ts'
+      ? ["'node:child_process'", "'node:fs'", "'node:fs/promises'"]
+      : file === 'bot-worker.ts' ? ["'node:fs/promises'"] : []
+    assert.deepEqual(imports, allowed, file)
   }
 })
 
@@ -610,8 +614,10 @@ function setupPanelEnv(supervisorRun = 'run_sup_alpha', includeMissing = false, 
     return { id, name: id, kind: id === 'alpha' ? (options.alphaKind ?? 'git') : 'git', path, hostId: id === 'alpha' ? (options.alphaHost ?? 'local') : 'local' }
   })
   mkdirSync(join(root, 'scripts'))
-  writeFileSync(join(root, 'scripts/estado'), `import json, pathlib, sys
+  writeFileSync(join(root, 'scripts/estado'), `import json, os, pathlib, sys
 args = sys.argv[1:]
+if os.environ.get("ORCA_USER_DATA_PATH"):
+    assert "ORCA_TERMINAL_HANDLE" not in os.environ
 assert args == ["--json"] or (len(args) == 3 and args[:2] == ["--json", "--pregunta"] and args[2].startswith("msg_"))
 pathlib.Path(${JSON.stringify(join(root, 'estado-args.jsonl'))}).open("a").write(json.dumps(args) + "\\n")
 print(pathlib.Path("estado.json").read_text())
@@ -619,6 +625,8 @@ print(pathlib.Path("estado.json").read_text())
   const binDir = join(root, 'bin')
   mkdirSync(binDir)
   const orcaLog = join(root, 'orca-commands.jsonl')
+  const openTerminals = join(root, 'open-terminals.json')
+  writeFileSync(openTerminals, '[]')
   writeFileSync(join(binDir, 'orca'), `#!/usr/bin/env python3
 import json, os, pathlib, sys, uuid
 if sys.argv[1:3] == ["bot", "chats"]:
@@ -627,6 +635,9 @@ if sys.argv[1:3] == ["bot", "chats"]:
 if sys.argv[1:3] not in (["orchestration", "reply"], ["orchestration", "send"]):
     pathlib.Path(os.environ["ORCA_UNMOCKED"]).touch()
     sys.exit(99)
+if os.environ.get("ORCA_TERMINAL_HANDLE") not in json.loads(pathlib.Path(${JSON.stringify(openTerminals)}).read_text()):
+    print(json.dumps({"ok": False, "error": {"code": "no_active_sender_terminal"}}), file=sys.stdout if "--json" in sys.argv else sys.stderr)
+    sys.exit(1)
 body_index = sys.argv.index("--body") if "--body" in sys.argv else None
 if sys.argv[1:3] == ["orchestration", "reply"] and body_index is not None and sys.argv[body_index + 1].startswith("--"):
     sys.exit(1)
@@ -672,14 +683,15 @@ ${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
         ],
         truncated: false
       }),
-      'terminal.create': async ({ command, title }: { command: string; title: string }) => {
+      'terminal.create': async ({ command, title }: { command?: string; title: string }) => {
         const sending = title === 'Supervisar · respuesta' || title === 'Supervisar · resuelta'
         fixtureTerminal(root, sending || title === 'Supervisar · lectura' || title === 'Supervisar · bot' || title === 'Supervisar · canales')
         if (sending && beforeSend) await beforeSend()
-        if (title === 'Supervisar · bot' && beforeBot) await beforeBot(command)
+        if (title === 'Supervisar · bot' && beforeBot) await beforeBot(command!)
         const terminalId = 'term_tmp_' + Math.random().toString(16).slice(2, 8)
+        writeFileSync(openTerminals, JSON.stringify([...terminals.keys(), terminalId]))
         terminals.set(terminalId, {
-          lines: runFixtureCommand(command, root, binDir, { ORCA_LOG: orcaLog, ORCA_EXIT: String(sendExit), ...(title === 'Supervisar · canales' && { HOME: root }) }),
+          lines: command === undefined ? [] : runFixtureCommand(command, root, binDir, { ORCA_TERMINAL_HANDLE: terminalId, ORCA_LOG: orcaLog, ORCA_EXIT: String(sendExit), ...(title === 'Supervisar · canales' && { HOME: root }) }),
           readFails: sending && failSendRead, closeFails: sending && failSendClose
         })
         return { terminalId }
@@ -692,6 +704,7 @@ ${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
       'terminal.close': ({ terminalId }: { terminalId: string }) => {
         const terminal = terminals.get(terminalId)!
         terminals.delete(terminalId)
+        writeFileSync(openTerminals, JSON.stringify([...terminals.keys()]))
         if (terminal.closeFails) throw new Error('fixture: terminal close failed')
         return { closed: true }
       },
@@ -800,6 +813,240 @@ test('skips a missing project directory without logging a project failure', asyn
     await worker.deactivate()
     env.cleanup()
   }
+})
+
+// Process fixtures use the same fake CLI as the terminal fixtures.
+async function withResponseTransport(transport: 'process' | 'terminal', run: (
+  env: ReturnType<typeof setupPanelEnv>, worker: Awaited<ReturnType<typeof mountWorker>>
+) => Promise<void>) {
+  const env = setupPanelEnv()
+  const previous = { ...process.env }
+  delete process.env.ORCA_USER_DATA_PATH
+  delete process.env.ORCA_TERMINAL_HANDLE
+  if (transport === 'process') {
+    symlinkSync(join(env.root, 'bin'), join(env.root, 'linux-orca-cli-shim'))
+    process.env.ORCA_USER_DATA_PATH = env.root
+  }
+  process.env.ORCA_LOG = join(env.root, 'orca-commands.jsonl')
+  process.env.ORCA_UNMOCKED = join(env.root, 'unmocked-cli')
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await run(env, worker)
+  } finally {
+    await worker.deactivate()
+    for (const key of ['ORCA_USER_DATA_PATH', 'ORCA_TERMINAL_HANDLE', 'ORCA_LOG', 'ORCA_UNMOCKED', 'ORCA_EXIT']) {
+      if (previous[key] === undefined) delete process.env[key]
+      else process.env[key] = previous[key]
+    }
+    env.cleanup()
+  }
+}
+
+function assertProcessTerminal(env: ReturnType<typeof setupPanelEnv>) {
+  const created = env.host.callsOf('terminal.create')
+  assert.equal(created.length, 1)
+  assert.equal(created[0].command, undefined)
+  assert.equal(env.host.callsOf('terminal.read').length, 0)
+  assert.equal(env.host.callsOf('terminal.close').length, 1)
+  assert.deepEqual(JSON.parse(readFileSync(join(env.root, 'open-terminals.json'), 'utf8')), [])
+}
+
+function responsePython(env: ReturnType<typeof setupPanelEnv>, command: string) {
+  const python = join(env.root, 'bin/python3')
+  rmSync(python)
+  writeFileSync(python, '#!/bin/sh\ncase "$1" in */scripts/responder) ' + command +
+    ' ;; esac\nexec /usr/bin/python3 "$@"\n', { mode: 0o755 })
+}
+
+for (const body of ["literal ' $HOME", "-x ' $HOME"]) {
+  test('process uses the fake CLI exactly once with literal response ' + body, async () => {
+    await withResponseTransport('process', async (env, worker) => {
+      env.beforeSend(() => {
+        assert.deepEqual(readFileSync(join(env.root, 'estado-args.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)),
+          [['--json', '--pregunta', 'msg_alpha']])
+      })
+      assert.deepEqual(await worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body
+      }), { ok: true })
+      assertProcessTerminal(env)
+      assert.deepEqual(env.readCommands(), [[
+        'orchestration', 'reply', '--id', 'msg_alpha',
+        ...(body.startsWith('-') ? ['--body=' + body] : ['--body', body]), '--json'
+      ]])
+      const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+      assert.equal(log.transport, 'process')
+      assert.ok(Number.isFinite(log.duration_ms) && log.duration_ms >= 0)
+      assert.equal(worker.logs.join('\n').includes(body), false)
+    })
+  })
+}
+
+test('process resuelta sends directly with its own terminal', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    assert.deepEqual(await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'resuelta'
+    }), { ok: true })
+    assertProcessTerminal(env)
+    assert.deepEqual(env.readCommands(), [
+      ['orchestration', 'send', '--to', 'run:run_sup_alpha', '--subject', 'decisión: msg_alpha', '--body', 'ya resuelta (panel)']
+    ])
+  })
+})
+
+test('process ignores an inherited sender in reads and uses its own sender for reply', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    process.env.ORCA_TERMINAL_HANDLE = 'term_foreign'
+    assert.deepEqual(await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+    }), { ok: true })
+    assertProcessTerminal(env)
+    assert.equal(env.readCommands().length, 1)
+  })
+})
+
+for (const cause of [new Error('fixture: unknown terminal creation failure'),
+  Object.assign(new Error('fixture: denied terminal creation'), { code: 'not_permitted' })]) {
+  test('process treats terminal creation failure as safe: ' + cause.message, async () => {
+    await withResponseTransport('process', async (env, worker) => {
+      env.beforeSend(() => { throw cause })
+      await assert.rejects(() => worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+      }), { code: 'action_failed' })
+      assert.equal(env.host.callsOf('terminal.create').length, 1)
+      assert.equal(env.host.callsOf('terminal.close').length, 0)
+      assert.deepEqual(env.readCommands(), [])
+      const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+      assert.equal(log.outcome, 'error')
+      assert.equal(log.code, 'terminal_host_error')
+    })
+  })
+}
+
+for (const outcome of ['success', 'uncertain', 'error']) {
+  test('process preserves ' + outcome + ' when terminal close fails', async () => {
+    await withResponseTransport('process', async (env, worker) => {
+      env.failSendClose()
+      if (outcome === 'uncertain') responsePython(env, '/usr/bin/python3 "$@"; exit 3')
+      if (outcome === 'error') process.env.ORCA_EXIT = '1'
+      const request = () => worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'texto-privado-123'
+      })
+      if (outcome === 'error') {
+        await assert.rejects(request, { code: 'action_failed' })
+      } else {
+        const result = await request()
+        if (outcome === 'success') assert.deepEqual(result, { ok: true })
+        else assert.ok(!result.ok && 'uncertain' in result && result.uncertain)
+      }
+      assertProcessTerminal(env)
+      assert.equal(env.readCommands().length, 1)
+      const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+      assert.equal(log.outcome, outcome)
+      if (outcome === 'success') assert.deepEqual(log.warnings, [
+        { level: 'warn', operation: 'cerrar terminal temporal', code: 'terminal_close_failed' }
+      ])
+      else if (outcome === 'uncertain') assert.equal(log.cause_code, 'terminal_close_failed')
+      else assert.equal(log.code, 'orca_command_failed')
+      assert.equal(worker.logs.join('\n').includes('texto-privado-123'), false)
+    })
+  })
+}
+
+test('process refuses an already answered question without a reply or terminal', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+      ...fixture.alpha, questions: [], conflicts: [],
+      closed_questions: { msg_alpha: { reason: 'answered', answers: ['previa'], origin: 'tab' } }
+    }))
+    assert.deepEqual(await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'nueva'
+    }), { ok: false, answered: true,
+      message: 'Ya la habías respondido en su pestaña: «previa». No hacía falta responder de nuevo; tu respuesta de ahora no se envió.' })
+    assert.deepEqual(env.readCommands(), [])
+    assert.equal(env.host.callsOf('terminal.create').length, 0)
+  })
+})
+
+test('process timeout during envio is uncertain without terminal fallback', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    await worker.request('pendientes')
+    const terminalCount = env.host.callsOf('terminal.create').length
+    responsePython(env, 'if [ -z "$ORCA_USER_DATA_PATH" ]; then exit 3; fi; /usr/bin/python3 "$@"; exec /usr/bin/sleep 60')
+    const result = await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+    })
+    assert.equal(result.ok, false)
+    assert.ok('uncertain' in result && result.uncertain)
+    assert.equal(env.host.callsOf('terminal.create').length, terminalCount + 1)
+    assert.equal(env.readCommands().filter(args => args[1] === 'reply').length, 1)
+    const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+    assert.equal(log.cause_code, 'process_timeout')
+    assert.ok(log.duration_ms >= 23_000)
+  })
+})
+
+for (const transport of ['process', 'terminal'] as const) {
+  test(transport + ' treats responder exit 3 as uncertain', async () => {
+    await withResponseTransport(transport, async (env, worker) => {
+      responsePython(env, 'exit 3')
+      const result = await worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+      })
+      assert.equal(result.ok, false)
+      assert.ok('uncertain' in result && result.uncertain)
+    })
+  })
+}
+
+for (const [label, command] of [
+  ['signal', 'kill -TERM $$'],
+  ['unexpected exit', 'exit 42'],
+  ['unreadable receipt', 'printf invalid; exit 0']
+]) {
+  test('process handles ' + label + ' as uncertain without retrying', async () => {
+    await withResponseTransport('process', async (env, worker) => {
+      responsePython(env, command)
+      const result = await worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+      })
+      assert.ok(!result.ok && 'uncertain' in result && result.uncertain)
+      assertProcessTerminal(env)
+    })
+  })
+}
+
+test('CLI detection requires an executable file in the shim directory', () => {
+  const root = mkdtempSync(join(tmpdir(), 'supervisar-cli-'))
+  try {
+    const directory = join(root, 'linux-orca-cli-shim')
+    const env = { ORCA_USER_DATA_PATH: root }
+    assert.equal(fuentes.orcaCliDirectory({}), null)
+    assert.equal(fuentes.orcaCliDirectory(env), null)
+    mkdirSync(directory)
+    const cli = join(directory, 'orca')
+    mkdirSync(cli)
+    assert.equal(fuentes.orcaCliDirectory(env), null)
+    rmSync(cli, { recursive: true })
+    writeFileSync(cli, '#!/bin/sh\n', { mode: 0o644 })
+    assert.equal(fuentes.orcaCliDirectory(env), null)
+    chmodSync(cli, 0o755)
+    assert.equal(fuentes.orcaCliDirectory(env), directory)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('without CLI directory uses the two temporary terminals and logs transport and duration', async () => {
+  await withResponseTransport('terminal', async (env, worker) => {
+    assert.deepEqual(await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+    }), { ok: true })
+    assert.deepEqual(env.host.callsOf('terminal.create').map(call => call.title),
+      ['Supervisar · lectura', 'Supervisar · respuesta'])
+    const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+    assert.equal(log.transport, 'terminal')
+    assert.ok(Number.isFinite(log.duration_ms) && log.duration_ms >= 0)
+  })
 })
 
 test('reply reports success when delivery is confirmed but terminal cleanup fails', async () => {
@@ -934,7 +1181,7 @@ for (const { label, detail, message, code } of [
       assert.deepEqual(env.readCommands(), [])
       const events = worker.logs.map(line => JSON.parse(line)).filter(event => event.event === 'panel.responder')
       assert.equal(events.length, 1)
-      assert.deepEqual(Object.keys(events[0]).sort(), ['action', 'code', 'event', 'id', 'msg_id', 'operation', 'outcome'])
+      assert.deepEqual(Object.keys(events[0]).sort(), ['action', 'code', 'duration_ms', 'event', 'id', 'msg_id', 'operation', 'outcome', 'transport'])
       assert.equal(events[0].code, code)
       assert.equal(events[0].outcome, 'rejected')
       const logs = worker.logs.join('\n')

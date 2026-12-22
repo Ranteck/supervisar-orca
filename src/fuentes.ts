@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process'
+import { accessSync, constants, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -423,6 +425,41 @@ export class SourceError extends Error {
   }
 }
 
+export function orcaCliDirectory(env = process.env): string | null {
+  if (!env.ORCA_USER_DATA_PATH) return null
+  const directory = join(env.ORCA_USER_DATA_PATH, 'linux-orca-cli-shim')
+  const cli = join(directory, 'orca')
+  try {
+    if (!statSync(cli).isFile()) return null
+    accessSync(cli, constants.X_OK)
+    return directory
+  } catch {
+    // Orca versions without an executable shim use the temporary terminal.
+    return null
+  }
+}
+
+function runProcess(args: string[], cliDirectory: string, operation: string, terminalId?: string) {
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: [cliDirectory, process.env.PATH].filter(Boolean).join(delimiter) }
+  delete env.ORCA_TERMINAL_HANDLE
+  if (terminalId !== undefined) env.ORCA_TERMINAL_HANDLE = terminalId
+  return new Promise<{ exitCode: number; stdout: string }>((resolve, reject) => {
+    const child = execFile(args[0], args.slice(1), {
+      encoding: 'utf8', timeout: 23_000, killSignal: 'SIGKILL',
+      env
+    }, (cause, stdout) => {
+      if (!cause || typeof cause.code === 'number') {
+        resolve({ exitCode: cause ? Number(cause.code) : 0, stdout })
+        return
+      }
+      const error = new SourceError(operation, cause.killed ? 'process_timeout' : 'process_failed',
+        child.pid === undefined ? 'No se pudo ejecutar el comando.' : 'El proceso no confirmó el resultado.', cause)
+      error.beforeTerminal = child.pid === undefined
+      reject(error)
+    })
+  })
+}
+
 function quote(value: string): string {
   return "'" + value.replaceAll("'", "'\"'\"'") + "'"
 }
@@ -610,35 +647,43 @@ function decodeFrame(lines: string[], end: number, marker: string, code: string,
   }
 }
 
+function parseFrames(lines: string[], marker: string, count: number, operation: string) {
+  const results = new Map<number, Frame>()
+  const frame = new RegExp('^(' + marker + '_(\\d+))_END (.*)$')
+  const normalized = lines.map(line => line.trim())
+  for (const [end, line] of normalized.entries()) {
+    if (line.startsWith(marker + '_END ')) {
+      const code = line.slice(marker.length + '_END '.length)
+      if (!/^\d{1,3}$/.test(code)) {
+        throw new SourceError('leer terminal temporal', 'invalid_frame', 'La terminal devolvió un código de salida inválido.')
+      }
+      return { exitCode: Number(code), results,
+        missing: new SourceError(operation, 'invalid_frame', 'La salida de la terminal llegó incompleta o con formato inválido.') }
+    }
+    const match = line.match(frame)
+    if (!match) continue
+    const index = Number(match[2])
+    if (index < count && !results.has(index)) {
+      results.set(index, decodeFrame(normalized, end, match[1], match[3], operation))
+    }
+  }
+  return { results, exitCode: undefined, missing: new SourceError(operation, 'invalid_frame', 'La salida de la terminal llegó incompleta o con formato inválido.') }
+}
+
 async function readFrames(
   orca: OrcaWorkerApi, terminalId: string, marker: string, count: number,
   operation = 'leer estado', timeoutMessage = 'La terminal no entregó el resultado de estado a tiempo.'
 ) {
   const results = new Map<number, Frame>()
   const deadline = performance.now() + 23_000 * Math.max(1, count)
-  const frame = new RegExp('^(' + marker + '_(\\d+))_END (.*)$')
   while (performance.now() < deadline) {
     const { lines } = await orca.host.call('terminal.read', { terminalId, maxLines: 2000 })
-    const normalized = lines.map(line => line.trim())
-    for (const [end, line] of normalized.entries()) {
-      if (line.startsWith(marker + '_END ')) {
-        const code = line.slice(marker.length + '_END '.length)
-        if (!/^\d{1,3}$/.test(code)) {
-          throw new SourceError('leer terminal temporal', 'invalid_frame', 'La terminal devolvió un código de salida inválido.')
-        }
-        return { exitCode: Number(code), results,
-          missing: new SourceError(operation, 'invalid_frame', 'La salida de la terminal llegó incompleta o con formato inválido.') }
-      }
-      const match = line.match(frame)
-      if (!match) continue
-      const index = Number(match[2])
-      if (index < count && !results.has(index)) {
-        results.set(index, decodeFrame(normalized, end, match[1], match[3], operation))
-      }
-    }
+    const batch = parseFrames(lines, marker, count, operation)
+    for (const [index, result] of batch.results) if (!results.has(index)) results.set(index, result)
+    if (batch.exitCode !== undefined) return { ...batch, results }
     await delay(200)
   }
-  return { results, missing: new SourceError(operation, 'terminal_timeout', timeoutMessage) }
+  return { results, exitCode: undefined, missing: new SourceError(operation, 'terminal_timeout', timeoutMessage) }
 }
 
 const pythonBootstrap = 'import base64,sys,zlib; exec(zlib.decompress(base64.b64decode(sys.argv.pop(1))))'
@@ -650,9 +695,19 @@ function framedPythonCommand(script: string, marker: string, args: string[]): st
   return 'sh -c ' + quote(run + ' || printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
 }
 
-async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], estadoPath: string, watch: boolean, own: Set<string>, replyTo = '') {
+async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: string[], estadoPath: string, watch: boolean, own: Set<string>, replyTo = '', cliDirectory: string | null = null) {
   const marker = 'SUPERVISAR_' + randomUUID().replaceAll('-', '')
-  const command = framedPythonCommand(readEstado, marker, [estadoPath, bundledEstadoPath, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo])
+  const args = [estadoPath, bundledEstadoPath, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo]
+  if (cliDirectory) {
+    const result = await runProcess(['python3', '-u', '-c', readEstado, ...args], cliDirectory, 'leer estado')
+    const batch = parseFrames(result.stdout.split('\n'), marker, roots.length, 'leer estado')
+    if (result.exitCode !== 0 || (batch.exitCode !== undefined && batch.exitCode !== 0)) {
+      throw new SourceError('leer estado', 'process_failed', 'No se pudo ejecutar la lectura de estado.')
+    }
+    if (batch.exitCode === undefined) throw new SourceError('leer estado', 'invalid_frame', 'La salida del proceso llegó incompleta o con formato inválido.')
+    return batch
+  }
+  const command = framedPythonCommand(readEstado, marker, args)
   // shortcut: a single batch up to the host's command limit, split the project batch if this limit is reached.
   if (command.length > terminalCommandLimit) {
     throw new SourceError('leer estado', 'terminal_command_too_large', 'La lectura de estado supera el límite del comando de Orca.')
@@ -950,7 +1005,7 @@ export async function sendWake(
 export async function sendPanelResponse(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
   action: 'reply' | 'resuelta', msgId: string, body: string | undefined, supervisorRun: string | undefined,
-  onDelivered: () => void, origin: 'panel' | 'bot', projectPath: string
+  onDelivered: () => void, origin: 'panel' | 'bot', projectPath: string, cliDirectory: string | null = null
 ): Promise<SourceError | undefined> {
   const operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
   let delivered = false
@@ -967,7 +1022,33 @@ export async function sendPanelResponse(
       ? ['python3', bundledResponderPath, '--id', msgId, '--canal', origin, '--proyecto', projectPath,
           ...(replyBody.startsWith('-') ? ['--body=' + replyBody] : ['--body', replyBody])]
       : ['orca', 'orchestration', 'send', '--to', 'run:' + supervisorRun, '--subject', 'decisión: ' + msgId, '--body', 'ya resuelta (panel)']
-    exitCode = await runOrcaCommand(
+    if (cliDirectory) {
+      exitCode = await withTemporaryTerminal(orca, workspaceId,
+        action === 'reply' ? 'Supervisar · respuesta' : 'Supervisar · resuelta', undefined, own, async terminalId => {
+          // Creating the sender cannot deliver anything. Only the process can.
+          terminalRequested = true
+          const result = await runProcess(args, cliDirectory, operation, terminalId).catch(cause => {
+            uncertain = !(cause instanceof SourceError && cause.beforeTerminal)
+            throw cause
+          })
+          failedExit = result.exitCode !== 0
+          uncertain = result.exitCode !== 1 && result.exitCode !== 2
+          if (result.exitCode === 0 && action === 'reply') {
+            try {
+              const receipt = record(JSON.parse(result.stdout))
+              if (receipt.canal !== origin || typeof receipt.recorded !== 'boolean' ||
+                  (receipt.reply_id !== null && typeof receipt.reply_id !== 'string')) throw new TypeError('receipt')
+            } catch (cause) {
+              throw new SourceError(operation, 'invalid_output', 'El proceso no confirmó el envío.', cause)
+            }
+          }
+          if (result.exitCode === 0) {
+            onDelivered()
+            delivered = true
+          }
+          return result.exitCode
+        })
+    } else exitCode = await runOrcaCommand(
       orca, workspaceId, own,
       action === 'reply' ? 'Supervisar · respuesta' : 'Supervisar · resuelta',
       'PANEL', operation, args,
@@ -977,11 +1058,11 @@ export async function sendPanelResponse(
       },
       () => { uncertain = true },
       () => { terminalRequested = true; uncertain = true },
-      () => { failedExit = true }
+      code => { failedExit = true; uncertain = code !== 1 && code !== 2 }
     )
   } catch (cause) {
     if (delivered && cause instanceof SourceError && cause.code === 'terminal_close_failed') return cause
-    if (failedExit && cause instanceof SourceError && cause.code === 'terminal_close_failed') {
+    if (failedExit && cause instanceof SourceError && cause.code === 'terminal_close_failed' && !uncertain) {
       throw new SourceError(
         operation,
         'orca_command_failed',
@@ -991,11 +1072,18 @@ export async function sendPanelResponse(
         cause
       )
     }
-    if (!terminalRequested && cause instanceof SourceError) cause.beforeTerminal = true
-    else if (uncertain && cause instanceof SourceError && !cause.beforeTerminal) cause.uncertainDelivery = true
+    if (cause instanceof SourceError) {
+      if (!terminalRequested) cause.beforeTerminal = true
+      else if (uncertain && !cause.beforeTerminal) cause.uncertainDelivery = true
+    }
     throw cause
   }
   if (exitCode !== 0) {
+    if (exitCode !== 1 && exitCode !== 2) {
+      const error = new SourceError(operation, 'delivery_unknown', 'No se pudo confirmar el envío en Orca.')
+      error.uncertainDelivery = true
+      throw error
+    }
     throw new SourceError(
       operation,
       'orca_command_failed',
@@ -1009,7 +1097,7 @@ export async function sendPanelResponse(
 const definiteTerminalErrors = new Set(['not_permitted', 'capability_denied', 'unavailable', 'invalid_argument'])
 
 async function withTemporaryTerminal<T>(
-  orca: OrcaWorkerApi, workspaceId: string, title: string, command: string,
+  orca: OrcaWorkerApi, workspaceId: string, title: string, command: string | undefined,
   own: Set<string>, read: (terminalId: string) => Promise<T>,
   onCreateAttempt?: () => void
 ): Promise<T> {
@@ -1019,7 +1107,7 @@ async function withTemporaryTerminal<T>(
   try {
     onCreateAttempt?.()
     try {
-      ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId, title, command }))
+      ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId, title, ...(command === undefined ? {} : { command }) }))
     } catch (cause) {
       const error = cause instanceof SourceError ? cause : new SourceError(operation, 'terminal_host_error',
         'Orca no pudo ' + operation + '.', cause)
@@ -1072,7 +1160,7 @@ function parseClosedQuestion(value: unknown) {
   return { reason, answers }
 }
 
-export async function readProjectState(orca: OrcaWorkerApi, projectId: string, msgId: string, own: Set<string>, estadoPath: string) {
+export async function readProjectState(orca: OrcaWorkerApi, projectId: string, msgId: string, own: Set<string>, estadoPath: string, cliDirectory: string | null = null) {
   const { local, workspace } = await loadHostContext(orca, false)
   const project = local.find(item => item.id === projectId)
   if (!project) {
@@ -1081,7 +1169,7 @@ export async function readProjectState(orca: OrcaWorkerApi, projectId: string, m
   if (!workspace) {
     throw new SourceError('buscar workspace', 'no_workspace', 'No hay un workspace disponible para leer estado.')
   }
-  const batch = await readProjects(orca, workspace.id, [project.path], estadoPath, false, own, msgId)
+  const batch = await readProjects(orca, workspace.id, [project.path], estadoPath, false, own, msgId, cliDirectory)
   const result = batch.results.get(0)
   if (result === 'missing-directory') {
     throw new SourceError('localizar proyecto', 'project_directory_missing', 'No se encontró la carpeta del proyecto.')
