@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import type { HostErrorCode, OrcaWorkerApi } from 'orca/worker'
 import { changeChannels, identifier, orcaCliDirectory, record, readProjectState, sendPanelResponse, snapshot, SourceError } from './fuentes'
@@ -134,8 +133,7 @@ function validateChannelsInput(input: unknown): ChannelsInput {
 export default function activate(
   orca: OrcaWorkerApi,
   estadoPath = fileURLToPath(new URL('../scripts/estado', import.meta.url)),
-  stateDir = defaultStateDir(),
-  wait: (ms: number) => Promise<unknown> = delay
+  stateDir = defaultStateDir()
 ) {
   let started = -Infinity
   let stopped = false
@@ -628,7 +626,7 @@ export default function activate(
     () => {
       clearTimeout(timer)
       return inflight ?? read()
-    }, wait)
+    })
   orca.panels.handle('reabrir', async input => {
     try {
       const result = await reopen(input)
