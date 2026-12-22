@@ -75,7 +75,10 @@ def read_project(root, marker):
 
     code = 0
     try:
-        result = subprocess.run([sys.executable, script, "--json"], cwd=root, capture_output=True, timeout=18)
+        result = subprocess.run(
+            [sys.executable, script, "--json", *(["--pregunta", reply_to] if reply_to else [])],
+            cwd=root, capture_output=True, timeout=18,
+        )
         code = result.returncode
         if not code:
             report = json.loads(result.stdout)

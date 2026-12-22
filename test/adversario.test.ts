@@ -158,7 +158,8 @@ function setupEnv(options: {
   })
   mkdirSync(join(root, 'scripts'))
   writeFileSync(join(root, 'scripts/estado'), `import pathlib, sys
-assert sys.argv[1:] == ["--json"]
+args = sys.argv[1:]
+assert args == ["--json"] or (len(args) == 3 and args[:2] == ["--json", "--pregunta"] and args[2].startswith("msg_"))
 print(pathlib.Path("estado.json").read_text())
 `)
   const binDir = join(root, 'bin')

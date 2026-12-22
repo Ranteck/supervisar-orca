@@ -273,7 +273,7 @@ def answer_label(answer: str, options: list[str]) -> str | None:
     return matching_separator
 
 
-def questions(messages, replies, registrations, excluded_runs, fallen, senders, live_handles, project, supervisor_handle=""):
+def questions(messages, replies, registrations, excluded_runs, fallen, senders, live_handles, project, supervisor_handle="", pregunta=None):
     answer_messages = defaultdict(list)
     # Junta la marca "ya resuelta (panel)" y el "anulada:" del orquestador.
     resolved_in_panel = set()
@@ -312,6 +312,8 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
         if not msg["subject"].startswith("pregunta: "):
             continue
         msg_id = msg["id"]
+        if pregunta is not None and msg_id != pregunta:
+            continue
         run_id = senders.get(msg_id)
         handle = msg["from_handle"]
         terminal = handle if handle in live_handles else None
@@ -516,15 +518,15 @@ def debt(root):
     return dict(open=len(pending), top=pending[:3], invalid=invalid)
 
 
-def snapshot():
+def snapshot(pregunta=None):
     executor = ThreadPoolExecutor(max_workers=TASK_LIST_WORKERS)
     try:
-        return _snapshot(executor)
+        return _snapshot(executor, pregunta)
     finally:
         executor.shutdown(wait=True, cancel_futures=True)
 
 
-def _snapshot(executor):
+def _snapshot(executor, pregunta=None):
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
     root = common.parent
     run_file = common / "supervisar/run"
@@ -544,8 +546,28 @@ def _snapshot(executor):
         if (kind == "cierre" and msg["id"] not in global_senders and
                 re.fullmatch(r"resultado: terminado · (?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", msg["body"])):
             historical_closures[intent].append(msg)
-    worktrees = orca_rows("worktree", "ps", "--limit", "10000", key="worktrees")
-    terminal_rows = orca_rows("terminal", "list", "--limit", "10000", key="terminals")
+    superseded = {run_id for run_id, (intent, _, _, alta) in registered.items()
+                  if order(alta) < order(latest_intent[intent])}
+    excluded_runs = dict.fromkeys(superseded, "superseded") | dict.fromkeys(closed, "closed")
+    target_run = None
+    need_run_state = need_terminals = True
+    if pregunta is not None:
+        target = next((msg for msg in messages
+                       if msg["id"] == pregunta and msg["subject"].startswith("pregunta: ")), None)
+        target_run = senders.get(pregunta) if target else None
+        need_run_state = target_run is not None and target_run not in excluded_runs
+        if need_run_state:
+            intent, path, data, alta = registered[target_run]
+            closure = global_closures.get(target_run)
+            if is_archived(intent, path, data, root):
+                excluded_runs.setdefault(target_run, "archived")
+                need_run_state = False
+            elif closure is not None and order(closure) > order(alta):
+                excluded_runs.setdefault(target_run, "closed")
+                need_run_state = False
+        need_terminals = need_run_state or (target is not None and target_run is None)
+    worktrees = orca_rows("worktree", "ps", "--limit", "10000", key="worktrees") if need_run_state else []
+    terminal_rows = orca_rows("terminal", "list", "--limit", "10000", key="terminals") if need_terminals else []
     live_handles, terminals = set(), {}
     temporary = Counter()
     for row in terminal_rows:
@@ -558,11 +580,9 @@ def _snapshot(executor):
         live_handles.add(row["handle"])
         if path:
             terminals[row["handle"]] = path
-    superseded = {run_id for run_id, (intent, _, _, alta) in registered.items()
-                  if order(alta) < order(latest_intent[intent])}
-    excluded_runs = dict.fromkeys(superseded, "superseded") | dict.fromkeys(closed, "closed")
-    paths = {Path(line).resolve() for field in git("worktree", "list", "--porcelain", "-z").split("\0")
-             if (line := field.removeprefix("worktree ")) != field}
+    paths = ({Path(line).resolve() for field in git("worktree", "list", "--porcelain", "-z").split("\0")
+              if (line := field.removeprefix("worktree ")) != field}
+             if need_run_state else set())
     worktrees = {Path(row["path"]).resolve(): row for row in worktrees}
     registered_terminal = common / "supervisar/terminal"
     supervisor_handle = (registered_terminal.read_text(encoding="utf-8").strip()
@@ -583,12 +603,13 @@ def _snapshot(executor):
     active_paths = {registered[run_id][1] for run_id in registered.keys() - closed.keys()}
     intent_counts = Counter(value[0] for value in registered.values())
     unreadable = 0
+    run_items = ([(target_run, registered[target_run])] if need_run_state else []) if pregunta is not None else sorted(registered.items())
     task_lists = {
         run_id: executor.submit(orca_rows, "orchestration", "task-list", "--run", run_id,
                                 "--full", key="tasks", missing_run=True)
-        for run_id in sorted(registered)
+        for run_id, _ in run_items
     }
-    for run_id, (intent, path, data, alta) in sorted(registered.items()):
+    for run_id, (intent, path, data, alta) in run_items:
         groups["intent", intent].append(run_id)
         groups["rama", data["rama"]].append(run_id)
         tasks = task_lists[run_id].result()
@@ -625,6 +646,8 @@ def _snapshot(executor):
                                              status=tree.get("status") if tree else None))
             else:
                 excluded_runs[run_id] = "fallen"
+        if pregunta is not None:
+            continue
         progress, status, blocks = task_status(tasks, closed.get(run_id), live, has_sessions)
         report["duplicates_and_blocks"].extend(f"{run_id} · {title}" for title in blocks)
         mixed_intents = mixed[run_id]
@@ -675,9 +698,9 @@ def _snapshot(executor):
     ]
     report["unarchived_features"] = sorted(set(report["unarchived_features"]))
     report["questions"], report["conflicts"], report["closed_questions"] = questions(
-        messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name, supervisor_handle
+        messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name, supervisor_handle, pregunta
     )
-    report["debt"] = debt(root)
+    report["debt"] = None if pregunta is not None else debt(root)
     return report, unreadable, invalid
 
 
@@ -756,11 +779,15 @@ def main():
                "Puede nombrar varios IDs. La fecha corresponde al último mensaje del supervisor.",
     )
     parser.add_argument("--json", action="store_true", help="emite el resumen como JSON")
+    parser.add_argument("--pregunta", metavar="MSG_ID",
+                        help="consulta solo el run y el estado de esta pregunta (requiere --json)")
     args = parser.parse_args()
+    if args.pregunta is not None and not args.json:
+        parser.error("--pregunta requiere --json")
     logging.basicConfig(format="%(message)s", level=logging.INFO)
     event = {"event": "estado", "pid": os.getpid()}
     try:
-        report, unreadable, invalid = snapshot()
+        report, unreadable, invalid = snapshot(args.pregunta)
     except (ReadError, OSError, UnicodeError, KeyError, TypeError, ValueError,
             subprocess.TimeoutExpired) as error:
         event.update(outcome="error")

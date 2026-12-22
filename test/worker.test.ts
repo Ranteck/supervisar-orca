@@ -610,8 +610,10 @@ function setupPanelEnv(supervisorRun = 'run_sup_alpha', includeMissing = false, 
     return { id, name: id, kind: id === 'alpha' ? (options.alphaKind ?? 'git') : 'git', path, hostId: id === 'alpha' ? (options.alphaHost ?? 'local') : 'local' }
   })
   mkdirSync(join(root, 'scripts'))
-  writeFileSync(join(root, 'scripts/estado'), `import pathlib, sys
-assert sys.argv[1:] == ["--json"]
+  writeFileSync(join(root, 'scripts/estado'), `import json, pathlib, sys
+args = sys.argv[1:]
+assert args == ["--json"] or (len(args) == 3 and args[:2] == ["--json", "--pregunta"] and args[2].startswith("msg_"))
+pathlib.Path(${JSON.stringify(join(root, 'estado-args.jsonl'))}).open("a").write(json.dumps(args) + "\\n")
 print(pathlib.Path("estado.json").read_text())
 `)
   const binDir = join(root, 'bin')
@@ -3879,7 +3881,8 @@ if sys.argv[1:3] == ["orchestration", "reply"]:
   })
   mkdirSync(join(wtRoot, 'scripts'))
   writeFileSync(join(wtRoot, 'scripts/estado'), `import pathlib, sys
-assert sys.argv[1:] == ["--json"]
+args = sys.argv[1:]
+assert args == ["--json"] or (len(args) == 3 and args[:2] == ["--json", "--pregunta"] and args[2].startswith("msg_"))
 print(pathlib.Path("estado.json").read_text())
 `)
   const wtWorker = await mountWorker(fixtureWorker(wtRoot), { host: wtHost })
@@ -4430,5 +4433,20 @@ test('off legacy bot still answers published item once after migration and resta
     await readAfterBotRefresh(worker)
     assert.equal(env.readCommands().filter(args => args.includes('reply')).length, 1)
     assert.equal(commands(env, 'handoff').length, 0)
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('passes --pregunta only when verifying a single reply, not on periodic reads', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const argsFile = join(env.root, 'estado-args.jsonl')
+  const readArgs = () => readFileSync(argsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  try {
+    await worker.request('pendientes')
+    assert.deepEqual(readArgs(), [['--json']])
+    assert.deepEqual(await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV'
+    }), { ok: true })
+    assert.deepEqual(readArgs(), [['--json'], ['--json', '--pregunta', 'msg_alpha']])
   } finally { await worker.deactivate(); env.cleanup() }
 })
