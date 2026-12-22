@@ -413,7 +413,7 @@ function Notice({ placement }: { placement?: 'above' | 'below' }) {
       <Text>{current.text}</Text>
       {current.tabError && <Callout tone="danger" title="No se pudo ir a la pestaña"><Text>{current.tabError}</Text></Callout>}
       <Row justify="end">
-        <Button size="sm" icon="terminal" variant="ghost" onPress={focus}>Ir a su pestaña</Button>
+        <Button size="sm" icon="terminal" variant="ghost" onPress={focus}>Ir a la pestaña contestada</Button>
       </Row>
     </Stack> : <Text>{current.text}</Text>}
   </Callout>
