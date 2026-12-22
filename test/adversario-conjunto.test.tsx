@@ -7,7 +7,7 @@ const item = {
   msg_id: 'msg_a', question: '¿Mergeamos?', summary: '', orchestrator: 'orq-a', created_at: '2026-12-22T10:00:00Z',
   options: ['a) Sí — con prueba antes', 'b) No'], options_text: '', recommended: null, context: '', terminal: 'term_a'
 }
-const project = { id: 'p', name: 'p', conflicts: [], caidos: [] }
+const project = { id: 'p', name: 'p', conflicts: [], caidos: [], suspendidos: [] }
 const input = { type: 'Input', label: 'Respuesta' }
 const yes = { type: 'ListItem', text: /^a\) Sí/ }
 const no = { type: 'ListItem', text: /^b\) No/ }

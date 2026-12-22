@@ -27,7 +27,7 @@ const makeProject = (id: string, overrides: Partial<ProjectView> = {}): ProjectV
   name: id,
   questions: [],
   conflicts: [],
-  caidos: [],
+  caidos: [], suspendidos: [],
   ...overrides
 })
 

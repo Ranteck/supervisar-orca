@@ -8,7 +8,7 @@ const row: Fallen = {
   session: 'session-1', profile: 'claude', worktree: '/alpha/lost',
   status: 'inactive', intent: 'intent/lost/intent.md', effort: 'medium', blocked: null, questions: []
 }
-const project: ProjectView = { id: 'alpha', name: 'alpha', questions: [], conflicts: [], caidos: [row] }
+const project: ProjectView = { id: 'alpha', name: 'alpha', questions: [], conflicts: [], caidos: [row], suspendidos: [] }
 const view = (project: ProjectView): Snapshot => ({
   projects: [project], complete: true, incomplete: false,
   channels: channelFixture({ kind: 'panel', defaulted: true }),

@@ -101,12 +101,12 @@ def read_project(root, marker):
             data = dict(
                 questions=project_questions(report["questions"]),
                 conflicts=[with_labels(item) for item in project_questions(report["conflicts"], ("answers",))],
-                caidos=[
+                **{key: [
                     {**{field: item[field] for field in fallen_fields},
                      **({"effort": item["effort"]} if "effort" in item else {}),
                      "questions": project_questions(item["questions"])}
-                    for item in report.get("caidos", [])
-                ],
+                    for item in report.get(key, [])
+                ] for key in ("caidos", "suspendidos")},
                 **{field: report[field] for field in ("nivel", "control_ilegible") if field in report},
             )
             if reply_to:
@@ -509,7 +509,7 @@ function question(row: Record<string, unknown>): Question {
   }
 }
 
-type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos'> &
+type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos' | 'suspendidos'> &
   { run?: string; vigia?: Omit<Project, 'id' | 'name' | 'agents'> }
 
 function missingFile(cause: unknown): boolean {
@@ -615,6 +615,7 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
   const pending: Project['questions'] = []
   const report: Report = {
     caidos: list(data.caidos === undefined ? [] : data.caidos).map(row => fallen(row, unsafe)),
+    suspendidos: list(data.suspendidos === undefined ? [] : data.suspendidos).map(row => fallen(row, unsafe)),
     questions: parseRows(data.questions, 'invalid_question', row => {
       const parsed = question(row)
       if (data.vigia && row.run != null) {
@@ -1285,7 +1286,7 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
       return []
     }
     if (result === null) return []
-    const row = { id: project.id, name: project.name, questions: [], conflicts: [], caidos: [] }
+    const row = { id: project.id, name: project.name, questions: [], conflicts: [], caidos: [], suspendidos: [] }
     const outcome = result ?? batch.missing
     if (outcome instanceof SourceError) {
       unreadable.add(project.id)

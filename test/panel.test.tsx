@@ -11,7 +11,7 @@ const first = {
 const second = {
   ...first, msg_id: 'msg_beta', question: '¿Cuándo hacemos backup?', options: [], options_text: 'Hoy o coordinamos mañana', recommended: null, context: 'Consultá el calendario antes de decidir.', terminal: null
 }
-const empty = { id: 'empty', name: 'Vacío', questions: [], conflicts: [], caidos: [] }
+const empty = { id: 'empty', name: 'Vacío', questions: [], conflicts: [], caidos: [], suspendidos: [] }
 const alpha = {
   ...empty, id: 'alpha', name: 'alpha', questions: [first],
   conflicts: [{
@@ -26,7 +26,8 @@ const alpha = {
     run: 'run_lost', msg_id: 'msg_lost', created_at: first.created_at,
     session: 'session-1', profile: 'claude' as const, worktree: '/alpha/lost', status: 'inactive', intent: 'lost',
     questions: [{ ...first, msg_id: 'msg_offline', question: '¿Retomamos la migración?' }]
-  }]
+  }],
+  suspendidos: []
 }
 const beta = { ...empty, id: 'beta', name: 'beta', questions: [second] }
 const firstRow = { type: 'ListItem', text: /¿Importamos los datos\?/ }
@@ -430,7 +431,7 @@ test('REQ-13: touching an option moves to the next question before the send is c
   const replies: ReplyInput[] = []
   let rejectReply!: (error: Error) => void
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, beta] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [], suspendidos: [] }, beta] }),
     responder: input => {
       replies.push(input)
       return new Promise((_resolve, reject) => { rejectReply = reject })
@@ -467,7 +468,7 @@ test('REQ-13: touching an option moves to the next question before the send is c
 
 test('REQ-8: a successful option send after the panel moved on shows a success notice with its tab button', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, beta] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [], suspendidos: [] }, beta] }),
     responder: () => ({ ok: true })
   } }) })
   try {
@@ -483,7 +484,7 @@ test('REQ-8: a successful option send after the panel moved on shows a success n
 
 test('REQ-13: a failed option send after the panel moved on is announced on the next question with a way back', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, beta] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [], suspendidos: [] }, beta] }),
     responder: () => { throw new Error('Orca rechazó el envío.') }
   } }) })
   try {
@@ -503,7 +504,7 @@ test('REQ-13: a failed option send after the panel moved on is announced on the 
 test('REQ-13: the failed-send warning survives typing, navigating and a later send, and goes away when dismissed or retried', async () => {
   let fail = true
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, beta] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [], suspendidos: [] }, beta] }),
     responder: () => { if (fail) throw new Error('Orca rechazó el envío.'); return { ok: true } }
   } }) })
   const warning = { type: 'Callout', text: /¿Importamos los datos\?.*Orca rechazó el envío\./ }
@@ -532,7 +533,7 @@ test('REQ-13: the failed-send warning survives typing, navigating and a later se
 
 test('REQ-13: a failed-send warning can be dismissed', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, beta] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [], suspendidos: [] }, beta] }),
     responder: () => { throw new Error('Orca rechazó el envío.') }
   } }) })
   try {
@@ -940,7 +941,7 @@ for (const action of ['option', 'draft', 'resolved']) {
   test('already answered is a dismissible notice after ' + action, async () => {
     const message = 'Ya tenía una respuesta registrada.'
     const ui = await mount(panel, { host: mockHost({ requests: {
-      pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, beta] }),
+      pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [], suspendidos: [] }, beta] }),
       responder: () => ({ ok: false, answered: true, message })
     } }) })
     const draftKey = JSON.stringify(['alpha', first.msg_id])
@@ -981,7 +982,7 @@ for (const outcome of ['success', 'failure', 'answered', 'too long', 'unlabelled
     const ui = await mount(panel, {
       host: mockHost({ requests: {
         pendientes: () => ({ incomplete: false, complete: true, projects: [{
-          ...alpha, questions: outcome === 'conflict' ? [] : ['too long', 'unlabelled'].includes(outcome) ? [item, second] : [item], caidos: [],
+          ...alpha, questions: outcome === 'conflict' ? [] : ['too long', 'unlabelled'].includes(outcome) ? [item, second] : [item], caidos: [], suspendidos: [],
           conflicts: outcome === 'conflict' ? [{ ...item, answers: alpha.conflicts[0].answers }] : []
         }] }),
         responder: (input: ReplyInput) => {
@@ -1085,7 +1086,7 @@ test('F6 F7 F8 F12 F13 F16 F19 refresh chrome, read errors, fallen description, 
     assert.equal(ui.find({ type: 'RelativeTime' })?.props.muted, true)
     assert.ok(ui.find({ type: 'List', label: 'alpha' }))
     const fallen = { type: 'Collapsible', label: 'Pestaña cerrada · 1' }
-    assert.equal(ui.find(fallen)?.props.description, 'Puede ser una pausa tuya o una caída')
+    assert.equal(ui.find(fallen)?.props.description, 'Se cayeron y no están en pausa')
     await ui.toggle(fallen)
     const meta = ui.find({ type: 'Text', text: 'alpha · run_lost · session-1 · claude' })
     assert.equal(meta?.props.muted, true)
@@ -1159,7 +1160,7 @@ test('detail shows the summary before context, and omits it when empty', async (
   const summary = 'Migrar los datos evita mantener dos sistemas.'
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ incomplete: false, complete: true, projects: [
-      { ...alpha, questions: [{ ...first, summary }], conflicts: [], caidos: [] },
+      { ...alpha, questions: [{ ...first, summary }], conflicts: [], caidos: [], suspendidos: [] },
       { ...beta, questions: [{ ...second, summary: '' }] }
     ] })
   } }) })
@@ -1209,7 +1210,7 @@ const a = question('msg_a', '00')
 const b = question('msg_b', '01')
 const c = question('msg_c', '02')
 const snapshot = (questions = [a, b, c]) => ({
-  incomplete: false, complete: true, projects: [{ id: 'demo', name: 'Demo', questions, conflicts: [], caidos: [] }]
+  incomplete: false, complete: true, projects: [{ id: 'demo', name: 'Demo', questions, conflicts: [], caidos: [], suspendidos: [] }]
 })
 const row = (item: typeof a) => ({ type: 'ListItem', text: new RegExp(item.question) })
 const heading = (item: typeof a) => ({ type: 'Heading', text: item.question })
@@ -3128,7 +3129,7 @@ for (const [name, result, warning] of [
 ] as const) {
   test('a late ' + name + ' warning shows below the options without pushing them', async () => {
     const ui = await mount(panel, { host: mockHost({ requests: {
-      pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }, { ...beta, questions: [{ ...second, options: ['a) Hoy'] }] }] }),
+      pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [], suspendidos: [] }, { ...beta, questions: [{ ...second, options: ['a) Hoy'] }] }] }),
       responder: result
     } }) })
     try {
@@ -3203,7 +3204,7 @@ test('REQ-7: Ir a la pestaña stays active while sending, focuses without repeat
   const replies: ReplyInput[] = []
   const focused: string[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [] }] }),
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, conflicts: [], caidos: [], suspendidos: [] }] }),
     responder: input => {
       replies.push(input)
       markRequested()
@@ -3339,7 +3340,7 @@ test('REQ-8: confirmed reply without terminal omits the tab button, and failed s
   }
 })
 
-const reopenHint = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Si lo pausaste, no hagas nada: sale de la lista a los 7 días.'
+const reopenHint = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Sale de la lista a los 7 días.'
 const makeFallen = (run: string, fields: Record<string, unknown> = {}) => ({
   run, msg_id: `msg_${run}`, created_at: first.created_at,
   session: `session-${run}`, profile: 'claude' as const, worktree: `/alpha/${run}`,
@@ -3545,7 +3546,7 @@ test('REQ-3: refresh preserves opening and error states, and removing a row clea
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => {
       if (snapshotMode === 'incomplete-empty') return { incomplete: true, complete: false, projects: [] }
-      if (snapshotMode === 'empty') return { incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', caidos: [] }] }
+      if (snapshotMode === 'empty') return { incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', caidos: [], suspendidos: [] }] }
       const caidos = snapshotMode === 'only-err'
         ? [makeFallen('run_err')]
         : [makeFallen('run_open'), makeFallen('run_err')]
@@ -3665,5 +3666,40 @@ test('a 500 character reply is sent whole but truncated to 90 characters in the 
     await ui.press({ type: 'Button', text: 'Enviar' })
     assert.equal(replies[0]?.body, body)
     assert.ok(ui.find({ type: 'Text', text: 'Enviado a orq-importar: «' + 'x'.repeat(89) + '…»' }))
+  } finally { ui.unmount() }
+})
+
+const suspendedHint = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Sigue en pausa hasta que se la saques desde el supervisor.'
+const suspendedRow = { ...alpha.caidos[0], run: 'run_paused', intent: 'intent/pausado/intent.md', questions: [] }
+
+test('suspended jobs have their own foldable group and reopen like a closed tab', async () => {
+  const requests: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, suspendidos: [suspendedRow] }] }),
+    reabrir: (input: unknown) => { requests.push(input); return { opened: true, focused: true } }
+  } }) })
+  try {
+    const group = { type: 'Collapsible', label: 'Suspendido · 1' }
+    assert.equal(ui.find(group)?.props.open, false)
+    assert.equal(ui.find({ type: 'Collapsible', label: /^Pestaña cerrada/ }), null)
+    await ui.toggle(group)
+    assert.ok(ui.find({ type: 'Text', text: suspendedHint }))
+    await ui.press({ type: 'ListItem', text: /^pausado/ })
+    assert.deepEqual(requests, [{ project: empty.id, run: 'run_paused' }])
+    assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
+test('a blocked suspended job cannot be pressed and keeps its state when the group folds apart', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha,
+      suspendidos: [{ ...suspendedRow, blocked: 'sin_sesion' as const }] }] })
+  } }) })
+  try {
+    await ui.toggle({ type: 'Collapsible', label: 'Suspendido · 1' })
+    assert.equal(ui.find({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })?.props.open, false)
+    assert.equal(ui.find({ type: 'ListItem', text: /^pausado/ })?.props.disabled, true)
+    assert.ok(ui.find({ type: 'Text', text: /no quedó guardada su sesión/ }))
+    assert.equal(ui.find({ type: 'Text', text: suspendedHint }), null)
   } finally { ui.unmount() }
 })

@@ -30,7 +30,8 @@ function findFallen(view: Snapshot, project: string, run: string) {
   if (view.incomplete || !row || row.error) {
     throw new SourceError('leer estado', 'project_read_failed', 'No se pudo comprobar el estado del trabajo. Actualizá (⟳) y probá de nuevo.')
   }
-  return row.caidos.find(item => item.run === run)
+  // Pausing or unpausing between two reads moves the job to the other list.
+  return [...row.caidos, ...row.suspendidos].find(item => item.run === run)
 }
 
 const noLongerFallen = () => new SourceError('verificar trabajo', 'not_fallen', 'Este trabajo cambió desde la última lectura. Actualizá (⟳).')

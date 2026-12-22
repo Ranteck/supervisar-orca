@@ -511,6 +511,14 @@ print(pathlib.Path("estado.json").read_text())
         options_text: '1) sí · 2) no', recommended: null, context: '', terminal: null
       }]
     }])
+    assert.deepEqual(view.projects[0].suspendidos, [{
+      run: 'run_paused', msg_id: 'msg_alta_paused', created_at: '2026-11-01T11:00:00Z', session: 'session-2',
+      profile: 'claude', worktree: '/alpha/paused', status: null, intent: 'intent/paused/intent.md',
+      effort: 'high', blocked: 'sin_conversacion', questions: []
+    }])
+    // beta's report predates the field.
+    assert.deepEqual(view.projects[2].suspendidos, [])
+    assert.ok(first.logs.some(line => line.includes('panel.refresh') && line.includes('"suspendidos":1')))
     assert.equal(JSON.stringify(view).includes('mensaje ajeno'), false)
     assert.ok(view.projects[1].error)
     assert.match(view.projects[1].error, /estado.*7/i)

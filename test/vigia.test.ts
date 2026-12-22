@@ -40,6 +40,11 @@ for (const fixture of cases) {
   })
 }
 
+test('a suspended job is not reported as fallen', () => {
+  const paused = { ...project, suspendidos: [caido] }
+  assert.deepEqual(evaluar({ projects: [paused], mail: [], thresholdMs: 900_000 }, now, new Set()), [])
+})
+
 test('uses the latest registration when a live tab changes supervisor', () => {
   const alta = { ...message, kind: 'alta' as const, run: 'run_orq', intent: 'intent/feature/intent.md' }
   const mail = [{ ...alta, to: 'run:run_old' }, { ...alta, id: 'msg_latest', at: past + 1 }]

@@ -20,6 +20,7 @@ const loading = atom(false)
 const error = atom('')
 const readAt = atom<number | null>(null)
 const fallenOpen = atom(false)
+const suspendedOpen = atom(false)
 type FallenBlocked = NonNullable<PanelFallen['blocked']>
 type FallenState = { opening?: boolean; error?: string; errorTone?: Tone; info?: string }
 const fallenStates = atom<Record<string, FallenState>>({})
@@ -32,7 +33,9 @@ const fallenBlockedText: Record<FallenBlocked, string> = {
   sin_perfil: 'No se puede reabrir desde acá: no se sabe con qué perfil corría. Pedile al supervisor que lo retome.',
   sin_conversacion: 'No se puede reabrir desde acá: su conversación ya no está en el disco. Pedile al supervisor que lo retome.'
 }
-const FALLEN_REOPEN_HINT = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Si lo pausaste, no hagas nada: sale de la lista a los 7 días.'
+const FALLEN_REOPEN_HINT = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Sale de la lista a los 7 días.'
+const SUSPENDED_REOPEN_HINT = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Sigue en pausa hasta que se la saques desde el supervisor.'
+const reopenable = (project: ProjectView) => [...project.caidos, ...project.suspendidos]
 const settingsOpen = atom(false)
 const channelsBusy = atom(false)
 const channelsError = atom('')
@@ -152,7 +155,7 @@ async function refresh(signal: AbortSignal, requested = false) {
         const keys = Object.keys(previous)
         if (keys.length === 0) return previous
         const live = new Set(snapshot.projects.flatMap(project =>
-          project.caidos.map(item => fallenKey(project.id, item.run))
+          reopenable(project).map(item => fallenKey(project.id, item.run))
         ))
         const presentProjects = new Set(snapshot.projects.map(project => project.id))
         let changed = false
@@ -683,7 +686,7 @@ async function reopenFallen(project: ProjectView, item: PanelFallen) {
     }))
   } finally {
     openingFallen.delete(key)
-    if (!read(view)?.projects.some(project => project.caidos.some(item => fallenKey(project.id, item.run) === key))) {
+    if (!read(view)?.projects.some(project => reopenable(project).some(item => fallenKey(project.id, item.run) === key))) {
       update(fallenStates, previous => {
         const next = { ...previous }
         delete next[key]
@@ -693,7 +696,7 @@ async function reopenFallen(project: ProjectView, item: PanelFallen) {
   }
 }
 
-function FallenRow({ project, item }: { project: ProjectView; item: PanelFallen }) {
+function FallenRow({ project, item, hint }: { project: ProjectView; item: PanelFallen; hint: string }) {
   const blocked = item.blocked ? fallenBlockedText[item.blocked] : null
   const state = read(fallenStates)[fallenKey(project.id, item.run)]
   const name = item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name
@@ -711,7 +714,7 @@ function FallenRow({ project, item }: { project: ProjectView; item: PanelFallen 
               </Text>
               {state.errorTone !== 'warning' && <Text muted size="sm">Tocá para reintentar.</Text>}
             </Stack>
-              : <Text>{FALLEN_REOPEN_HINT}</Text>}
+              : <Text>{hint}</Text>}
       {Boolean(item.questions?.length) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
       {(item.questions ?? []).map(question => <Text key={question.msg_id}>{withoutReplacement(question.question)}</Text>)}
       <Text muted size="sm">
@@ -979,6 +982,7 @@ export default function Panel() {
   const folded = readFoldedProjects()
   const expanded = expandedEntries(entries, folded)
   const fallen = projects.flatMap(project => project.caidos.map((item: PanelFallen) => ({ project, item })))
+  const suspended = projects.flatMap(project => project.suspendidos.map((item: PanelFallen) => ({ project, item })))
   const selectedId = currentSelectedId()
   const index = expanded.findIndex(entry => entry.id === selectedId)
   if (index !== -1) return <Detail entries={expanded} index={index} />
@@ -1044,11 +1048,19 @@ export default function Panel() {
       </Collapsible>
     })}
     {fallen.length > 0 && <Collapsible title={'Pestaña cerrada · ' + fallen.length}
-      description="Puede ser una pausa tuya o una caída"
+      description="Se cayeron y no están en pausa"
       open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>
       {read(fallenOpen) && <List label="Trabajos con pestaña cerrada">
         {fallen.map(({ project, item }) =>
-          <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} />
+          <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} hint={FALLEN_REOPEN_HINT} />
+        )}
+      </List>}
+    </Collapsible>}
+    {suspended.length > 0 && <Collapsible title={'Suspendido · ' + suspended.length}
+      open={read(suspendedOpen)} onChange={open => { set(notice, null); set(suspendedOpen, open) }}>
+      {read(suspendedOpen) && <List label="Trabajos suspendidos">
+        {suspended.map(({ project, item }) =>
+          <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} hint={SUSPENDED_REOPEN_HINT} />
         )}
       </List>}
     </Collapsible>}

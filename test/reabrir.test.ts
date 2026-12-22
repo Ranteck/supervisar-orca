@@ -28,7 +28,7 @@ async function setup() {
   const row = { run: 'run_lost', msg_id: 'msg_alta', created_at: '2026-12-22T00:00:00Z',
     session: 'session-1', profile: 'claude', worktree: lost, status: 'inactive',
     intent: 'intent/lost/intent.md', effort: 'medium', questions: [] }
-  const report = { questions: [], conflicts: [], caidos: [row] }
+  const report = { questions: [], conflicts: [], caidos: [row], suspendidos: [] as (typeof row)[] }
   const workspaces = [
     { id: 'main', projectId: 'alpha', hostId: 'local', path: root, kind: 'worktree', name: 'main', branch: 'main' },
     { id: 'lost', projectId: 'alpha', hostId: 'local', path: lost, kind: 'worktree', name: 'lost', branch: 'feat/lost' }
@@ -452,4 +452,31 @@ test('reopening a live session schedules the read that brings its questions back
     const view = await env.worker.request('pendientes')
     assert.deepEqual(view.projects[0].questions.map(item => item.msg_id), ['msg_q1'])
   } finally { mock.timers.reset() }
+}))
+
+const suspend = (env: { report: { caidos: unknown[]; suspendidos: unknown[] } }) => {
+  env.report.suspendidos.push(...env.report.caidos.splice(0))
+}
+
+test('a suspended job reopens and leaves its list', () => fixture(async env => {
+  suspend(env)
+  assert.equal((await env.worker.request('pendientes')).projects[0].suspendidos.length, 1)
+  assert.deepEqual(await env.reopen(), { opened: true, focused: true })
+  assert.equal(env.created.length, 1)
+  assert.equal((await env.worker.request('pendientes')).projects[0].suspendidos.length, 0)
+}))
+
+test('a job paused between the two reads is still reopenable', () => fixture(async env => {
+  await env.worker.request('pendientes')
+  suspend(env)
+  assert.deepEqual(await env.reopen(), { opened: true, focused: true })
+  assert.equal(env.created.length, 1)
+}))
+
+test('a suspended job keeps the same blocks', () => fixture(async env => {
+  suspend(env)
+  Object.assign(env.report, { nivel: 'segundo-plano' })
+  await assert.rejects(env.reopen(), /segundo plano/)
+  assert.equal((await env.worker.request('pendientes', { refresh: true })).projects[0].suspendidos[0].blocked, 'segundo_plano')
+  assert.equal(env.created.length, 0)
 }))

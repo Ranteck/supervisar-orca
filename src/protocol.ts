@@ -45,6 +45,7 @@ export type ProjectView = {
   questions: Question[]
   conflicts: Conflict[]
   caidos: Fallen[]
+  suspendidos: Fallen[]
   error?: string
 }
 

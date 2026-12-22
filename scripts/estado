@@ -1005,7 +1005,7 @@ def _snapshot(executor, pregunta=None):
         "nivel": nivel, "pausados": sorted(paused_slugs),
         # The panel only reads this JSON: without it, unreadable control files look like plain focus.
         "control_ilegible": bool(nivel_code or pausas_code),
-        "orchestrators": [], "sessions": [], "caidos": [], "duplicates_and_blocks": [],
+        "orchestrators": [], "sessions": [], "caidos": [], "suspendidos": [], "duplicates_and_blocks": [],
         "notices": [], "undelivered_notices": undelivered_notices,
         "close_candidates": [], "unarchived_features": [],
     }
@@ -1053,18 +1053,20 @@ def _snapshot(executor, pregunta=None):
             )
             if verified_close:
                 excluded_runs[run_id] = "closed"
-            elif paused:
-                pass  # Un intent pausado no se marca como caído y conserva sus preguntas abiertas.
             # A newer alta may be a resume; only its own registration can diagnose a fall.
-            elif latest_alta[run_id] == alta and (
+            elif latest_alta[run_id] == alta and (paused or
                 datetime.fromisoformat(alta["created_at"].replace("Z", "+00:00")) > fall_cutoff
             ):
-                fallen[run_id] = []
-                report["caidos"].append(dict(run=run_id, intent=intent, msg_id=alta["id"],
-                                             created_at=alta["created_at"], questions=fallen[run_id],
-                                             session=session, profile=profile, worktree=str(path), effort=effort,
-                                             status=tree.get("status") if tree else None))
-            else:
+                row = dict(run=run_id, intent=intent, msg_id=alta["id"], created_at=alta["created_at"],
+                           questions=[], session=session, profile=profile, worktree=str(path), effort=effort,
+                           status=tree.get("status") if tree else None)
+                # Un intent pausado no está caído: sus preguntas siguen abiertas en la lista común.
+                if paused:
+                    report["suspendidos"].append(row)
+                else:
+                    fallen[run_id] = row["questions"]
+                    report["caidos"].append(row)
+            elif not paused:
                 excluded_runs[run_id] = "fallen"
         if pregunta is not None:
             continue
@@ -1276,6 +1278,7 @@ def main():
     event.update(outcome="degraded" if degraded else "success", nivel=report["nivel"],
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
                  conflicts=len(report["conflicts"]), caidos=len(report["caidos"]),
+                 suspendidos=len(report["suspendidos"]),
                  unreadable_notices=unreadable,
                  undelivered_notices=len(report["undelivered_notices"]))
     if unreadable:

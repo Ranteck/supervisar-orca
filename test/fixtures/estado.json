@@ -17,6 +17,11 @@
         ],
         "body": "mensaje ajeno" }
     ],
+    "suspendidos": [
+      { "run": "run_paused", "msg_id": "msg_alta_paused", "created_at": "2026-11-01T11:00:00Z",
+        "session": "session-2", "profile": "claude", "worktree": "/alpha/paused", "status": null,
+        "intent": "intent/paused/intent.md", "questions": [], "body": "mensaje ajeno" }
+    ],
     "notices": [{"subject":"idea de un mensaje ajeno"}]
   },
   "beta": {

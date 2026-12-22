@@ -9,7 +9,7 @@ const question = (msg_id: string, fields: Partial<Question>): Question => ({
   options_text: '', recommended: null, context: '', terminal: 'term_demo', ...fields
 })
 const project = (id: string, fields: Partial<ProjectView>): ProjectView =>
-  ({ id, name: id, questions: [], conflicts: [], caidos: [], ...fields })
+  ({ id, name: id, questions: [], conflicts: [], caidos: [], suspendidos: [], ...fields })
 const snapshot = (...projects: ProjectView[]): Snapshot => ({
   projects, incomplete: false, complete: true, channels: { kind: 'ok', activos: { panel: { id: 'panel', desdeMs: 0, anteriores: 'no', por: 'menu' } }, legacyWritten: false, entrega: {}, pendientes: [] }, bot: { stale: [], pending: [] }
 })
@@ -128,6 +128,8 @@ export default defineCheck({
   },
   'caido-reabrir': { requests: { pendientes: snapshot(project('alpha', { caidos: [caido] })) } },
   'caido-bloqueado': { requests: { pendientes: snapshot(project('alpha', { caidos: [caidoBloqueado] })) } },
+  'suspendido-reabrir': { requests: { pendientes: snapshot(project('alpha', { suspendidos: [caido] })) } },
+  'suspendido-bloqueado': { requests: { pendientes: snapshot(project('alpha', { suspendidos: [caidoBloqueado] })) } },
   'cerrada-afuera': {
     requests: { pendientes: lista },
     persisted: {

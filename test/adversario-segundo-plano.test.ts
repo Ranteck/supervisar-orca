@@ -84,8 +84,10 @@ test('invalid level must not reopen', () => run({ nivel: 'segundo plano\n' }, as
 test('unreadable level must not reopen', () => run({ nivel: 'segundo-plano\n', chmod: true }, async e => {
   await e.reopen().catch(() => {}); assert.equal(e.created.length, 0, e.created[0]?.command)
 }))
-test('paused in foco not reopenable', () => run({ nivel: 'foco\n', pausas: 'lost\n' }, async e => {
-  assert.equal((await row(e)).caidos.length, 0); await assert.rejects(e.reopen()); assert.equal(e.created.length, 0)
+test('paused in foco is suspended, not fallen, and reopens', () => run({ nivel: 'foco\n', pausas: 'lost\n' }, async e => {
+  const project = await row(e)
+  assert.equal(project.caidos.length, 0); assert.equal(project.suspendidos.length, 1)
+  await e.reopen(); assert.equal(e.created.length, 1)
 }))
 test('unreadable pauses must not reopen paused intent', () => run({ nivel: 'foco\n', pausas: 'lost\nmal slug\n' }, async e => {
   await e.reopen().catch(() => {}); assert.equal(e.created.length, 0)
