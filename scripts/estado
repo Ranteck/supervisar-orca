@@ -1003,6 +1003,8 @@ def _snapshot(executor, pregunta=None):
     report = {
         "project": root.name, "as_of": stamp,
         "nivel": nivel, "pausados": sorted(paused_slugs),
+        # The panel only reads this JSON: without it, unreadable control files look like plain focus.
+        "control_ilegible": bool(nivel_code or pausas_code),
         "orchestrators": [], "sessions": [], "caidos": [], "duplicates_and_blocks": [],
         "notices": [], "undelivered_notices": undelivered_notices,
         "close_candidates": [], "unarchived_features": [],
