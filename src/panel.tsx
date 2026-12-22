@@ -410,11 +410,11 @@ function Notice({ placement }: { placement?: 'above' | 'below' }) {
   }
   return <Callout tone={current.tone} title={current.title}>
     {terminal ? <Stack gap="xs">
-      <Text>{current.text}</Text>
+      <Box direction="row" align="center" gap="xs" minWidth={0}>
+        <Box grow minWidth={0}><Text>{current.text}</Text></Box>
+        <IconButton icon="terminal" label="Ir a la pestaña contestada" variant="ghost" onPress={focus} />
+      </Box>
       {current.tabError && <Callout tone="danger" title="No se pudo ir a la pestaña"><Text>{current.tabError}</Text></Callout>}
-      <Row justify="end">
-        <Button size="sm" icon="terminal" variant="ghost" onPress={focus}>Ir a la pestaña contestada</Button>
-      </Row>
     </Stack> : <Text>{current.text}</Text>}
   </Callout>
 }

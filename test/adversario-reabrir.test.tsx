@@ -81,7 +81,7 @@ test('confirmed reply omits a tab that closed while reply was in flight', async 
     await Promise.all(pending)
     const notice = ui.find({ type: 'Callout', text: /Enviado a orq-uno/ })
     assert.ok(notice)
-    assert.equal(notice.text.includes('Ir a la pestaña contestada'), false)
+    assert.equal(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }), null)
   } finally {
     resolve?.({ ok: true })
     await Promise.allSettled(pending)

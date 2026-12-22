@@ -165,7 +165,8 @@ test('reply advances and numbers only expanded questions, then dismissing the la
     await ui.press({ type: 'ListItem', text: /¿Empezamos el backup\?/ })
     await ui.press({ type: 'ListItem', text: 'a) CSV' })
     assert.ok(ui.find({ type: 'Heading', text: finish.question }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «a) CSV» Ir a la pestaña contestada' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «a) CSV»' })?.props.tone, 'success')
+    assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
     assert.ok(ui.find({ type: 'Text', text: '1 / 1' }))
     await ui.press({ type: 'Button', text: 'Ya resuelta' })
     await ui.press({ type: 'Button', text: 'Sacar sin avisar' })
@@ -238,7 +239,8 @@ test('REQ-7: replying to the last question of a project skips folded groups and 
       await ui.press({ type: 'ListItem', text: /¿Terminamos la importación\?/ })
       await ui.press({ type: 'ListItem', text: 'a) CSV' })
       assert.ok(ui.find({ type: 'Heading', text: followUp.question }), `Expected gamma with beta created at ${foldedAt}`)
-      assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «a) CSV» Ir a la pestaña contestada' })?.props.tone, 'success')
+      assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «a) CSV»' })?.props.tone, 'success')
+      assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
     } finally { ui.unmount() }
   }
 })
@@ -264,7 +266,8 @@ test('REQ-7: replying from the bot notice returns to the list when every project
     await ui.press({ type: 'ListItem', text: 'a) CSV' })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
     assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 1' })?.props.open, false)
-    assert.equal(ui.find({ type: 'Callout', text: /^Listo Enviado a orq-importar: «a\) CSV» Ir a la pestaña contestada$/ })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: /^Listo Enviado a orq-importar: «a\) CSV»$/ })?.props.tone, 'success')
+    assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
   } finally { ui.unmount() }
 })
 
@@ -416,7 +419,8 @@ test('shows a failed option send and retries when touched again', async () => {
     await ui.press(option)
     assert.deepEqual(replies, [reply, reply])
     assert.equal(ui.find(failure), null)
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a la pestaña contestada' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON»' })?.props.tone, 'success')
+    assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
   } finally {
     ui.unmount()
   }
@@ -470,7 +474,8 @@ test('REQ-8: a successful option send after the panel moved on shows a success n
     await ui.press(firstRow)
     await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
     assert.ok(ui.find({ type: 'Heading', text: '¿Cuándo hacemos backup?' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a la pestaña contestada' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON»' })?.props.tone, 'success')
+    assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
   } finally {
     ui.unmount()
   }
@@ -916,7 +921,8 @@ test('F27 confirms a sent reply and a resolved question on the next screen until
   try {
     await ui.press(firstRow)
     await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
-    const sentNotice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a la pestaña contestada' })
+    const sentNotice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON»' })
+    assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
     assert.equal(sentNotice?.props.tone, 'success')
     assert.ok(ui.find({ type: 'Heading', text: '¿Mostramos el aviso?' }))
     await ui.press(nextButton)
@@ -1764,12 +1770,14 @@ test('REQ-2 keeps the success notice after an automatic advance and on the list 
   try {
     await ui.press({ type: 'ListItem', text: /Primera/ })
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-demo: «a) Sí» Ir a la pestaña contestada' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-demo: «a) Sí»' })?.props.tone, 'success')
+    assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
 
     now += 1000
     await ui.press({ type: 'ListItem', text: 'b) No' })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-beta: «b) No» Ir a la pestaña contestada' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-beta: «b) No»' })?.props.tone, 'success')
+    assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
     assert.equal(replies.length, 2)
   } finally {
     Date.now = realNow
@@ -2451,7 +2459,8 @@ test('REQ-12 orders project groups by oldest question and updates next item and 
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
     assert.ok(ui.find({ type: 'Heading', text: 'Única beta' }))
     assert.ok(ui.find({ text: '1 / 2' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-alpha: «a) Sí» Ir a la pestaña contestada' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-alpha: «a) Sí»' })?.props.tone, 'success')
+    assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
   } finally {
     ui.unmount()
   }
@@ -2777,12 +2786,14 @@ test('REQ-11 (B): closing the auto-advanced question without draft appends the c
     await ui.press({ type: 'ListItem', text: /¿Primera\?/ })
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
     assert.ok(ui.find({ type: 'Heading', text: '¿Segunda?' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí» Ir a la pestaña contestada' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí»' })?.props.tone, 'success')
+    assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
 
     questions = []
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí». La pregunta de orq-dos se cerró en otro lado. Ir a la pestaña contestada' }))
+    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí». La pregunta de orq-dos se cerró en otro lado.' }))
+    assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
   } finally {
     ui.unmount()
   }
@@ -3258,13 +3269,13 @@ test('REQ-8: after auto-advance confirmation shows Enviado a below the options w
     assert.ok(callout)
     assert.equal(callout.props.tone, 'success')
     assert.equal(callout.props.title, 'Listo')
-    assert.ok(callout.text.includes('Ir a la pestaña contestada'))
+    assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
 
     const serialized = JSON.stringify(ui.tree())
     assert.ok(serialized.indexOf('Opciones: elegir una la envía') < serialized.indexOf('Enviado a orq-uno'), 'Notice must render below the options')
 
     assert.equal(ui.findAll(tab).length, 1)
-    await ui.press({ type: 'Button', text: 'Ir a la pestaña contestada' })
+    await ui.press({ type: 'IconButton', label: 'Ir a la pestaña contestada' })
     assert.deepEqual(focused, ['term_one'])
     assert.equal(replies.length, 1)
   } finally {
@@ -3272,6 +3283,27 @@ test('REQ-8: after auto-advance confirmation shows Enviado a below the options w
     await sending
     ui.unmount()
   }
+})
+
+test('reply confirmation uses a compact terminal icon and focuses the answered tab', async () => {
+  const focused: string[] = []
+  const question = { ...first, orchestrator: 'orq-migracion-historica-de-facturacion-y-contabilidad' }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [question] }] }),
+    responder: () => ({ ok: true }),
+    'ir-a-pestana': ({ terminal }) => { focused.push(terminal); return { focused: true } }
+  } }) })
+  try {
+    await ui.press(firstRow)
+    await ui.press({ type: 'ListItem', text: /^a\) CSV/ })
+    assert.ok(ui.find({ type: 'Callout', text: /Enviado a orq-migracion-historica/ }))
+    const icon = { type: 'IconButton', label: 'Ir a la pestaña contestada' }
+    assert.equal(ui.find(icon)?.props.icon, 'terminal')
+    assert.equal(ui.find(icon)?.props.variant, 'ghost')
+    assert.equal(ui.find({ type: 'Button', text: 'Ir a la pestaña contestada' }), null)
+    await ui.press(icon)
+    assert.deepEqual(focused, ['term_orq'])
+  } finally { ui.unmount() }
 })
 
 test('REQ-8: confirmed reply without terminal omits the tab button, and failed send shows no success notice', async () => {
@@ -3286,7 +3318,7 @@ test('REQ-8: confirmed reply without terminal omits the tab button, and failed s
     await ui.press({ type: 'ListItem', text: /^a\) CSV/ })
     const callout = ui.find({ type: 'Callout', text: /Enviado a orq-uno: «a\) CSV»/ })
     assert.ok(callout)
-    assert.equal(callout.text.includes('Ir a la pestaña contestada'), false)
+    assert.equal(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }), null)
     assert.equal(ui.findAll(tab).length, 1)
   } finally {
     ui.unmount()
@@ -3602,13 +3634,13 @@ for (const during of [false, true]) {
       await new Promise<void>(resolve => setImmediate(resolve))
       if (!during) await sending
       if (!during) {
-        focusing = ui.press({ type: 'Button', text: 'Ir a la pestaña contestada' })
+        focusing = ui.press({ type: 'IconButton', label: 'Ir a la pestaña contestada' })
         await new Promise<void>(resolve => setImmediate(resolve))
       }
       finishFocus({ focused: false })
       await Promise.all([focusing, sending])
       assert.ok(ui.find({ type: 'Callout', text: /Enviado a/ }))
-      assert.ok(ui.find({ type: 'Button', text: 'Ir a la pestaña contestada' }))
+      assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
       assert.ok(ui.find({ type: 'Callout', text: /No se pudo enfocar la pestaña/ }))
     } finally {
       finishFocus?.({ focused: false })
