@@ -32,7 +32,7 @@ const fallenBlockedText: Record<FallenBlocked, string> = {
   sin_perfil: 'No se puede reabrir desde acá: no se sabe con qué perfil corría. Pedile al supervisor que lo retome.',
   sin_conversacion: 'No se puede reabrir desde acá: su conversación ya no está en el disco. Pedile al supervisor que lo retome.'
 }
-const FALLEN_REOPEN_HINT = 'Tocá para abrirla: si quedó dormida la despierta, y si no la reabre. Retoma el trabajo sola y gasta cuota. Si lo pausaste, no hagas nada: sale de la lista a los 7 días.'
+const FALLEN_REOPEN_HINT = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Si lo pausaste, no hagas nada: sale de la lista a los 7 días.'
 const settingsOpen = atom(false)
 const channelsBusy = atom(false)
 const channelsError = atom('')

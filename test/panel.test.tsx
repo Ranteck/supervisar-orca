@@ -3339,7 +3339,7 @@ test('REQ-8: confirmed reply without terminal omits the tab button, and failed s
   }
 })
 
-const reopenHint = 'Tocá para abrirla: si quedó dormida la despierta, y si no la reabre. Retoma el trabajo sola y gasta cuota. Si lo pausaste, no hagas nada: sale de la lista a los 7 días.'
+const reopenHint = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Si lo pausaste, no hagas nada: sale de la lista a los 7 días.'
 const makeFallen = (run: string, fields: Record<string, unknown> = {}) => ({
   run, msg_id: `msg_${run}`, created_at: first.created_at,
   session: `session-${run}`, profile: 'claude' as const, worktree: `/alpha/${run}`,
