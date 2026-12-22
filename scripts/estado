@@ -97,7 +97,7 @@ def _orca_result(args, operation, *, missing_run):
 
 
 def order(row):
-    return row["created_at"], row["id"]
+    return row["created_at"], row.get("sequence", 0), row["id"]
 
 
 def inbox():
