@@ -730,7 +730,14 @@ def is_intent_paused(intent, project, paused_slugs):
     return False
 
 
-def read_undelivered_notices(project_name):
+GUARDIA_STALE_SECONDS = 600
+
+
+def _validar_lista_str(val):
+    return isinstance(val, list) and all(isinstance(item, str) for item in val)
+
+
+def read_undelivered_notices(project_name, common_dir=None, root_dir=None):
     control_dir = control_base()
     text, code = _read_state_file(control_dir / "guardia.json", 1_048_576, "invalid_guardia")
     if code == "missing":
@@ -746,16 +753,37 @@ def read_undelivered_notices(project_name):
     raw = payload.get("avisos_sin_entregar", [])
     if not isinstance(raw, list):
         return [], "invalid_guardia"
+    common_resolved = str(Path(common_dir).resolve()) if common_dir else None
+    root_resolved = str(Path(root_dir).resolve()) if root_dir else None
     notices = []
     for row in raw:
         if not isinstance(row, dict) or not isinstance(row.get("message"), str) or not row["message"].strip():
             return [], "invalid_guardia"
         projects = row.get("projects")
-        if projects is not None:
-            if not isinstance(projects, list) or any(not isinstance(p, str) for p in projects):
-                return [], "invalid_guardia"
-            if projects and project_name not in projects:
+        if projects is not None and not _validar_lista_str(projects):
+            return [], "invalid_guardia"
+        common_dirs = row.get("common_dirs")
+        if common_dirs is not None and not _validar_lista_str(common_dirs):
+            return [], "invalid_guardia"
+        project_paths = row.get("project_paths")
+        if project_paths is not None and not _validar_lista_str(project_paths):
+            return [], "invalid_guardia"
+
+        has_identity = bool(common_dirs) or bool(project_paths)
+        if has_identity and (common_resolved or root_resolved):
+            matched = False
+            if common_dirs and common_resolved:
+                resolved_commons = {str(Path(d).resolve()) for d in common_dirs if d}
+                if common_resolved in resolved_commons:
+                    matched = True
+            if not matched and project_paths and root_resolved:
+                resolved_paths = {str(Path(p).resolve()) for p in project_paths if p}
+                if root_resolved in resolved_paths:
+                    matched = True
+            if not matched:
                 continue
+        elif projects and project_name not in projects:
+            continue
         item = {
             "id": row.get("id") if isinstance(row.get("id"), str) else "",
             "kind": row.get("kind") if isinstance(row.get("kind"), str) else "",
@@ -765,6 +793,9 @@ def read_undelivered_notices(project_name):
             "failed_at": row.get("failed_at") if isinstance(row.get("failed_at"), str) else "",
         }
         notices.append(item)
+    updated_at = _parse_utc(payload.get("updated_at"))
+    if updated_at is None or (_ahora_utc() - updated_at).total_seconds() > GUARDIA_STALE_SECONDS:
+        return notices, "stale_guardia"
     return notices, None
 
 
@@ -930,7 +961,7 @@ def snapshot():
     stamp = messages[-1]["created_at"] if messages else None
     nivel, nivel_code = read_level(common)
     paused_slugs, pausas_code = read_paused(common)
-    undelivered_notices, guardia_code = read_undelivered_notices(root.name)
+    undelivered_notices, guardia_code = read_undelivered_notices(root.name, common_dir=common, root_dir=root)
     pilot_msg, pilot_payload, pilot_code = read_pilot_notice(common, messages)
     pilot_notice_info = (common / "supervisar/piloto-aviso", pilot_msg, pilot_payload) if pilot_msg else None
     report = {
@@ -1063,7 +1094,9 @@ def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot
         state_parts.append(f"Pausados: {', '.join(report['pausados'])}")
     if pausas_code:
         state_parts.append("aviso: pausas ilegibles")
-    if guardia_code:
+    if guardia_code == "stale_guardia":
+        state_parts.append("aviso: guardia desactualizada (sin correr hace más de 10 min)")
+    elif guardia_code:
         state_parts.append("aviso: estado de guardia ilegible")
     if pilot_code == "unwritable_piloto_aviso":
         state_parts.append("aviso: no se pudo guardar piloto-aviso")
