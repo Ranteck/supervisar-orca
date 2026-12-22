@@ -1,0 +1,157 @@
+import { randomUUID } from 'node:crypto'
+import type { OrcaWorkerApi } from 'orca/worker'
+import { directoryExists, identifier, quote, record, reopenBlocked, SourceError } from './fuentes'
+import type { Fallen, Snapshot } from './protocol'
+
+type Result = { opened: boolean; focused: boolean }
+
+const blockedMessages = {
+  sin_sesion: 'El trabajo no tiene sesión guardada.',
+  sin_perfil: 'El trabajo no tiene perfil guardado.',
+  sin_conversacion: 'No se encontró la conversación guardada.'
+}
+
+function validate(input: unknown) {
+  try {
+    const raw = record(input)
+    if (Object.keys(raw).some(key => key !== 'project' && key !== 'run') ||
+        typeof raw.project !== 'string' || !raw.project.length || raw.project.length > 200 ||
+        /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(raw.project)) throw new TypeError('project')
+    return { project: raw.project, run: identifier(raw.run, /^run_./) }
+  } catch (cause) {
+    throw new SourceError('validar reapertura', 'invalid_input', 'Los datos del trabajo no son válidos.', cause)
+  }
+}
+
+function findFallen(view: Snapshot, project: string, run: string) {
+  const row = view.projects.find(item => item.id === project)
+  if (view.incomplete || !row || row.error) {
+    throw new SourceError('leer estado', 'project_read_failed', 'No se pudo comprobar el estado del trabajo.')
+  }
+  return row.caidos.find(item => item.run === run)
+}
+
+const noLongerFallen = () => new SourceError('verificar trabajo', 'not_fallen', 'El trabajo ya no está caído.')
+
+export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, refresh: () => Promise<Snapshot>) {
+  const pending = new Map<string, Promise<Result>>()
+  const sessions = new Map<string, Promise<Result>>()
+  const remembered = new Map<string, { workspaceId: string; terminalId: string }>()
+  const rows = new Map<string, Fallen>()
+  // Serialize different rows too: a session can have more than one fallen run.
+  let queue: Promise<unknown> = Promise.resolve()
+
+  async function open(project: string, run: string, key: string): Promise<Result> {
+    const id = randomUUID()
+    let operation = 'leer estado'
+    let opened = false
+    let focused = false
+    let fallback_directory = false
+    try {
+      const fallen = findFallen(await current(), project, run) ?? rows.get(key)
+      if (!fallen) throw noLongerFallen()
+      const blocked = reopenBlocked(fallen.session, fallen.profile)
+      if (blocked) throw new SourceError('verificar conversación', blocked, blockedMessages[blocked])
+      const session = fallen.session!
+      const profile = fallen.profile!
+      rows.set(key, fallen)
+
+      const existing = sessions.get(session)
+      if (existing) return existing
+      const work = queue.then(async () => {
+        operation = 'project.list'
+        const projects = await orca.host.call('project.list', {})
+        const local = projects.projects.find(item => item.id === project && item.hostId === 'local' && item.kind === 'git')
+        if (projects.truncated || !local) throw new SourceError(operation, 'project_unavailable', 'No se pudo localizar el proyecto local.')
+        operation = 'workspace.list'
+        const listed = await orca.host.call('workspace.list', {})
+        if (listed.truncated) throw new SourceError(operation, 'truncated', 'No se pudieron listar todos los workspaces del proyecto.')
+        const workspaces = listed.workspaces.filter(item =>
+          (item.hostId === 'local' || (item.hostId === null && item.kind === 'folder' && item.path === local.path)) &&
+          (item.projectId === project || item.path === local.path))
+        if (!workspaces.length) throw new SourceError(operation, 'no_workspace', 'No hay un workspace local para reabrir el trabajo.')
+
+        async function liveTerminal() {
+          operation = 'agents.list'
+          const agents = await Promise.all(workspaces.map(workspace =>
+            orca.host.call('agents.list', { workspaceId: workspace.id })))
+          const matching = agents.flatMap(result => result.agents).filter(agent => agent.sessionId === session)
+          const terminal = matching.find(agent => agent.terminalId)?.terminalId
+          if (terminal) return terminal
+          if (matching.length) throw new SourceError(operation, 'session_without_terminal', 'La sesión ya está activa, pero Orca no identificó su pestaña.')
+          const previous = remembered.get(session)
+          if (previous && !listed.workspaces.some(workspace => workspace.id === previous.workspaceId)) {
+            remembered.delete(session)
+            return undefined
+          }
+          if (previous) {
+            operation = 'terminal.list'
+            const result = await orca.host.call('terminal.list', { workspaceId: previous.workspaceId })
+            if (result.terminals.some(item => item.id === previous.terminalId)) return previous.terminalId
+            if (result.truncated) throw new SourceError(operation, 'truncated', 'No se pudieron listar todas las pestañas del workspace.')
+            remembered.delete(session)
+          }
+        }
+
+        let terminalId = await liveTerminal()
+        if (!terminalId) {
+          operation = 'leer estado'
+          const fresh = findFallen(await refresh(), project, run)
+          if (!fresh || fresh.session !== session || fresh.profile !== profile) throw noLongerFallen()
+          const freshBlocked = reopenBlocked(fresh.session, fresh.profile)
+          if (freshBlocked) throw new SourceError('verificar conversación', freshBlocked, blockedMessages[freshBlocked])
+          terminalId = await liveTerminal()
+          if (!terminalId) {
+            fallback_directory = !directoryExists(fresh.worktree)
+            const directory = fallback_directory ? local.path : fresh.worktree
+            const workspace = workspaces.find(item => item.path === directory)
+            if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'No se encontró el workspace de la carpeta del trabajo.')
+            const slug = fresh.intent === 'intent/intent.md' ? local.name
+              : fresh.intent.replace(/^intent\//, '').replace(/\/intent\.md$/, '').replaceAll('/', '-')
+            let message = 'El usuario reabrió tu pestaña desde el panel. Corré `orca orchestration run-use --id ' + run +
+              '`, cargá `supervisar`, leé los mensajes sin leer, mandá el alta de nuevo y seguí con lo pendiente.'
+            if (fallback_directory) message += ' Tu carpeta ' + fresh.worktree + ' ya no está disponible: estás en la principal del proyecto.'
+            const command = [profile, '--resume', session, '--effort', fresh.effort, '--autocompact', '500k', '--', message].map(quote).join(' ')
+            operation = 'terminal.create'
+            try {
+              ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId: workspace.id, title: 'orq-' + slug, command }))
+            } catch (cause) {
+              throw new SourceError(operation, 'creation_unconfirmed', 'Orca no confirmó la apertura. Mirá si se abrió antes de reintentar.', cause)
+            }
+            opened = true
+            remembered.set(session, { workspaceId: workspace.id, terminalId })
+          }
+        }
+        operation = 'terminal.focus'
+        ;({ focused } = await orca.host.call('terminal.focus', { terminalId }))
+        orca.log(JSON.stringify({ event: 'panel.reopen', id, run, outcome: focused ? 'success' : 'degraded', opened, focused, fallback_directory,
+          ...(!focused && { operation, code: 'not_focused' }) }))
+        return { opened, focused }
+      })
+      sessions.set(session, work)
+      queue = work.catch(() => undefined) // The caller reports the error below.
+      try {
+        return await work
+      } finally {
+        sessions.delete(session)
+      }
+    } catch (cause) {
+      const error = cause instanceof SourceError ? cause : new SourceError(operation,
+        cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : 'host_call_failed',
+        operation.endsWith('.list') ? 'No se pudo listar el estado de Orca.' : 'No se pudo reabrir o enfocar el trabajo.', cause)
+      orca.log(JSON.stringify({ event: 'panel.reopen', id, run, outcome: 'error', opened, focused, fallback_directory,
+        operation: error.operation, code: error.code }))
+      throw error
+    }
+  }
+
+  return (input: unknown): Promise<Result> => {
+    const { project, run } = validate(input)
+    const key = JSON.stringify([project, run])
+    const existing = pending.get(key)
+    if (existing) return existing
+    const result = open(project, run, key).finally(() => pending.delete(key))
+    pending.set(key, result)
+    return result
+  }
+}

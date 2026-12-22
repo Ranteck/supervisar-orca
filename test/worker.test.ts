@@ -504,6 +504,7 @@ print(pathlib.Path("estado.json").read_text())
     assert.deepEqual(view.projects[0].caidos, [{
       run: 'run_lost', msg_id: 'msg_alta', created_at: '2026-12-08T11:00:00Z', session: 'session-1',
       profile: 'claude', worktree: '/alpha/lost', status: 'inactive', intent: 'intent/lost/intent.md',
+      effort: 'high', blocked: 'sin_conversacion',
       questions: [{
         msg_id: 'msg_lost', orchestrator: 'orq-lost', created_at: '2026-12-08T11:30:00Z',
         question: '¿Seguimos con la migración?', summary: '', options: ['1) sí', '2) no'],

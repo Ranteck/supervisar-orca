@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process'
-import { accessSync, constants, statSync } from 'node:fs'
+import { accessSync, constants, readdirSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
@@ -460,7 +460,7 @@ function runProcess(args: string[], cliDirectory: string, operation: string, ter
   })
 }
 
-function quote(value: string): string {
+export function quote(value: string): string {
   return "'" + value.replaceAll("'", "'\"'\"'") + "'"
 }
 
@@ -505,6 +505,46 @@ function question(row: Record<string, unknown>): Question {
 type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos'> &
   { run?: string; vigia?: Omit<Project, 'id' | 'name' | 'agents'> }
 
+function missingFile(cause: unknown): boolean {
+  return cause instanceof Error && 'code' in cause && cause.code === 'ENOENT'
+}
+
+export function directoryExists(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch (cause) {
+    if (missingFile(cause)) return false
+    throw new SourceError('leer carpeta', 'directory_read_failed', 'No se pudo comprobar la carpeta del trabajo.', cause)
+  }
+}
+
+export function reopenBlocked(session: Fallen['session'], profile: Fallen['profile']): Fallen['blocked'] {
+  if (!session) return 'sin_sesion'
+  if (!profile) return 'sin_perfil'
+  const root = join(homedir(), '.' + profile, 'projects')
+  try {
+    let folders: string[]
+    try {
+      folders = readdirSync(root)
+    } catch (cause) {
+      if (missingFile(cause)) return 'sin_conversacion'
+      throw cause
+    }
+    for (const folder of folders) {
+      const path = join(root, folder)
+      if (!directoryExists(path)) continue
+      try {
+        if (statSync(join(path, session + '.jsonl')).isFile()) return null
+      } catch (cause) {
+        if (!missingFile(cause)) throw cause
+      }
+    }
+    return 'sin_conversacion'
+  } catch (cause) {
+    throw new SourceError('leer conversación', 'conversation_read_failed', 'No se pudo comprobar la conversación guardada.', cause)
+  }
+}
+
 function fallen(value: unknown): Fallen {
   const row = record(value)
   const created_at = string(row.created_at)
@@ -512,13 +552,17 @@ function fallen(value: unknown): Fallen {
   const status = row.status === null ? null : string(row.status)
   if (!Number.isFinite(Date.parse(created_at)) || !isAbsolute(worktree) || /[\x00-\x1f\x7f]/.test(worktree) ||
       (status !== null && !/^[a-z][a-z-]*$/.test(status))) throw new TypeError('caidos')
-  const { session, profile } = row
+  const session = typeof row.session === 'string' && row.session.length >= 1 && row.session.length <= 110 &&
+    !/[^A-Za-z0-9_-]/.test(row.session) ? row.session : null
+  const profile = row.profile === 'claude' || row.profile === 'claude-personal' ? row.profile : null
+  if (row.effort !== undefined && row.effort !== 'medium' && row.effort !== 'high') throw new TypeError('effort')
   return {
     run: identifier(row.run, /^run_/), msg_id: identifier(row.msg_id, /^msg_/), created_at,
-    session: typeof session === 'string' && session.length >= 1 && session.length <= 110 &&
-      !/[^A-Za-z0-9_-]/.test(session) ? session : null,
-    profile: profile === 'claude' || profile === 'claude-personal' ? profile : null,
+    session, profile,
     worktree, status, intent: string(row.intent),
+    // Installed estado versions predating reopening omit effort.
+    effort: row.effort ?? 'high',
+    blocked: reopenBlocked(session, profile),
     questions: list(row.questions).map(item => question(record(item)))
   }
 }
@@ -1235,8 +1279,12 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
       })
       if (vigia) projects.push({ id: project.id, name: project.name, ...vigia })
       return [{ ...row, ...panel }]
-    } catch {
+    } catch (cause) {
       unreadable.add(project.id)
+      if (cause instanceof SourceError) {
+        failures.push({ operation: cause.operation, code: cause.code })
+        return [{ ...row, error: cause.message }]
+      }
       failures.push({ operation: 'interpretar estado', code: 'invalid_report' })
       return [{ ...row, error: 'estado devolvió un informe inválido.' }]
     }

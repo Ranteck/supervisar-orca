@@ -5,6 +5,7 @@ import { changeChannels, identifier, orcaCliDirectory, record, readProjectState,
 import { updateQuestionsStatus, vigilar } from './vigia-worker'
 import { botRelay, defaultStateDir, readChannelStatus, readChannels, readTelegramDelivery, telegramPublished, type AnswerQuestion, type AnswerResult } from './bot-worker'
 import { replyBodyError } from './bot'
+import { reopener } from './reabrir'
 import type { ChannelsInput, ChannelsState, ChannelsView, Snapshot } from './protocol'
 
 const minute = 60_000
@@ -602,6 +603,25 @@ export default function activate(
         ...(outcome === 'degraded' && !responseError &&
           (refreshSkipped ? { operation: refreshOperation, code: 'worker_stopped' }
             : { operation: refreshOperation, code: 'refresh_pending', timeout_ms: botResponseDeadline })) }))
+    }
+  })
+
+  const reopen = reopener(orca,
+    () => recent && 'view' in recent ? Promise.resolve(recent.view) : inflight ?? read(),
+    () => {
+      clearTimeout(timer)
+      return inflight ?? read()
+    })
+  orca.panels.handle('reabrir', async input => {
+    try {
+      return await reopen(input)
+    } catch (cause) {
+      if (cause instanceof SourceError && cause.code === 'invalid_input') {
+        orca.log(JSON.stringify({ event: 'panel.reopen', id: randomUUID(), run: null, outcome: 'rejected',
+          opened: false, focused: false, fallback_directory: false, operation: cause.operation, code: cause.code }))
+        throw new PanelError('invalid_params', cause.message, cause.code, cause.operation, cause)
+      }
+      throw toPanelError(cause, 'reabrir trabajo', 'No se pudo reabrir el trabajo.')
     }
   })
 

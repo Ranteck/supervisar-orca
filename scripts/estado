@@ -626,6 +626,8 @@ def _snapshot(executor, pregunta=None):
             excluded_runs.setdefault(run_id, "closed")
         if tasks is None:
             excluded_runs.setdefault(run_id, "fallen")
+        progress, status, blocks = task_status(tasks, closed.get(run_id), live, has_sessions)
+        effort = "medium" if re.match(r"\d+/\d+", progress) else "high"
         if (run_id not in excluded_runs and
                 open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"):
             # Legacy handoffs could close without registering the new handle.
@@ -642,13 +644,12 @@ def _snapshot(executor, pregunta=None):
                 fallen[run_id] = []
                 report["caidos"].append(dict(run=run_id, intent=intent, msg_id=alta["id"],
                                              created_at=alta["created_at"], questions=fallen[run_id],
-                                             session=session, profile=profile, worktree=str(path),
+                                             session=session, profile=profile, worktree=str(path), effort=effort,
                                              status=tree.get("status") if tree else None))
             else:
                 excluded_runs[run_id] = "fallen"
         if pregunta is not None:
             continue
-        progress, status, blocks = task_status(tasks, closed.get(run_id), live, has_sessions)
         report["duplicates_and_blocks"].extend(f"{run_id} · {title}" for title in blocks)
         mixed_intents = mixed[run_id]
         if len(mixed_intents) > 1:
@@ -661,7 +662,6 @@ def _snapshot(executor, pregunta=None):
             })
         if run_id not in closed:
             resumable = bool(session and profile)
-            effort = "medium" if re.match(r"\d+/\d+", progress) else "high"
             command = (shlex.join([profile, "--resume", session, "--effort", effort,
                                    "--autocompact", "500k"]) if resumable
                        else shlex.join(["orca", "orchestration", "run-use", "--id", run_id]))
