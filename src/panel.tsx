@@ -47,7 +47,7 @@ const drafts = atom<Record<string, string>>('drafts', {}, { persist: 'plugin' })
 type ReplyForm = {
   sending?: boolean; action?: ReplyInput['action']; source?: 'draft' | number
   error?: string; errorTitle?: string; uncertain?: boolean; submittedEntry?: Entry
-  tabError?: string
+  tabError?: string; optionError?: string
 }
 const forms = atom<Record<string, ReplyForm>>({})
 const botBusy = atom(false)
@@ -200,7 +200,7 @@ function changeForm(id: string, patch: ReplyForm) {
 }
 
 function changeDraft(id: string, value: string) {
-  set(notice, null)
+  changeForm(id, { optionError: '' })
   update(drafts, previous => ({ ...previous, [id]: cleanDraft(value) }))
 }
 
@@ -224,7 +224,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
   if (read(forms)[id]?.sending || read(sent).includes(sentKey(id, entry.conflict))) return
   set(confirming, null)
   dropFailedSend(id)
-  changeForm(id, { sending: true, action: input.action, source, error: '', tabError: '', uncertain: false, submittedEntry: entry })
+  changeForm(id, { sending: true, action: input.action, source, error: '', optionError: '', tabError: '', uncertain: false, submittedEntry: entry })
   // After an early advance the in-form error is out of sight, so the screen Denis is on says it too.
   const warnElsewhere = (failureTitle: string, message: string, uncertain: boolean) => {
     if (!early?.nextEntry || currentSelectedId() === id) return
@@ -238,7 +238,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     early = typeof source === 'number' ? successor(entry) : undefined
     if (early?.nextEntry) go(early.nextEntry.id, true)
     const result = await plugin.request('responder', input)
-    if (!result.ok) {
+    if (!result.ok && 'uncertain' in result) {
       changeForm(id, {
         sending: false,
         source: undefined,
@@ -251,15 +251,23 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     }
     const { nextEntry, index, entries } = early?.nextEntry ? early : successor(entry)
     update(sent, previous => [...previous, sentKey(id, entry.conflict)])
-    update(closedNotices, previous =>
-      previous.some(item => item.id === id) ? previous.filter(item => item.id !== id) : previous
-    )
-    update(drafts, previous => {
+    update(forms, previous => {
       const next = { ...previous }
       delete next[id]
       return next
     })
-    update(forms, previous => {
+    if (!result.ok && 'answered' in result) {
+      const draft = read(drafts)[id] ?? ''
+      const text = `${entry.item.orchestrator}, «${title(entry.item.question, 90)}»: ${result.message}` +
+        (draft.trim() ? ` Tu borrador: «${draft}»` : '')
+      update(closedNotices, previous => [...previous.filter(item => item.id !== id), { id, text }])
+      if (!early?.nextEntry) go(null)
+      return
+    }
+    update(closedNotices, previous =>
+      previous.some(item => item.id === id) ? previous.filter(item => item.id !== id) : previous
+    )
+    update(drafts, previous => {
       const next = { ...previous }
       delete next[id]
       return next
@@ -325,9 +333,13 @@ function cutTitle(text: string, max: number): { heading: string; consumed: numbe
   return cutAtWord(head, max)
 }
 
+function withoutReplacement(question: string) {
+  return question.replace(/\s*(?:[·—–-]\s*)?(?:\(\s*reemplaza a\s+msg_[\p{L}\p{N}_-]+(?:[\s,]+(?:y\s+)?msg_[\p{L}\p{N}_-]+)*\s*\)|\breemplaza a\s+msg_[\p{L}\p{N}_-]+(?:[\s,]+(?:y\s+)?msg_[\p{L}\p{N}_-]+)*)/giu, '')
+}
+
 function title(question: string, max = 90) {
   // Skip cutTitle here: a leading statement would hide the question (N2).
-  return cutAtWord(question.replace(/\s+/g, ' ').trim(), max).heading
+  return cutAtWord(withoutReplacement(question).replace(/\s+/g, ' ').trim(), max).heading
 }
 
 function splitQuestion(question: string, max = 200): { heading: string; rest: string } {
@@ -601,12 +613,25 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
   const entry = entries[index]
   const { id, project, item, conflict } = entry
   const draft = read(drafts)[id] ?? ''
-  const { error = '', errorTitle = '', tabError = '', sending = false, action, source, uncertain = false } = read(forms)[id] ?? {}
+  const { error = '', errorTitle = '', tabError = '', optionError = '', sending = false, action, source, uncertain = false } = read(forms)[id] ?? {}
   const next = entries[index + 1]?.id ?? null
   const send = (body: string, sendSource: 'draft' | number) => {
     // Block accidental double-taps landing on the next question right after auto-advance.
     if (Date.now() - read(autoAdvancedAt) < 1000) return
-    if (!sending && body.trim()) return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, sendSource)
+    if (sending || !body.trim()) return
+    if (typeof sendSource === 'number' && draft.trim()) {
+      if (!optionLabel(body)) {
+        changeForm(id, { optionError: 'Esta opción no admite comentario. Borrá el texto para elegirla, o mandalo como respuesta con Enviar.' })
+        return
+      }
+      body += ' — comentario: ' + draft.trim()
+      if (body.length > 500) {
+        const total = body.length
+        changeForm(id, { optionError: `La opción y tu comentario suman ${total} caracteres y el máximo es 500. Acortá el comentario en ${total - 500}.` })
+        return
+      }
+    }
+    return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, sendSource)
   }
   const terminal = item.terminal
   async function focus() {
@@ -620,7 +645,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
       failed(cause instanceof Error ? cause.message : 'No se pudo enfocar la pestaña.')
     }
   }
-  const { heading, rest } = splitQuestion(item.question, 200)
+  const { heading, rest } = splitQuestion(withoutReplacement(item.question), 200)
   const context = item.context.trim()
   const isPath = PATH.test(context)
   const at = Date.parse(item.created_at)
@@ -644,6 +669,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
       </Toolbar>
       <Heading level={2}>{heading}</Heading>
       {rest && <Markdown content={rest} />}
+      {Boolean(item.summary?.trim()) && <Text>{item.summary}</Text>}
       <Row gap="xs" align="center" wrap>
         <Text muted size="sm">
           {project.name} · {item.orchestrator} ·{' '}
@@ -672,8 +698,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
         }))} />}
       </Stack>}
       <Notice />
-      <FailedSends />
-      {item.options.length ? <Field label={`Elegí una: se envía a ${item.orchestrator} al instante`}>
+      {item.options.length ? <Field label={`Elegí una: se envía a ${item.orchestrator} al instante${draft.trim() ? ' con tu comentario. Para mandar solo el texto, usá Enviar' : ''}`}>
         <Box border radius="md">
           <List label="Opciones: elegir una la envía">{item.options.map((option, i) => {
             const label = optionLabels[i]
@@ -686,12 +711,16 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
             const chosenBy = plainOrigins.length ? 'Elegida por ' + formatOriginList(plainOrigins) : ''
             const detailedAnswers = matchedAnswers.filter(a => !isPlainOptionAnswer(a.text, option, label!))
             const sendingThis = sending && source === i
+            const explanationStart = option.indexOf(' — ')
+            const optionText = explanationStart === -1 ? option : option.slice(0, explanationStart)
+            const explanation = explanationStart === -1 ? '' : option.slice(explanationStart + 3)
             return <ListItem key={`${id}:${i}`}
               icon={i === item.recommended ? 'star' : undefined}
               disabled={sending && !sendingThis}
               onPress={() => send(option, i)}>
               <Box gap="xs" grow minWidth={0}>
-                <Text>{sendingThis ? 'Enviando…' : option}</Text>
+                <Text>{sendingThis ? 'Enviando…' : optionText}</Text>
+                {!sendingThis && explanation ? <Text muted size="sm">{explanation}</Text> : null}
                 {(i === item.recommended || chosenBy || detailedAnswers.length > 0) && !sendingThis && <Row gap="xs" align="center" wrap>
                   {i === item.recommended && <Text muted size="sm">Recomendada</Text>}
                   {chosenBy && <Text size="sm" tone="warning">{chosenBy}</Text>}
@@ -706,12 +735,20 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
       </Field> : item.options_text && <Text>{item.options_text}</Text>}
     </Box>
     <Box shrink={false} gap="xs">
+      {/* Below the options: a late warning must not move them under a finger, since a tap sends at once. */}
+      {(read(failedSends).length > 0 || read(closedNotices).length > 0) && <Box maxHeight={160} scroll="y">
+        <FailedSends />
+        <ClosedNotices />
+      </Box>}
       {error && <Callout tone={uncertain ? 'warning' : 'danger'} title={errorTitle}>
         <Stack gap="xs">
           <Text>{error}</Text>
           {uncertain && <Text>{terminal === null ? 'Volvé a Pendientes y actualizá: si ya no está, no la reenvíes.' : 'Fijate en la pestaña si llegó antes de volver a enviar.'}</Text>}
           {uncertain && <TabButton terminal={terminal} disabled={sending} onPress={focus} />}
         </Stack>
+      </Callout>}
+      {optionError && <Callout tone="danger" title="No se pudo enviar">
+        <Text>{optionError}</Text>
       </Callout>}
       {tabError && <Callout tone="danger" title="No se pudo ir a la pestaña">
         <Text>{tabError}</Text>
@@ -720,7 +757,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
         <Separator />
         <Box direction="row" align="center" gap="xs">
           <Box grow minWidth={0}>
-            <Input key={id} label="Respuesta" labelHidden placeholder={item.options.length ? 'O escribí otra respuesta' : 'Escribí tu respuesta'}
+            <Input key={id} label="Respuesta" labelHidden placeholder={item.options.length ? 'Comentario opcional, u otra respuesta' : 'Escribí tu respuesta'}
               value={draft} maxLength={500} disabled={sending}
               onChange={value => changeDraft(id, value)} onSubmit={value => send(cleanDraft(value), 'draft')} />
           </Box>
@@ -869,13 +906,15 @@ export default function Panel() {
         {open && <List label={project.name}>{entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}</List>}
       </Collapsible>
     })}
-    {fallen.length > 0 && <Collapsible title={'Sin nadie esperando · ' + fallen.length}
-      description="Su orquestador se cayó; no suman al número"
+    {fallen.length > 0 && <Collapsible title={'Pestaña cerrada · ' + fallen.length}
+      description="Puede ser una pausa tuya o una caída"
       open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>
       {read(fallenOpen) && fallen.map(({ project, item }) =>
         <Stack key={JSON.stringify([project.id, item.msg_id])} gap="xs">
           <Text weight="medium">{item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name}</Text>
-          {(item.questions ?? []).map(question => <Text key={question.msg_id}>{question.question}</Text>)}
+          <Text>Si lo pausaste, no hagas nada: sale de la lista a los 7 días. Si no, pedile al supervisor que lo retome.</Text>
+          {Boolean(item.questions?.length) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
+          {(item.questions ?? []).map(question => <Text key={question.msg_id}>{withoutReplacement(question.question)}</Text>)}
           <Text muted size="sm">
             {project.name} · {item.run} · {item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}
           </Text>

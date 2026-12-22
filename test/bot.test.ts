@@ -8,6 +8,7 @@ const now = 3_000_000
 const question: Question = {
   msg_id: 'msg_one', orchestrator: '/private/orchestrator', created_at: new Date(now).toISOString(),
   question: '¿Sigo?', options: ['a) Seguir', 'b) Esperar'], options_text: '', recommended: 0,
+  summary: '',
   context: 'intent/private/plan.md', terminal: 'term_private'
 }
 const legacy = { id: 'legacy', desdeMs: 0, anteriores: 'no' as const, por: 'chat' as const }

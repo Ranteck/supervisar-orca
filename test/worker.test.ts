@@ -502,7 +502,7 @@ print(pathlib.Path("estado.json").read_text())
       profile: 'claude', worktree: '/alpha/lost', status: 'inactive', intent: 'intent/lost/intent.md',
       questions: [{
         msg_id: 'msg_lost', orchestrator: 'orq-lost', created_at: '2026-12-08T11:30:00Z',
-        question: '¿Seguimos con la migración?', options: ['1) sí', '2) no'],
+        question: '¿Seguimos con la migración?', summary: '', options: ['1) sí', '2) no'],
         options_text: '1) sí · 2) no', recommended: null, context: '', terminal: null
       }]
     }])
@@ -610,8 +610,10 @@ function setupPanelEnv(supervisorRun = 'run_sup_alpha', includeMissing = false, 
     return { id, name: id, kind: id === 'alpha' ? (options.alphaKind ?? 'git') : 'git', path, hostId: id === 'alpha' ? (options.alphaHost ?? 'local') : 'local' }
   })
   mkdirSync(join(root, 'scripts'))
-  writeFileSync(join(root, 'scripts/estado'), `import pathlib, sys
-assert sys.argv[1:] == ["--json"]
+  writeFileSync(join(root, 'scripts/estado'), `import json, pathlib, sys
+args = sys.argv[1:]
+assert args == ["--json"] or (len(args) == 3 and args[:2] == ["--json", "--pregunta"] and args[2].startswith("msg_"))
+pathlib.Path(${JSON.stringify(join(root, 'estado-args.jsonl'))}).open("a").write(json.dumps(args) + "\\n")
 print(pathlib.Path("estado.json").read_text())
 `)
   const binDir = join(root, 'bin')
@@ -735,6 +737,29 @@ ${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
   }
 }
 
+test('snapshot carries summary, defaults an absent summary and rejects a non-string summary', async () => {
+  const env = setupPanelEnv()
+  const original = fixture.alpha.questions[0]
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+    ...fixture.alpha, questions: [
+      { ...original, summary: 'Contexto breve' },
+      { ...original, msg_id: 'msg_old' },
+      { ...original, msg_id: 'msg_invalid', summary: 123 }
+    ]
+  }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const { projects: [project] } = await worker.request('pendientes')
+    assert.deepEqual(project.questions.map(q => [q.msg_id, q.summary]), [
+      ['msg_alpha', 'Contexto breve'], ['msg_old', '']
+    ])
+    assert.ok(worker.logs.some(line => line.includes('invalid_question')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
 test('discards malformed question and conflict rows and reports their codes', async () => {
   const env = setupPanelEnv()
   const hiddenText = 'private invalid row text'
@@ -848,12 +873,20 @@ test('responder rereads estado and rejects closed questions without running comm
 
 for (const { label, detail, message, code } of [
   {
-    label: 'supervisor reply', detail: { reason: 'answered', answers: ['a) respuesta del supervisor'] },
-    message: 'Ya tiene respuesta: «a) respuesta del supervisor». La tuya no se envió.', code: 'already_closed'
+    label: 'supervisor reply', detail: { reason: 'answered', answers: ['a) respuesta del supervisor'], origin: 'supervisor' },
+    message: 'Ya tenía respuesta, por otro canal o de un envío anterior: «a) respuesta del supervisor». No hacía falta responder de nuevo; tu respuesta de ahora no se envió.', code: 'already_closed'
   },
   {
-    label: 'tab decision', detail: { reason: 'answered', answers: ['b) decisión de la pestaña'] },
-    message: 'Ya tiene respuesta: «b) decisión de la pestaña». La tuya no se envió.', code: 'already_closed'
+    label: 'tab decision', detail: { reason: 'answered', answers: ['b) decisión de la pestaña'], origin: 'tab' },
+    message: 'Ya la habías respondido en su pestaña: «b) decisión de la pestaña». No hacía falta responder de nuevo; tu respuesta de ahora no se envió.', code: 'already_closed'
+  },
+  {
+    label: 'other reply', detail: { reason: 'answered', answers: ['otro texto'], origin: 'other' },
+    message: 'Ya tenía respuesta, por otro canal o de un envío anterior: «otro texto». No hacía falta responder de nuevo; tu respuesta de ahora no se envió.', code: 'already_closed'
+  },
+  {
+    label: 'multiple responses', detail: { reason: 'answered', answers: ['respuesta uno', 'respuesta dos'] },
+    message: 'Ya tiene respuestas en conflicto: «respuesta uno», «respuesta dos». La tuya no se envió.', code: 'already_closed'
   },
   {
     label: 'orchestrator closure', detail: { reason: 'closed', answers: [] },
@@ -892,15 +925,18 @@ for (const { label, detail, message, code } of [
         closed_questions: { msg_alpha: detail }
       }))
       const body = 'mi respuesta sin enviar'
-      await assert.rejects(
-        () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body }),
-        { code: 'conflict', message }
-      )
+      const request = () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body })
+      if (detail.reason === 'answered' && detail.answers.length === 1) {
+        assert.deepEqual(await request(), { ok: false, answered: true, message })
+      } else {
+        await assert.rejects(request, { code: 'conflict', message })
+      }
       assert.deepEqual(env.readCommands(), [])
       const events = worker.logs.map(line => JSON.parse(line)).filter(event => event.event === 'panel.responder')
       assert.equal(events.length, 1)
       assert.deepEqual(Object.keys(events[0]).sort(), ['action', 'code', 'event', 'id', 'msg_id', 'operation', 'outcome'])
       assert.equal(events[0].code, code)
+      assert.equal(events[0].outcome, 'rejected')
       const logs = worker.logs.join('\n')
       for (const answer of [body, ...detail.answers]) {
         assert.equal(logs.includes(answer), false)
@@ -911,6 +947,44 @@ for (const { label, detail, message, code } of [
     }
   })
 }
+
+test('responder explains that an already answered question did not need resolving', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+      ...fixture.alpha, questions: [], conflicts: [],
+      closed_questions: { msg_alpha: { reason: 'answered', answers: ['registered'], origin: 'tab' } }
+    }))
+    assert.deepEqual(await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'resuelta' }), {
+      ok: false, answered: true, message: 'Ya la habías respondido en su pestaña: «registered». No hacía falta sacarla.'
+    })
+    assert.deepEqual(env.readCommands(), [])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('responder rejects a single closed answer with missing or invalid origin', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    for (const origin of [undefined, 'unknown']) {
+      writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+        ...fixture.alpha, questions: [], conflicts: [],
+        closed_questions: { msg_alpha: { reason: 'answered', answers: ['registered'], origin } }
+      }))
+      await assert.rejects(() => worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'new'
+      }), /informe inválido/)
+    }
+    assert.deepEqual(env.readCommands(), [])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
 
 test('responder reply sends reply, posts pendientes.changed, and hides msg_id even if estado still returns it', async () => {
   let now = 0
@@ -1487,6 +1561,15 @@ test('forwards open questions only when canal is bot, ignores panel/telegram/inv
     assert.ok(worker.logs.some(log => log.includes('"event":"bot.answer"') && log.includes('"outcome":"success"')))
     assert.ok(worker.logs.every(log => !log.includes('b) JSON')))
     assert.equal(worker.logs.some(log => log.includes('panel.responder')), false)
+    sourceState(env, { ...fixture.alpha, questions: [], conflicts: [],
+      closed_questions: { msg_alpha: { reason: 'answered', answers: ['b) JSON'], origin: 'other' } } })
+    const before = env.readCommands()
+    assert.deepEqual(await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }), {
+      ok: false, answered: true,
+      message: 'Ya tenía respuesta, por otro canal o de un envío anterior: «b) JSON». No hacía falta responder de nuevo; tu respuesta de ahora no se envió.'
+    })
+    assert.deepEqual(env.readCommands(), before)
+    assert.ok(worker.logs.every(log => !log.includes('b) JSON') && !log.includes('a) CSV')))
   } finally {
     await worker.deactivate()
     env.cleanup()
@@ -1532,7 +1615,7 @@ const openHome = { 'page:': page(), chats: chatList('home'), 'new-chat': sendOk,
 const sourceState = (env: ReturnType<typeof setupPanelEnv>, report: unknown, project = 'alpha') =>
   writeFileSync(join(env.root, project, 'estado.json'), JSON.stringify(report))
 const closedAlpha = {
-  ...fixture.alpha, questions: [], closed_questions: { msg_alpha: { reason: 'answered', answers: ['a) CSV'] } }
+  ...fixture.alpha, questions: [], closed_questions: { msg_alpha: { reason: 'answered', answers: ['a) CSV'], origin: 'other' } }
 }
 
 test('with open questions under panel, 60s polling forwards once after switching to bot and never resends on return', async () => {
@@ -2856,7 +2939,7 @@ test('parses real estado output with conflict answers and origins through the pl
         {
           id: 'msg_q1', created_at: '2026-12-08T10:01:00Z',
           subject: 'pregunta: ¿Qué elegimos?',
-          body: 'opciones: a) uno · b) dos · c) tres',
+          body: 'opciones: a) uno · b) dos · c) tres\nresumen: Necesitamos elegir una alternativa.',
           from_handle: 'term_orq', to_handle: 'run:run_sup'
         },
         {
@@ -2916,6 +2999,7 @@ else:
     const view = await worker.request('pendientes')
     assert.equal(view.projects[0].error, undefined)
     assert.equal(view.projects[0].conflicts.length, 1)
+    assert.equal(view.projects[0].conflicts[0].summary, 'Necesitamos elegir una alternativa.')
     assert.deepEqual(view.projects[0].conflicts[0].answers, [
       { text: 'b) dos', origin: 'other', label: 'b' },
       { text: 'a) uno', origin: 'supervisor', label: 'a' },
@@ -2969,6 +3053,34 @@ test('responder resuelta on a conflict sends only the supervisor mark and drops 
     await worker.deactivate()
     mock.timers.reset()
     clock.mock.restore()
+    env.cleanup()
+  }
+})
+
+test('real estado answer_label recognizes option comments with punctuation and parentheses', () => {
+  const script = fileURLToPath(new URL('../scripts/estado', import.meta.url))
+  const labels = execFileSync('python3', ['-c', `
+import runpy, sys, json
+answer_label = runpy.run_path(sys.argv[1])['answer_label']
+options = ['a) CSV (local) — con revisión: mañana', '2) JSON - completo']
+print(json.dumps([answer_label(option + ' — comentario: texto (extra) — sí: no', options) for option in options]))
+`, script], { encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(labels), ['a', '2'])
+})
+
+test('responder forwards an option comment on a conflict with the definitiva prefix', async () => {
+  const env = setupPanelEnv()
+  const option = 'a) CSV (local) — Formato plano'
+  const body = option + ' — comentario: revisar (mañana): sí'
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+    ...fixture.alpha, conflicts: [{ ...fixture.alpha.conflicts[0], options: [option, 'b) JSON'] }]
+  }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual(await worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict', action: 'reply', body }), { ok: true })
+    assert.ok(env.readCommands().some(command => command.includes('definitiva: ' + body)))
+  } finally {
+    await worker.deactivate()
     env.cleanup()
   }
 })
@@ -3668,7 +3780,7 @@ test('REQ-12: closed unconfirmed send marks stay retained for 24h without appear
   })
   sourceState(preservedEnv, {
     ...closedAlpha,
-    closed_questions: { ...closedAlpha.closed_questions, msg_gamma: { reason: 'answered', answers: ['b) JSON'] } }
+    closed_questions: { ...closedAlpha.closed_questions, msg_gamma: { reason: 'answered', answers: ['b) JSON'], origin: 'other' } }
   })
   preservedEnv.botResponses({
     ...openHome,
@@ -3769,7 +3881,8 @@ if sys.argv[1:3] == ["orchestration", "reply"]:
   })
   mkdirSync(join(wtRoot, 'scripts'))
   writeFileSync(join(wtRoot, 'scripts/estado'), `import pathlib, sys
-assert sys.argv[1:] == ["--json"]
+args = sys.argv[1:]
+assert args == ["--json"] or (len(args) == 3 and args[:2] == ["--json", "--pregunta"] and args[2].startswith("msg_"))
 print(pathlib.Path("estado.json").read_text())
 `)
   const wtWorker = await mountWorker(fixtureWorker(wtRoot), { host: wtHost })
@@ -4320,5 +4433,20 @@ test('off legacy bot still answers published item once after migration and resta
     await readAfterBotRefresh(worker)
     assert.equal(env.readCommands().filter(args => args.includes('reply')).length, 1)
     assert.equal(commands(env, 'handoff').length, 0)
+  } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('passes --pregunta only when verifying a single reply, not on periodic reads', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const argsFile = join(env.root, 'estado-args.jsonl')
+  const readArgs = () => readFileSync(argsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  try {
+    await worker.request('pendientes')
+    assert.deepEqual(readArgs(), [['--json']])
+    assert.deepEqual(await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV'
+    }), { ok: true })
+    assert.deepEqual(readArgs(), [['--json'], ['--json', '--pregunta', 'msg_alpha']])
   } finally { await worker.deactivate(); env.cleanup() }
 })

@@ -3,6 +3,7 @@ export type Question = {
   orchestrator: string
   created_at: string
   question: string
+  summary: string
   options: string[]
   options_text: string
   recommended: number | null
@@ -112,7 +113,7 @@ declare module 'orca' {
     canales: { input: ChannelsInput; output: ChannelsView }
     bot: { input: { retry?: string; newChat?: true }; output: BotStatus }
     pendientes: { input: { refresh?: boolean }; output: Snapshot }
-    responder: { input: ReplyInput; output: { ok: true } | { ok: false; uncertain: true; message: string } }
+    responder: { input: ReplyInput; output: { ok: true } | { ok: false; uncertain: true; message: string } | { ok: false; answered: true; message: string } }
     'ir-a-pestana': { input: { terminal: string }; output: { focused: boolean } }
   }
   interface PluginPanelEvents {

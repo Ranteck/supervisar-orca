@@ -3,6 +3,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -15,6 +16,10 @@ import stat
 import subprocess
 import sys
 import unicodedata
+
+
+# Acota la carga simultánea sobre Orca al consultar muchos runs.
+TASK_LIST_WORKERS = 8
 
 
 class ReadError(Exception):
@@ -341,7 +346,7 @@ def _replaced_ids(messages):
     return replaced
 
 
-def questions(messages, replies, registrations, excluded_runs, fallen, senders, live_handles, project, supervisor_handle=""):
+def questions(messages, replies, registrations, excluded_runs, fallen, senders, live_handles, project, supervisor_handle="", pregunta=None):
     answer_messages = defaultdict(list)
     # Junta la marca "ya resuelta (panel)" y el "anulada:" del orquestador.
     resolved_in_panel = set()
@@ -366,6 +371,8 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
         if not msg["subject"].startswith("pregunta: "):
             continue
         msg_id = msg["id"]
+        if pregunta is not None and msg_id != pregunta:
+            continue
         run_id = senders.get(msg_id)
         handle = msg["from_handle"]
         terminal = handle if handle in live_handles else None
@@ -378,23 +385,23 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
         final_answer = None
         for answer, is_decision in sorted(answer_messages.get(msg_id, ()), key=lambda item: order(item[0])):
             body = answer["body"].strip()
+            origin = (
+                "tab" if is_decision
+                else "supervisor" if supervisor_handle and answer["from_handle"] == supervisor_handle
+                else "other"
+            )
             if not is_decision:
                 final_match = re.match(r"definitiva:\s*(.*)", body, re.IGNORECASE | re.DOTALL)
                 if final_match:
                     candidate = final_match.group(1).strip()
                     if candidate:
-                        final_answer = candidate
+                        final_answer = (candidate, origin)
                     continue
             label = answer_label(body, options)
             if label is not None or is_decision:
-                origin = (
-                    "tab" if is_decision
-                    else "supervisor" if supervisor_handle and answer["from_handle"] == supervisor_handle
-                    else "other"
-                )
                 answers_by_label.setdefault(label if label is not None else body, (body, origin))
         if final_answer is not None:
-            closed_questions[msg_id] = dict(reason="answered", answers=[final_answer])
+            closed_questions[msg_id] = dict(reason="answered", answers=[final_answer[0]], origin=final_answer[1])
             continue
         reason = excluded_runs.get(run_id)
         if reason is None and msg_id.casefold() in replaced:
@@ -410,6 +417,8 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             closed_questions[msg_id] = dict(
                 reason=reason, answers=sorted(body for body, _ in answers_by_label.values())
             )
+            if reason == "answered" and len(answers_by_label) == 1:
+                closed_questions[msg_id]["origin"] = next(iter(answers_by_label.values()))[1]
             continue
         if len(answers_by_label) > 1 and msg_id in resolved_in_panel:
             closed_questions[msg_id] = dict(reason="resolved", answers=[])
@@ -910,7 +919,15 @@ def is_live_terminal(row):
     return row.get("verdict") != "exited" or row.get("connected") is True
 
 
-def snapshot():
+def snapshot(pregunta=None):
+    executor = ThreadPoolExecutor(max_workers=TASK_LIST_WORKERS)
+    try:
+        return _snapshot(executor, pregunta)
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
+
+
+def _snapshot(executor, pregunta=None):
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
     root = common.parent
     run_file = common / "supervisar/run"
@@ -930,8 +947,28 @@ def snapshot():
         if (kind == "cierre" and msg["id"] not in global_senders and
                 re.fullmatch(r"resultado: terminado · (?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", msg["body"])):
             historical_closures[intent].append(msg)
-    worktrees = orca_rows("worktree", "ps", "--limit", "10000", key="worktrees")
-    terminal_rows = orca_rows("terminal", "list", "--limit", "10000", key="terminals")
+    superseded = {run_id for run_id, (intent, _, _, alta) in registered.items()
+                  if order(alta) < order(latest_intent[intent])}
+    excluded_runs = dict.fromkeys(superseded, "superseded") | dict.fromkeys(closed, "closed")
+    target_run = None
+    need_run_state = need_terminals = True
+    if pregunta is not None:
+        target = next((msg for msg in messages
+                       if msg["id"] == pregunta and msg["subject"].startswith("pregunta: ")), None)
+        target_run = senders.get(pregunta) if target else None
+        need_run_state = target_run is not None and target_run not in excluded_runs
+        if need_run_state:
+            intent, path, data, alta = registered[target_run]
+            closure = global_closures.get(target_run)
+            if is_archived(intent, path, data, root):
+                excluded_runs.setdefault(target_run, "archived")
+                need_run_state = False
+            elif closure is not None and order(closure) > order(alta):
+                excluded_runs.setdefault(target_run, "closed")
+                need_run_state = False
+        need_terminals = need_run_state or (target is not None and target_run is None)
+    worktrees = orca_rows("worktree", "ps", "--limit", "10000", key="worktrees") if need_run_state else []
+    terminal_rows = orca_rows("terminal", "list", "--limit", "10000", key="terminals") if need_terminals else []
     live_handles, terminals, existing_terminals = set(), {}, {}
     temporary = Counter()
     for row in terminal_rows:
@@ -948,11 +985,9 @@ def snapshot():
             live_handles.add(row["handle"])
             if path:
                 terminals[row["handle"]] = path
-    superseded = {run_id for run_id, (intent, _, _, alta) in registered.items()
-                  if order(alta) < order(latest_intent[intent])}
-    excluded_runs = dict.fromkeys(superseded, "superseded") | dict.fromkeys(closed, "closed")
-    paths = {Path(line).resolve() for field in git("worktree", "list", "--porcelain", "-z").split("\0")
-             if (line := field.removeprefix("worktree ")) != field}
+    paths = ({Path(line).resolve() for field in git("worktree", "list", "--porcelain", "-z").split("\0")
+              if (line := field.removeprefix("worktree ")) != field}
+             if need_run_state else set())
     worktrees = {Path(row["path"]).resolve(): row for row in worktrees}
     registered_terminal = common / "supervisar/terminal"
     supervisor_handle = (registered_terminal.read_text(encoding="utf-8").strip()
@@ -962,7 +997,8 @@ def snapshot():
     nivel, nivel_code = read_level(common)
     paused_slugs, pausas_code = read_paused(common)
     undelivered_notices, guardia_code = read_undelivered_notices(root.name, common_dir=common, root_dir=root)
-    pilot_msg, pilot_payload, pilot_code = read_pilot_notice(common, messages)
+    pilot_msg, pilot_payload, pilot_code = (read_pilot_notice(common, messages) if pregunta is None
+                                            else (None, None, None))
     pilot_notice_info = (common / "supervisar/piloto-aviso", pilot_msg, pilot_payload) if pilot_msg else None
     report = {
         "project": root.name, "as_of": stamp,
@@ -980,11 +1016,16 @@ def snapshot():
     active_paths = {registered[run_id][1] for run_id in registered.keys() - closed.keys()}
     intent_counts = Counter(value[0] for value in registered.values())
     unreadable = 0
-    for run_id, (intent, path, data, alta) in sorted(registered.items()):
+    run_items = ([(target_run, registered[target_run])] if need_run_state else []) if pregunta is not None else sorted(registered.items())
+    task_lists = {
+        run_id: executor.submit(orca_rows, "orchestration", "task-list", "--run", run_id,
+                                "--full", key="tasks", missing_run=True)
+        for run_id, _ in run_items
+    }
+    for run_id, (intent, path, data, alta) in run_items:
         groups["intent", intent].append(run_id)
         groups["rama", data["rama"]].append(run_id)
-        tasks = orca_rows("orchestration", "task-list", "--run", run_id, "--full",
-                          key="tasks", missing_run=True)
+        tasks = task_lists[run_id].result()
         terminal = latest[run_id]
         live = path in paths and terminals.get(terminal) == path
         tree = worktrees.get(path)
@@ -1021,6 +1062,8 @@ def snapshot():
                                              status=tree.get("status") if tree else None))
             else:
                 excluded_runs[run_id] = "fallen"
+        if pregunta is not None:
+            continue
         progress, status, blocks = task_status(tasks, closed.get(run_id), live, has_sessions)
         report["duplicates_and_blocks"].extend(f"{run_id} · {title}" for title in blocks)
         mixed_intents = mixed[run_id]
@@ -1074,12 +1117,13 @@ def snapshot():
     ]
     report["unarchived_features"] = sorted(set(report["unarchived_features"]))
     report["questions"], report["conflicts"], report["closed_questions"] = questions(
-        messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name, supervisor_handle
+        messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name, supervisor_handle, pregunta
     )
-    report["batch"] = batches(
+    # Con --pregunta no hay estado de los otros runs de la tanda: el agregado saldría mal.
+    report["batch"] = {} if pregunta is not None else batches(
         messages, report["questions"], report["conflicts"], fallen, report["closed_questions"]
     )
-    report["debt"] = debt(root)
+    report["debt"] = None if pregunta is not None else debt(root)
     return report, unreadable, invalid, nivel_code, pausas_code, guardia_code, pilot_code, pilot_notice_info
 
 
@@ -1181,11 +1225,15 @@ def main():
                "Puede nombrar varios IDs. La fecha corresponde al último mensaje del supervisor.",
     )
     parser.add_argument("--json", action="store_true", help="emite el resumen como JSON")
+    parser.add_argument("--pregunta", metavar="MSG_ID",
+                        help="consulta solo el run y el estado de esta pregunta (requiere --json)")
     args = parser.parse_args()
+    if args.pregunta is not None and not args.json:
+        parser.error("--pregunta requiere --json")
     logging.basicConfig(format="%(message)s", level=logging.INFO)
     event = {"event": "estado", "pid": os.getpid()}
     try:
-        report, unreadable, invalid, nivel_code, pausas_code, guardia_code, pilot_code, pilot_notice_info = snapshot()
+        report, unreadable, invalid, nivel_code, pausas_code, guardia_code, pilot_code, pilot_notice_info = snapshot(args.pregunta)
     except (ReadError, OSError, UnicodeError, KeyError, TypeError, ValueError,
             subprocess.TimeoutExpired) as error:
         event.update(outcome="error")

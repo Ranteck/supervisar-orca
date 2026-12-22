@@ -75,12 +75,15 @@ def read_project(root, marker):
 
     code = 0
     try:
-        result = subprocess.run([sys.executable, script, "--json"], cwd=root, capture_output=True, timeout=18)
+        result = subprocess.run(
+            [sys.executable, script, "--json", *(["--pregunta", reply_to] if reply_to else [])],
+            cwd=root, capture_output=True, timeout=18,
+        )
         code = result.returncode
         if not code:
             report = json.loads(result.stdout)
             question_fields = ("msg_id", "orchestrator", "created_at", "question", "options",
-                               "options_text", "recommended", "context", "terminal", "run")
+                               "options_text", "recommended", "context", "terminal", "run", "summary")
 
             def project_questions(rows, extra=()):
                 if not isinstance(rows, list):
@@ -108,6 +111,8 @@ def read_project(root, marker):
                 if reply_to in closed:
                     detail = closed[reply_to]
                     data["closed_question"] = {field: detail[field] for field in ("reason", "answers")}
+                    if "origin" in detail:
+                        data["closed_question"]["origin"] = detail["origin"]
             current = run.read_text().strip()
             data["run"] = current
             if watch == "1":
@@ -451,6 +456,7 @@ function question(row: Record<string, unknown>): Question {
     orchestrator: string(row.orchestrator),
     created_at,
     question: string(row.question),
+    summary: row.summary === undefined ? '' : string(row.summary),
     options,
     options_text: string(row.options_text),
     recommended,
@@ -1061,6 +1067,8 @@ function parseClosedQuestion(value: unknown) {
   const reason = closureReasons.find(item => item === row.reason)
   const answers = list(row.answers).map(string)
   if (!reason || (reason === 'answered') !== (answers.length > 0)) throw new TypeError('closed_question')
+  if (reason === 'answered' && answers.length === 1) return { reason, answers, origin: answerOrigin(row.origin) }
+  if (row.origin !== undefined) throw new TypeError('origin')
   return { reason, answers }
 }
 

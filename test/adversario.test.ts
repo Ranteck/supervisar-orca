@@ -158,7 +158,8 @@ function setupEnv(options: {
   })
   mkdirSync(join(root, 'scripts'))
   writeFileSync(join(root, 'scripts/estado'), `import pathlib, sys
-assert sys.argv[1:] == ["--json"]
+args = sys.argv[1:]
+assert args == ["--json"] or (len(args) == 3 and args[:2] == ["--json", "--pregunta"] and args[2].startswith("msg_"))
 print(pathlib.Path("estado.json").read_text())
 `)
   const binDir = join(root, 'bin')
@@ -259,7 +260,7 @@ print(pathlib.Path("estado.json").read_text())
 
 const alphaQuestion = fixture.alpha.questions[0] as Question
 const betaQuestion = fixture.beta.questions[0] as Question
-const closedAlpha = { ...fixture.alpha, questions: [], closed_questions: { msg_alpha: { reason: 'answered', answers: ['a) CSV'] } } }
+const closedAlpha = { ...fixture.alpha, questions: [], closed_questions: { msg_alpha: { reason: 'answered', answers: ['a) CSV'], origin: 'other' } } }
 const home = (id = 'home') => ({ id, home: true, homeOf: 'owner', closed: false, lastActivityAt: 0 })
 const chatList = (id = 'home') => ({ result: { chats: [home(id)] } })
 const sendOk = { result: {} }
@@ -513,7 +514,7 @@ test('corrupt Home records respect the first-use wait and expose pending sends',
 test('adversarial table: forgery, stale ask, colliding buttons, and body validation in bot.ts', () => {
   const q1: Question = {
     msg_id: 'msg_q1', orchestrator: '/priv/orq', created_at: '2026-12-13T10:00:00.000Z',
-    question: '¿Sigo?', options: ['a) sí', 'b) no'], options_text: '', recommended: 0,
+    question: '¿Sigo?', summary: '', options: ['a) sí', 'b) no'], options_text: '', recommended: 0,
     context: 'intent/p/plan.md', terminal: 'term_1'
   }
   const b1 = botBrief(q1, 'Alpha')

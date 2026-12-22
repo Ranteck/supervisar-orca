@@ -397,14 +397,17 @@ export default function activate(
       const isOpen = report.questions.some(item => item.msg_id === msgId)
       const conflict = isOpen ? undefined : report.conflicts.find(item => item.msg_id === msgId)
       code = 'already_answered'
-      if (answered.has(msgId) && !(conflict && origin === 'panel')) return { closed: 'answered', answers: [] }
+      if (answered.has(msgId) && !(conflict && origin === 'panel')) {
+        return { closed: 'answered', answers: closedQuestion?.answers ?? [], origin: closedQuestion?.origin }
+      }
       if (!isOpen && (!conflict || origin !== 'panel')) {
         code = conflict ? 'question_conflict' : 'already_closed'
         return {
           closed: conflict ? 'conflict' : closedQuestion?.reason,
           answers: conflict
             ? [...new Set(conflict.answers.map(answer => answer.text))]
-            : closedQuestion?.answers ?? []
+            : closedQuestion?.answers ?? [],
+          origin: closedQuestion?.origin
         }
       }
       if (action === 'resuelta' && !report.run) {
@@ -473,7 +476,19 @@ export default function activate(
       if ('busy' in result) {
         throw new PanelError('conflict', 'Ya se está enviando una respuesta para esta pregunta.', 'send_in_progress', 'verificar pregunta abierta')
       }
-      if ('closed' in result) throw closureError(result)
+      if ('closed' in result) {
+        if (result.closed === 'answered' && result.answers.length === 1) {
+          const intro = result.origin === 'tab'
+            ? 'Ya la habías respondido en su pestaña'
+            : 'Ya tenía respuesta, por otro canal o de un envío anterior'
+          const ending = parsed.action === 'reply'
+            ? 'No hacía falta responder de nuevo; tu respuesta de ahora no se envió.'
+            : 'No hacía falta sacarla.'
+          return { ok: false as const, answered: true as const,
+            message: `${intro}: «${result.answers[0]}». ${ending}` }
+        }
+        throw closureError(result)
+      }
       return result
     } catch (cause) {
       if (cause instanceof PanelError && parsed.action === 'reply' && cause.uncertainDelivery) {

@@ -8,6 +8,7 @@ const baseQuestion: Question = {
   orchestrator: 'orq-demo',
   created_at: '2026-12-10T10:00:00Z',
   question: '¿Aprobamos el cambio?',
+  summary: '',
   options: ['a) Sí', 'b) No'],
   options_text: 'a) Sí · b) No',
   recommended: 0,
@@ -108,7 +109,7 @@ test('REQ-2 REQ-9: double tap while in flight sends once, and taps at 999 ms vs 
     now = 101_000
     await ui.press(optA)
     assert.equal(replies.length, 2)
-    assert.deepEqual(replies[1], { project: 'alpha', msg_id: 'msg_2', action: 'reply', body: 'a) Sí' })
+    assert.deepEqual(replies[1], { project: 'alpha', msg_id: 'msg_2', action: 'reply', body: 'a) Sí — comentario: Texto rápido' })
     assert.ok(ui.find({ type: 'Heading', text: '¿Tercera?' }))
   } finally {
     releaseFirst?.()

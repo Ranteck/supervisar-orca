@@ -8,6 +8,7 @@ const baseQuestion: Question = {
   orchestrator: 'orq-demo',
   created_at: '2026-12-10T10:00:00Z',
   question: '¿Aprobamos el cambio?',
+  summary: '',
   options: ['a) Sí', 'b) No'],
   options_text: 'a) Sí · b) No',
   recommended: 0,
@@ -229,7 +230,7 @@ test('REQ-1 REQ-2 REQ-6 REQ-7: conflicts in folded groups count in group header,
   try {
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 2' }))
     assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 2' })?.props.open, false)
-    assert.equal(ui.find({ type: 'Collapsible', label: 'Sin nadie esperando · 1' })?.props.open, false)
+    assert.equal(ui.find({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })?.props.open, false)
     assert.equal(ui.find({ type: 'ListItem', text: /¿Alpha conflicto\?/ }), null)
 
     await ui.press({ type: 'ListItem', text: /¿Beta pregunta\?/ })
