@@ -1,4 +1,4 @@
-import { mock } from 'node:test'
+import { after, mock } from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
@@ -14,6 +14,12 @@ import { botBrief } from '../src/bot.ts'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 
 const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
+const originalOrcaDataPath = process.env.ORCA_USER_DATA_PATH
+delete process.env.ORCA_USER_DATA_PATH
+after(() => {
+  if (originalOrcaDataPath !== undefined) process.env.ORCA_USER_DATA_PATH = originalOrcaDataPath
+})
+
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/estado.json', import.meta.url), 'utf8'))
 const capabilities = ['workspace:read', 'workspace:write', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own']
 
@@ -383,13 +389,16 @@ test('the manifest grants only the permissions Supervisar uses', () => {
   assert.deepEqual(manifest.contributes.events, [{ on: 'agent.status.changed' }])
 })
 
-test('only the bot request transport may import filesystem APIs, and sources avoid direct process imports', () => {
+test('filesystem and process imports stay within their designated transport modules', () => {
   const sources = new URL('../src/', import.meta.url)
   for (const file of readdirSync(sources, { recursive: true, encoding: 'utf8' })) {
     if (!/\.tsx?$/.test(file)) continue
     const source = readFileSync(new URL(file, sources), 'utf8')
     const imports = source.match(/['"]node:(?:child_process|fs)(?:\/[^'"]*)?['"]/g) ?? []
-    assert.deepEqual(imports, file === 'fuentes.ts' || file === 'bot-worker.ts' ? ["'node:fs/promises'"] : [], file)
+    const allowed = file === 'fuentes.ts'
+      ? ["'node:child_process'", "'node:fs'", "'node:fs/promises'"]
+      : file === 'bot-worker.ts' ? ["'node:fs/promises'"] : []
+    assert.deepEqual(imports, allowed, file)
   }
 })
 
@@ -802,6 +811,155 @@ test('skips a missing project directory without logging a project failure', asyn
   }
 })
 
+// Process fixtures use the same fake CLI as the terminal fixtures.
+async function withResponseTransport(transport: 'process' | 'terminal', run: (
+  env: ReturnType<typeof setupPanelEnv>, worker: Awaited<ReturnType<typeof mountWorker>>
+) => Promise<void>) {
+  const env = setupPanelEnv()
+  const previous = { ...process.env }
+  delete process.env.ORCA_USER_DATA_PATH
+  if (transport === 'process') {
+    symlinkSync(join(env.root, 'bin'), join(env.root, 'linux-orca-cli-shim'))
+    process.env.ORCA_USER_DATA_PATH = env.root
+  }
+  process.env.ORCA_LOG = join(env.root, 'orca-commands.jsonl')
+  process.env.ORCA_UNMOCKED = join(env.root, 'unmocked-cli')
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await run(env, worker)
+  } finally {
+    await worker.deactivate()
+    for (const key of ['ORCA_USER_DATA_PATH', 'ORCA_LOG', 'ORCA_UNMOCKED']) {
+      if (previous[key] === undefined) delete process.env[key]
+      else process.env[key] = previous[key]
+    }
+    env.cleanup()
+  }
+}
+
+function responsePython(env: ReturnType<typeof setupPanelEnv>, command: string) {
+  const python = join(env.root, 'bin/python3')
+  rmSync(python)
+  writeFileSync(python, '#!/bin/sh\ncase "$1" in */scripts/responder) ' + command +
+    ' ;; esac\nexec /usr/bin/python3 "$@"\n', { mode: 0o755 })
+}
+
+for (const body of ["literal ' $HOME", "-x ' $HOME"]) {
+  test('process uses the fake CLI exactly once with literal response ' + body, async () => {
+    await withResponseTransport('process', async (env, worker) => {
+      assert.deepEqual(await worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body
+      }), { ok: true })
+      assert.equal(env.host.callsOf('terminal.create').length, 0)
+      assert.deepEqual(env.readCommands(), [[
+        'orchestration', 'reply', '--id', 'msg_alpha',
+        ...(body.startsWith('-') ? ['--body=' + body] : ['--body', body]), '--json'
+      ]])
+      const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+      assert.equal(log.transport, 'process')
+      assert.ok(Number.isFinite(log.duration_ms) && log.duration_ms >= 0)
+      assert.equal(worker.logs.join('\n').includes(body), false)
+    })
+  })
+}
+
+test('process refuses an already answered question without a reply or terminal', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+      ...fixture.alpha, questions: [], conflicts: [],
+      closed_questions: { msg_alpha: { reason: 'answered', answers: ['previa'], origin: 'tab' } }
+    }))
+    assert.deepEqual(await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'nueva'
+    }), { ok: false, answered: true,
+      message: 'Ya la habías respondido en su pestaña: «previa». No hacía falta responder de nuevo; tu respuesta de ahora no se envió.' })
+    assert.deepEqual(env.readCommands(), [])
+    assert.equal(env.host.callsOf('terminal.create').length, 0)
+  })
+})
+
+test('process timeout during envio is uncertain without terminal fallback', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    await worker.request('pendientes')
+    const terminalCount = env.host.callsOf('terminal.create').length
+    responsePython(env, 'if [ -z "$ORCA_USER_DATA_PATH" ]; then exit 3; fi; /usr/bin/python3 "$@"; exec /usr/bin/sleep 60')
+    const result = await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+    })
+    assert.equal(result.ok, false)
+    assert.ok('uncertain' in result && result.uncertain)
+    assert.equal(env.host.callsOf('terminal.create').length, terminalCount)
+    assert.equal(env.readCommands().filter(args => args[1] === 'reply').length, 1)
+    const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+    assert.equal(log.cause_code, 'process_timeout')
+    assert.ok(log.duration_ms >= 23_000)
+  })
+})
+
+for (const transport of ['process', 'terminal'] as const) {
+  test(transport + ' treats responder exit 3 as uncertain', async () => {
+    await withResponseTransport(transport, async (env, worker) => {
+      responsePython(env, 'exit 3')
+      const result = await worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+      })
+      assert.equal(result.ok, false)
+      assert.ok('uncertain' in result && result.uncertain)
+    })
+  })
+}
+
+for (const [label, command] of [
+  ['signal', 'kill -TERM $$'],
+  ['unexpected exit', 'exit 42'],
+  ['unreadable receipt', 'printf invalid; exit 0']
+]) {
+  test('process handles ' + label + ' as uncertain without retrying', async () => {
+    await withResponseTransport('process', async (env, worker) => {
+      responsePython(env, command)
+      const result = await worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+      })
+      assert.ok(!result.ok && 'uncertain' in result && result.uncertain)
+      assert.equal(env.host.callsOf('terminal.create').length, 0)
+    })
+  })
+}
+
+test('CLI detection requires an executable file in the shim directory', () => {
+  const root = mkdtempSync(join(tmpdir(), 'supervisar-cli-'))
+  try {
+    const directory = join(root, 'linux-orca-cli-shim')
+    const env = { ORCA_USER_DATA_PATH: root }
+    assert.equal(fuentes.orcaCliDirectory({}), null)
+    assert.equal(fuentes.orcaCliDirectory(env), null)
+    mkdirSync(directory)
+    const cli = join(directory, 'orca')
+    mkdirSync(cli)
+    assert.equal(fuentes.orcaCliDirectory(env), null)
+    rmSync(cli, { recursive: true })
+    writeFileSync(cli, '#!/bin/sh\n', { mode: 0o644 })
+    assert.equal(fuentes.orcaCliDirectory(env), null)
+    chmodSync(cli, 0o755)
+    assert.equal(fuentes.orcaCliDirectory(env), directory)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('without CLI directory uses the two temporary terminals and logs transport and duration', async () => {
+  await withResponseTransport('terminal', async (env, worker) => {
+    assert.deepEqual(await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+    }), { ok: true })
+    assert.deepEqual(env.host.callsOf('terminal.create').map(call => call.title),
+      ['Supervisar · lectura', 'Supervisar · respuesta'])
+    const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+    assert.equal(log.transport, 'terminal')
+    assert.ok(Number.isFinite(log.duration_ms) && log.duration_ms >= 0)
+  })
+})
+
 test('reply reports success when delivery is confirmed but terminal cleanup fails', async () => {
   const env = setupPanelEnv()
   const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
@@ -934,7 +1092,7 @@ for (const { label, detail, message, code } of [
       assert.deepEqual(env.readCommands(), [])
       const events = worker.logs.map(line => JSON.parse(line)).filter(event => event.event === 'panel.responder')
       assert.equal(events.length, 1)
-      assert.deepEqual(Object.keys(events[0]).sort(), ['action', 'code', 'event', 'id', 'msg_id', 'operation', 'outcome'])
+      assert.deepEqual(Object.keys(events[0]).sort(), ['action', 'code', 'duration_ms', 'event', 'id', 'msg_id', 'operation', 'outcome', 'transport'])
       assert.equal(events[0].code, code)
       assert.equal(events[0].outcome, 'rejected')
       const logs = worker.logs.join('\n')
