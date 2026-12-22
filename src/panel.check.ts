@@ -65,7 +65,14 @@ const conflicto: Conflict = {
 const caido: Fallen = {
   run: 'run_demo_caido', msg_id: 'msg_alta', created_at: hoursAgo(5), session: 'session-demo',
   profile: 'claude', worktree: '/demo/caido', status: 'inactive', intent: 'intent/caido/intent.md',
+  effort: 'medium', blocked: null,
   questions: [question('msg_caida', { orchestrator: 'orq-caido', question: '¿Retomamos la migración?' })]
+}
+const caidoBloqueado: Fallen = {
+  run: 'run_demo_bloqueado', msg_id: 'msg_alta_bloqueado', created_at: hoursAgo(8), session: null,
+  profile: 'claude', worktree: '/demo/bloqueado', status: 'inactive', intent: 'intent/bloqueado/intent.md',
+  effort: 'medium', blocked: 'sin_sesion',
+  questions: []
 }
 
 const alpha = project('alpha', { questions: [largo, ruta], conflicts: [conflicto], caidos: [caido] })
@@ -119,6 +126,8 @@ export default defineCheck({
       }
     }
   },
+  'caido-reabrir': { requests: { pendientes: snapshot(project('alpha', { caidos: [caido] })) } },
+  'caido-bloqueado': { requests: { pendientes: snapshot(project('alpha', { caidos: [caidoBloqueado] })) } },
   'cerrada-afuera': {
     requests: { pendientes: lista },
     persisted: {

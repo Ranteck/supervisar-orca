@@ -20,6 +20,17 @@ const loading = atom(false)
 const error = atom('')
 const readAt = atom<number | null>(null)
 const fallenOpen = atom(false)
+type FallenBlocked = NonNullable<PanelFallen['blocked']>
+type FallenState = { opening?: boolean; error?: string; errorTone?: Tone; info?: string }
+const fallenStates = atom<Record<string, FallenState>>({})
+const openingFallen = new Set<string>()
+const fallenKey = (projectId: string, run: string) => JSON.stringify([projectId, run])
+const fallenBlockedText: Record<FallenBlocked, string> = {
+  sin_sesion: 'No se puede reabrir desde acá: no quedó guardada su sesión. Pedile al supervisor que lo retome.',
+  sin_perfil: 'No se puede reabrir desde acá: no se sabe con qué perfil corría. Pedile al supervisor que lo retome.',
+  sin_conversacion: 'No se puede reabrir desde acá: su conversación ya no está en el disco. Pedile al supervisor que lo retome.'
+}
+const FALLEN_REOPEN_HINT = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Si lo pausaste, no hagas nada: sale de la lista a los 7 días.'
 const settingsOpen = atom(false)
 const channelsBusy = atom(false)
 const channelsError = atom('')
@@ -135,6 +146,25 @@ async function refresh(signal: AbortSignal, requested = false) {
         set(botError, null)
         set(botRestartNotice, null)
       }
+      update(fallenStates, previous => {
+        const keys = Object.keys(previous)
+        if (keys.length === 0) return previous
+        const live = new Set(snapshot.projects.flatMap(project =>
+          project.caidos.map(item => fallenKey(project.id, item.run))
+        ))
+        const presentProjects = new Set(snapshot.projects.map(project => project.id))
+        let changed = false
+        const next = { ...previous }
+        for (const key of keys) {
+          if (live.has(key)) continue
+          const projectId = entryProjectId(key)
+          if (snapshot.complete && (projectId === undefined || presentProjects.has(projectId))) {
+            delete next[key]
+            changed = true
+          }
+        }
+        return changed ? next : previous
+      })
       set(view, snapshot)
       set(error, '')
       set(readAt, Date.now())
@@ -160,6 +190,7 @@ export function setup({ signal, subscriptions }: PanelContext) {
     } while (changedWhileLoading && !signal.aborted)
   }
   manual = () => readLatest(true)
+  signal.addEventListener('abort', () => { openingFallen.clear() }, { once: true })
   subscriptions.push(plugin.on('pendientes.changed', () => {
     set(confirming, null)
     if (read(loading)) changedWhileLoading = true
@@ -613,6 +644,71 @@ function QuestionRow({ entry }: { entry: Entry }) {
   </ListItem>
 }
 
+async function reopenFallen(project: ProjectView, item: PanelFallen) {
+  if (item.blocked) return
+  const key = fallenKey(project.id, item.run)
+  if (openingFallen.has(key) || read(fallenStates)[key]?.opening) return
+  openingFallen.add(key)
+  update(fallenStates, previous => ({ ...previous, [key]: { opening: true } }))
+  try {
+    const result = await plugin.request('reabrir', { project: project.id, run: item.run })
+    if (!(key in read(fallenStates))) return
+    if (!result.focused) {
+      const info = result.opened
+        ? 'Se abrió la pestaña, pero no se pudo ir a ella.'
+        : 'La pestaña ya estaba abierta, pero no se pudo ir a ella.'
+      update(fallenStates, previous => ({ ...previous, [key]: { info } }))
+      return
+    }
+    update(fallenStates, previous => {
+      if (!(key in previous)) return previous
+      const next = { ...previous }
+      delete next[key]
+      return next
+    })
+  } catch (cause) {
+    if (!(key in read(fallenStates))) return
+    const isTimeout = cause instanceof Error && 'code' in cause && (cause as { code?: unknown }).code === 'timeout'
+    const message = isTimeout
+      ? 'Tardó demasiado en responder: puede que la pestaña se haya abierto. Fijate antes de tocar otra vez.'
+      : cause instanceof Error ? cause.message : 'No se pudo reabrir la pestaña.'
+    update(fallenStates, previous => ({
+      ...previous,
+      [key]: { error: message, errorTone: isTimeout ? 'warning' : 'danger' }
+    }))
+  } finally {
+    openingFallen.delete(key)
+  }
+}
+
+function FallenRow({ project, item }: { project: ProjectView; item: PanelFallen }) {
+  const blocked = item.blocked ? fallenBlockedText[item.blocked] : null
+  const state = read(fallenStates)[fallenKey(project.id, item.run)]
+  const name = item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name
+  return <ListItem
+    disabled={Boolean(blocked)}
+    onPress={blocked ? undefined : () => void reopenFallen(project, item)}>
+    <Box gap="xs" grow minWidth={0}>
+      <Text weight="medium">{name}</Text>
+      {blocked ? <Text>{blocked}</Text>
+        : state?.opening ? <Text muted size="sm">Abriendo…</Text>
+          : state?.info ? <Text size="sm" tone="warning">{state.info}</Text>
+            : state?.error ? <Stack gap="xs">
+              <Text size="sm" tone={state.errorTone ?? 'danger'}>
+                {state.errorTone === 'warning' ? state.error : `No se pudo reabrir: ${state.error}`}
+              </Text>
+              {state.errorTone !== 'warning' && <Text muted size="sm">Tocá para reintentar.</Text>}
+            </Stack>
+              : <Text>{FALLEN_REOPEN_HINT}</Text>}
+      {Boolean(item.questions?.length) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
+      {(item.questions ?? []).map(question => <Text key={question.msg_id}>{withoutReplacement(question.question)}</Text>)}
+      <Text muted size="sm">
+        {project.name} · {item.run} · {item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}
+      </Text>
+    </Box>
+  </ListItem>
+}
+
 const PATH = /^(?:[\w.@~-]+\/)+[\w.@~-]+$|^\/(?:[\w.@~-]+\/)*[\w.@~-]+$/
 
 function optionLabel(option: string) {
@@ -934,17 +1030,11 @@ export default function Panel() {
     {fallen.length > 0 && <Collapsible title={'Pestaña cerrada · ' + fallen.length}
       description="Puede ser una pausa tuya o una caída"
       open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>
-      {read(fallenOpen) && fallen.map(({ project, item }) =>
-        <Stack key={JSON.stringify([project.id, item.msg_id])} gap="xs">
-          <Text weight="medium">{item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name}</Text>
-          <Text>Si lo pausaste, no hagas nada: sale de la lista a los 7 días. Si no, pedile al supervisor que lo retome.</Text>
-          {Boolean(item.questions?.length) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
-          {(item.questions ?? []).map(question => <Text key={question.msg_id}>{withoutReplacement(question.question)}</Text>)}
-          <Text muted size="sm">
-            {project.name} · {item.run} · {item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}
-          </Text>
-        </Stack>
-      )}
+      {read(fallenOpen) && <List label="Trabajos con pestaña cerrada">
+        {fallen.map(({ project, item }) =>
+          <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} />
+        )}
+      </List>}
     </Collapsible>}
   </Stack>
 }
