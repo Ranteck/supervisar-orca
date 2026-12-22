@@ -342,7 +342,7 @@ test('sends the literal option once on touch, focuses the tab, and removes confi
   }
 })
 
-test('sends the touched option even when the composer has an unsent draft', async () => {
+test('sends the touched option with the composer draft as a comment', async () => {
   const replies: ReplyInput[] = []
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ incomplete: false, complete: true, projects: [alpha] }),
@@ -352,8 +352,8 @@ test('sends the touched option even when the composer has an unsent draft', asyn
     await ui.press(firstRow)
     await ui.type({ type: 'Input', label: 'Respuesta' }, 'CSV por ahora')
     await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
-    assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }],
-      'Touching the option must send its text when a draft exists')
+    assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON — comentario: CSV por ahora' }],
+      'Touching the option must send its full text and comment when a draft exists')
   } finally {
     ui.unmount()
   }
@@ -363,7 +363,7 @@ for (const [label, body, message] of [
   ['over 500 characters', 'b) ' + 'x'.repeat(498), 'La respuesta no puede superar los 500 caracteres.'],
   ['with a tab', 'b) dos\tpalabras', 'La respuesta debe ser de una sola línea sin caracteres de control.']
 ]) {
-  test('sends an option ' + label + ' verbatim and preserves the draft on rejection', async () => {
+  test('rejects an option ' + label + ' with comment and preserves the draft', async () => {
     const replies: ReplyInput[] = []
     const ui = await mount(panel, { host: mockHost({ requests: {
       pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...alpha, questions: [{ ...first, options: [body] }] }] }),
@@ -377,12 +377,14 @@ for (const [label, body, message] of [
       const input = { type: 'Input', label: 'Respuesta' }
       await ui.type(input, 'CSV por ahora')
       await ui.press({ type: 'ListItem', text: /^b\) / })
-      // REQ-13: the panel moved on to the next question; the error waits on the one that failed.
-      await ui.press({ type: 'Button', text: '← Pendientes' })
-      await ui.press(firstRow)
+      if (label !== 'over 500 characters') {
+        // REQ-13: a worker rejection stays on the original question after advancing.
+        await ui.press({ type: 'Button', text: '← Pendientes' })
+        await ui.press(firstRow)
+      }
       assert.ok(ui.find({ type: 'Text', text: message }))
       assert.equal(ui.valueOf(input), 'CSV por ahora')
-      assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body }])
+      assert.deepEqual(replies, label === 'over 500 characters' ? [] : [{ project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: body + ' — comentario: CSV por ahora' }])
     } finally {
       ui.unmount()
     }
@@ -957,6 +959,65 @@ for (const action of ['option', 'draft', 'resolved']) {
       await ui.press({ type: 'Button', text: 'Cerrar' })
       assert.equal(ui.find({ type: 'Callout', text: /Se cerró en otro lado/ }), null)
       assert.equal((ui.persisted.plugin.drafts as Record<string, string> | undefined)?.[draftKey], undefined)
+    } finally { ui.unmount() }
+  })
+}
+
+for (const outcome of ['success', 'failure', 'answered', 'too long', 'unlabelled', 'no comment', 'conflict', 'display']) {
+  test('option explanation and optional comment: ' + outcome, async () => {
+    const option = outcome === 'unlabelled' ? 'CSV — Formato plano' : 'a) CSV (local) — Formato plano: compatible'
+    const comment = outcome === 'too long' ? 'x'.repeat(500) : outcome === 'no comment' ? '' : 'Con revisión (mañana): sí — urgente'
+    const item = { ...first, question: '¿Elegimos?', options: [option], recommended: null }
+    const calls: ReplyInput[] = []
+    const draftKey = JSON.stringify(['alpha', item.msg_id])
+    const ui = await mount(panel, {
+      host: mockHost({ requests: {
+        pendientes: () => ({ incomplete: false, complete: true, projects: [{
+          ...alpha, questions: outcome === 'conflict' ? [] : ['too long', 'unlabelled'].includes(outcome) ? [item, second] : [item], caidos: [],
+          conflicts: outcome === 'conflict' ? [{ ...item, answers: alpha.conflicts[0].answers }] : []
+        }] }),
+        responder: (input: ReplyInput) => {
+          calls.push(input)
+          if (outcome === 'failure') throw new Error('No llegó')
+          if (outcome === 'answered') return { ok: false, answered: true, message: 'Ya tenía respuesta.' }
+          return { ok: true }
+        }
+      } }),
+      persisted: outcome === 'answered' ? { plugin: { closedNotices: [{ id: draftKey, text: 'Aviso anterior' }] } } : undefined
+    })
+    try {
+      await ui.press({ type: 'ListItem', text: /¿Elegimos\?/ })
+      const [label, explanation] = option.split(' — ')
+      if (outcome === 'display') {
+        assert.ok(ui.find({ type: 'Text', text: label }))
+        const detail = ui.find({ type: 'Text', text: explanation })
+        assert.equal(detail?.props.size, 'sm')
+        assert.equal(detail?.props.muted, true)
+        assert.equal(ui.find({ type: 'Input', label: 'Respuesta' })?.props.placeholder, 'Comentario opcional, u otra respuesta')
+        return
+      }
+      if (comment) await ui.type({ type: 'Input', label: 'Respuesta' }, comment)
+      await ui.press({ type: 'ListItem', text: new RegExp(label.startsWith('a)') ? '^a\\)' : '^CSV') })
+      if (outcome === 'too long' || outcome === 'unlabelled') {
+        assert.deepEqual(calls, [])
+        assert.ok(ui.find({ type: 'Heading', text: '¿Elegimos?' }))
+        assert.ok(ui.find({ type: 'Callout', text: outcome === 'too long' ? /500 caracteres/ : /Esta opción no admite comentario\. Borrá el texto para elegirla, o mandalo como respuesta con Enviar\./ }))
+        assert.equal(ui.valueOf({ type: 'Input', label: 'Respuesta' }), comment)
+      } else {
+        assert.deepEqual(calls, [{ project: 'alpha', msg_id: item.msg_id, action: 'reply',
+          body: comment ? option + ' — comentario: ' + comment : option }])
+        if (outcome === 'failure') {
+          assert.ok(ui.find({ type: 'Callout', text: /No llegó/ }))
+          assert.equal(ui.valueOf({ type: 'Input', label: 'Respuesta' }), comment)
+        } else if (outcome === 'answered') {
+          assert.equal(ui.findAll({ type: 'Callout', text: /Se cerró en otro lado/ }).length, 1)
+          const notice = ui.find({ type: 'Callout', text: /Ya tenía respuesta/ })
+          assert.equal(notice?.text.split(comment).length, 2)
+          assert.equal(ui.find({ text: 'Aviso anterior' }), null)
+        } else {
+          assert.equal((ui.persisted.plugin.drafts as Record<string, string> | undefined)?.[draftKey], undefined)
+        }
+      }
     } finally { ui.unmount() }
   })
 }

@@ -618,7 +618,21 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
   const send = (body: string, sendSource: 'draft' | number) => {
     // Block accidental double-taps landing on the next question right after auto-advance.
     if (Date.now() - read(autoAdvancedAt) < 1000) return
-    if (!sending && body.trim()) return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, sendSource)
+    if (sending || !body.trim()) return
+    if (typeof sendSource === 'number' && draft.trim()) {
+      if (!optionLabel(body)) {
+        changeForm(id, { errorTitle: 'No se pudo enviar', uncertain: false,
+          error: 'Esta opción no admite comentario. Borrá el texto para elegirla, o mandalo como respuesta con Enviar.' })
+        return
+      }
+      body += ' — comentario: ' + draft.trim()
+      if (body.length > 500) {
+        changeForm(id, { errorTitle: 'No se pudo enviar', uncertain: false,
+          error: 'La respuesta no puede superar los 500 caracteres.' })
+        return
+      }
+    }
+    return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, sendSource)
   }
   const terminal = item.terminal
   async function focus() {
@@ -700,12 +714,16 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
             const chosenBy = plainOrigins.length ? 'Elegida por ' + formatOriginList(plainOrigins) : ''
             const detailedAnswers = matchedAnswers.filter(a => !isPlainOptionAnswer(a.text, option, label!))
             const sendingThis = sending && source === i
+            const explanationStart = option.indexOf(' — ')
+            const optionText = explanationStart === -1 ? option : option.slice(0, explanationStart)
+            const explanation = explanationStart === -1 ? '' : option.slice(explanationStart + 3)
             return <ListItem key={`${id}:${i}`}
               icon={i === item.recommended ? 'star' : undefined}
               disabled={sending && !sendingThis}
               onPress={() => send(option, i)}>
               <Box gap="xs" grow minWidth={0}>
-                <Text>{sendingThis ? 'Enviando…' : option}</Text>
+                <Text>{sendingThis ? 'Enviando…' : optionText}</Text>
+                {!sendingThis && explanation ? <Text muted size="sm">{explanation}</Text> : null}
                 {(i === item.recommended || chosenBy || detailedAnswers.length > 0) && !sendingThis && <Row gap="xs" align="center" wrap>
                   {i === item.recommended && <Text muted size="sm">Recomendada</Text>}
                   {chosenBy && <Text size="sm" tone="warning">{chosenBy}</Text>}
@@ -734,7 +752,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
         <Separator />
         <Box direction="row" align="center" gap="xs">
           <Box grow minWidth={0}>
-            <Input key={id} label="Respuesta" labelHidden placeholder={item.options.length ? 'O escribí otra respuesta' : 'Escribí tu respuesta'}
+            <Input key={id} label="Respuesta" labelHidden placeholder={item.options.length ? 'Comentario opcional, u otra respuesta' : 'Escribí tu respuesta'}
               value={draft} maxLength={500} disabled={sending}
               onChange={value => changeDraft(id, value)} onSubmit={value => send(cleanDraft(value), 'draft')} />
           </Box>

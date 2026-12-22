@@ -3055,6 +3055,34 @@ test('responder resuelta on a conflict sends only the supervisor mark and drops 
   }
 })
 
+test('real estado answer_label recognizes option comments with punctuation and parentheses', () => {
+  const script = fileURLToPath(new URL('../scripts/estado', import.meta.url))
+  const labels = execFileSync('python3', ['-c', `
+import runpy, sys, json
+answer_label = runpy.run_path(sys.argv[1])['answer_label']
+options = ['a) CSV (local) — con revisión: mañana', '2) JSON - completo']
+print(json.dumps([answer_label(option + ' — comentario: texto (extra) — sí: no', options) for option in options]))
+`, script], { encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(labels), ['a', '2'])
+})
+
+test('responder forwards an option comment on a conflict with the definitiva prefix', async () => {
+  const env = setupPanelEnv()
+  const option = 'a) CSV (local) — Formato plano'
+  const body = option + ' — comentario: revisar (mañana): sí'
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+    ...fixture.alpha, conflicts: [{ ...fixture.alpha.conflicts[0], options: [option, 'b) JSON'] }]
+  }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual(await worker.request('responder', { project: 'alpha', msg_id: 'msg_conflict', action: 'reply', body }), { ok: true })
+    assert.ok(env.readCommands().some(command => command.includes('definitiva: ' + body)))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
 test('responder reply on a conflict sends definitiva prefix for options, free text, 500-char body, and newly-conflicted questions', async () => {
   let now = 0
   const clock = mock.method(performance, 'now', () => now)
