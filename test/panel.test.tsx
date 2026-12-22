@@ -726,7 +726,7 @@ test('renders a compact list and opens details for questions and conflicts', asy
     assert.equal(ui.find(fallen)?.props.open, false)
     await ui.toggle(fallen)
     assert.ok(ui.find({ text: '¿Retomamos la migración?' }))
-    assert.ok(ui.find({ type: 'Text', text: 'Si lo pausaste, no hagas nada: sale de la lista a los 7 días. Si no, pedile al supervisor que lo retome.' }))
+    assert.ok(ui.find({ type: 'Text', text: reopenHint }))
     assert.ok(ui.find({ type: 'Text', text: 'Sus preguntas no le llegan a nadie hasta que se retome.' }))
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 3' }))
     await ui.press(firstRow)
@@ -1115,7 +1115,7 @@ for (const [intent, name] of [['intent/menu-canales/intent.md', 'menu-canales'],
     try {
       await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })
       assert.equal(ui.find({ type: 'Text', text: name })?.props.weight, 'medium')
-      assert.ok(ui.find({ type: 'Text', text: 'Si lo pausaste, no hagas nada: sale de la lista a los 7 días. Si no, pedile al supervisor que lo retome.' }))
+      assert.ok(ui.find({ type: 'Text', text: reopenHint }))
       assert.equal(ui.find({ type: 'Text', text: 'Sus preguntas no le llegan a nadie hasta que se retome.' }), null)
       assert.ok(ui.find({ type: 'Text', text: 'alpha · run_lost · session-1 · claude' }))
     } finally { ui.unmount() }
@@ -3305,5 +3305,278 @@ test('REQ-8: confirmed reply without terminal omits the tab button, and failed s
     assert.equal(failingUi.find({ type: 'Callout', text: /Enviado a/ }), null)
   } finally {
     failingUi.unmount()
+  }
+})
+
+const reopenHint = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Si lo pausaste, no hagas nada: sale de la lista a los 7 días.'
+const makeFallen = (run: string, fields: Record<string, unknown> = {}) => ({
+  run, msg_id: `msg_${run}`, created_at: first.created_at,
+  session: `session-${run}`, profile: 'claude' as const, worktree: `/alpha/${run}`,
+  status: 'inactive', intent: `intent/${run}/intent.md`,
+  effort: 'medium' as const, blocked: null as 'sin_sesion' | 'sin_perfil' | 'sin_conversacion' | null,
+  questions: [], ...fields
+})
+
+test('REQ-1/REQ-3: touching a fallen row sends reabrir once on double-tap, shows Abriendo…, and keeps other rows active', async () => {
+  const calls: Array<{ project: string; run: string }> = []
+  const resolvers = new Map<string, (value: { opened: boolean; focused: boolean }) => void>()
+  const one = makeFallen('run_one', { questions: [{ ...first, msg_id: 'msg_q_one', question: '¿Seguimos uno?' }] })
+  const two = makeFallen('run_two')
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', caidos: [one, two] }] }),
+    reabrir: input => {
+      calls.push(input)
+      return new Promise(resolve => { resolvers.set(input.run, resolve) })
+    }
+  } }) })
+  const fallenToggle = { type: 'Collapsible', label: 'Pestaña cerrada · 2' }
+  const rowOne = { type: 'ListItem', text: /run_one/ }
+  const rowTwo = { type: 'ListItem', text: /run_two/ }
+  let firstPress: Promise<void> | undefined
+  let secondPress: Promise<void> | undefined
+  let thirdPress: Promise<void> | undefined
+  let otherPress: Promise<void> | undefined
+  try {
+    await ui.toggle(fallenToggle)
+    const lists = ui.findAll({ type: 'List' })
+    const fallenList = lists.find(node => typeof node.props.label === 'string' && node.props.label.length > 0 && /cerrada|caíd/i.test(node.props.label))
+    assert.ok(fallenList, 'Fallen rows must live inside a List with an accessible label')
+    const itemOne = ui.find(rowOne)
+    const itemTwo = ui.find(rowTwo)
+    assert.ok(itemOne)
+    assert.ok(itemTwo)
+    assert.ok(itemOne.text.includes(reopenHint))
+    assert.ok(itemOne.text.includes('Sus preguntas no le llegan a nadie hasta que se retome.'))
+    assert.ok(itemOne.text.includes('¿Seguimos uno?'))
+    assert.ok(itemOne.text.includes('alpha · run_one · session-run_one · claude'))
+
+    // Two synchronous presses before a re-render must only trigger one request.
+    firstPress = ui.press(rowOne)
+    secondPress = ui.press(rowOne)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.deepEqual(calls, [{ project: 'alpha', run: 'run_one' }])
+    assert.ok(ui.find(rowOne)?.text.includes('Abriendo…'))
+    assert.equal(ui.find(rowOne)?.text.includes(reopenHint), false)
+
+    // Tapping again while Abriendo… is rendered still sends nothing extra.
+    thirdPress = ui.press(rowOne)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(calls.length, 1)
+
+    // Another row remains active while run_one is opening.
+    assert.equal(ui.find(rowTwo)?.disabled, false)
+    otherPress = ui.press(rowTwo)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.deepEqual(calls, [
+      { project: 'alpha', run: 'run_one' },
+      { project: 'alpha', run: 'run_two' }
+    ])
+    assert.ok(ui.find(rowTwo)?.text.includes('Abriendo…'))
+
+    resolvers.get('run_one')?.({ opened: true, focused: true })
+    resolvers.get('run_two')?.({ opened: true, focused: true })
+    await Promise.all([firstPress, secondPress, thirdPress, otherPress])
+    assert.equal(ui.find(rowOne)?.text.includes('Abriendo…'), false)
+    assert.equal(ui.find(rowTwo)?.text.includes('Abriendo…'), false)
+  } finally {
+    resolvers.forEach(resolve => resolve({ opened: true, focused: true }))
+    await Promise.allSettled([firstPress, secondPress, thirdPress, otherPress].filter(Boolean))
+    ui.unmount()
+  }
+})
+
+test('REQ-5: blocked fallen rows are disabled, show the reason text, and never call reabrir', async () => {
+  const cases: Array<['sin_sesion' | 'sin_perfil' | 'sin_conversacion', string]> = [
+    ['sin_sesion', 'No se puede reabrir desde acá: no quedó guardada su sesión. Pedile al supervisor que lo retome.'],
+    ['sin_perfil', 'No se puede reabrir desde acá: no se sabe con qué perfil corría. Pedile al supervisor que lo retome.'],
+    ['sin_conversacion', 'No se puede reabrir desde acá: su conversación ya no está en el disco. Pedile al supervisor que lo retome.']
+  ]
+  const calls: Array<{ project: string; run: string }> = []
+  const caidos = cases.map(([blocked], idx) => makeFallen(`run_b${idx}`, {
+    blocked,
+    session: blocked === 'sin_sesion' ? null : `session-${idx}`,
+    profile: blocked === 'sin_perfil' ? null : 'claude'
+  }))
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', caidos }] }),
+    reabrir: input => { calls.push(input); return { opened: true, focused: true } }
+  } }) })
+  try {
+    await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 3' })
+    for (let idx = 0; idx < cases.length; idx++) {
+      const [, expected] = cases[idx]
+      const rowSel = { type: 'ListItem', text: new RegExp(`run_b${idx}`) }
+      const item = ui.find(rowSel)
+      assert.ok(item, `Expected ListItem for run_b${idx}`)
+      assert.equal(item.disabled, true, `Blocked row run_b${idx} must be disabled`)
+      assert.ok(item.text.includes(expected), `Expected reason text for run_b${idx}: got ${item.text}`)
+      assert.equal(item.text.includes(reopenHint), false)
+      await ui.press(rowSel).catch(() => {})
+    }
+    assert.deepEqual(calls, [])
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-3/REQ-1: reabrir error stays on that row and tapping it again retries', async () => {
+  const calls: Array<{ project: string; run: string }> = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{
+      ...empty, id: 'alpha', name: 'alpha', caidos: [makeFallen('run_err'), makeFallen('run_ok')]
+    }] }),
+    reabrir: input => {
+      calls.push(input)
+      if (input.run === 'run_err' && calls.filter(call => call.run === 'run_err').length === 1) {
+        throw hostError('action_failed', 'Falló Orca al abrir.')
+      }
+      return { opened: true, focused: true }
+    }
+  } }) })
+  const errRow = { type: 'ListItem', text: /run_err/ }
+  const okRow = { type: 'ListItem', text: /run_ok/ }
+  try {
+    await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 2' })
+    await ui.press(errRow)
+    assert.equal(calls.length, 1)
+    assert.ok(ui.find(errRow)?.text.includes('Falló Orca al abrir.'))
+    assert.equal(ui.find(errRow)?.disabled, false)
+    assert.equal(ui.find(okRow)?.text.includes('Falló Orca al abrir.'), false)
+    assert.ok(ui.find(okRow)?.text.includes(reopenHint))
+
+    await ui.press(errRow)
+    assert.deepEqual(calls, [
+      { project: 'alpha', run: 'run_err' },
+      { project: 'alpha', run: 'run_err' }
+    ])
+    assert.equal(ui.find(errRow)?.text.includes('Falló Orca al abrir.'), false)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-3: timeout error says the tab may have opened and asks to check before tapping again', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{
+      ...empty, id: 'alpha', name: 'alpha', caidos: [makeFallen('run_to')]
+    }] }),
+    reabrir: () => { throw hostError('timeout', 'Se venció el pedido.') }
+  } }) })
+  const rowSel = { type: 'ListItem', text: /run_to/ }
+  try {
+    await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })
+    await ui.press(rowSel)
+    const text = ui.find(rowSel)?.text ?? ''
+    assert.match(text, /puede.*abierto/i)
+    assert.match(text, /antes de tocar otra vez/i)
+    assert.equal(text.includes(reopenHint), false)
+    assert.equal(text.includes('Tocá para reintentar'), false)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-1: focused false shows a non-error notice without inviting to open another tab', async () => {
+  for (const [opened, expected] of [
+    [true, /Se abrió la pestaña.*no se pudo ir/i],
+    [false, /ya estaba abierta.*no se pudo ir/i]
+  ] as const) {
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => ({ incomplete: false, complete: true, projects: [{
+        ...empty, id: 'alpha', name: 'alpha', caidos: [makeFallen('run_nf')]
+      }] }),
+      reabrir: () => ({ opened, focused: false })
+    } }) })
+    const rowSel = { type: 'ListItem', text: /run_nf/ }
+    try {
+      await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })
+      await ui.press(rowSel)
+      const item = ui.find(rowSel)
+      assert.ok(item)
+      assert.match(item.text, expected)
+      assert.equal(item.text.includes(reopenHint), false)
+      assert.equal(item.text.includes('Tocá para reintentar'), false)
+      assert.equal(item.text.includes('No se pudo reabrir'), false)
+    } finally {
+      ui.unmount()
+    }
+  }
+})
+
+test('REQ-3: refresh preserves opening and error states, and removing a row cleans its state', async () => {
+  let snapshotMode: 'both' | 'only-err' | 'incomplete-empty' | 'empty' = 'both'
+  const calls: Array<{ project: string; run: string }> = []
+  let rejectOpen!: (error: Error) => void
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => {
+      if (snapshotMode === 'incomplete-empty') return { incomplete: true, complete: false, projects: [] }
+      if (snapshotMode === 'empty') return { incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', caidos: [] }] }
+      const caidos = snapshotMode === 'only-err'
+        ? [makeFallen('run_err')]
+        : [makeFallen('run_open'), makeFallen('run_err')]
+      return { incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', caidos }] }
+    },
+    reabrir: input => {
+      calls.push(input)
+      if (input.run === 'run_err') throw hostError('action_failed', 'Error persistente.')
+      return new Promise((_resolve, reject) => { rejectOpen = reject })
+    }
+  } }) })
+  const openRow = { type: 'ListItem', text: /run_open/ }
+  const errRow = { type: 'ListItem', text: /run_err/ }
+  const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+  const pending: Array<Promise<void>> = []
+  try {
+    await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 2' })
+    await ui.press(errRow)
+    assert.ok(ui.find(errRow)?.text.includes('Error persistente.'))
+
+    pending.push(ui.press(openRow))
+    await tick()
+    assert.ok(ui.find(openRow)?.text.includes('Abriendo…'))
+
+    // Refresh while rows are still present keeps both Abriendo… and the error.
+    pending.push(ui.post('pendientes.changed', { ok: true }))
+    await tick()
+    assert.ok(ui.find(openRow)?.text.includes('Abriendo…'))
+    assert.ok(ui.find(errRow)?.text.includes('Error persistente.'))
+    pending.push(ui.press(openRow))
+    await tick()
+    assert.equal(calls.filter(call => call.run === 'run_open').length, 1)
+
+    // Incomplete refresh without the project keeps error and opening states.
+    snapshotMode = 'incomplete-empty'
+    pending.push(ui.post('pendientes.changed', { ok: true }))
+    await tick()
+    snapshotMode = 'both'
+    pending.push(ui.post('pendientes.changed', { ok: true }))
+    await tick()
+    assert.ok(ui.find(errRow)?.text.includes('Error persistente.'))
+    assert.ok(ui.find(openRow)?.text.includes('Abriendo…'))
+
+    // Removing run_open cleans its state; a late failure must not resurrect it when it returns.
+    snapshotMode = 'only-err'
+    pending.push(ui.post('pendientes.changed', { ok: true }))
+    await tick()
+    assert.equal(ui.find(openRow), null)
+    rejectOpen(new Error('Fallo tardío'))
+    await Promise.all(pending)
+    snapshotMode = 'both'
+    await ui.press({ type: 'IconButton', label: 'Actualizar' })
+    assert.ok(ui.find(openRow)?.text.includes(reopenHint))
+    assert.equal(ui.find(openRow)?.text.includes('Abriendo…'), false)
+    assert.equal(ui.find(openRow)?.text.includes('Fallo tardío'), false)
+
+    // Complete refresh removing both cleans run_err too.
+    snapshotMode = 'empty'
+    await ui.press({ type: 'IconButton', label: 'Actualizar' })
+    snapshotMode = 'both'
+    await ui.press({ type: 'IconButton', label: 'Actualizar' })
+    assert.ok(ui.find(errRow)?.text.includes(reopenHint))
+    assert.equal(ui.find(errRow)?.text.includes('Error persistente.'), false)
+  } finally {
+    rejectOpen?.(new Error('cleanup'))
+    await Promise.allSettled(pending)
+    ui.unmount()
   }
 })
