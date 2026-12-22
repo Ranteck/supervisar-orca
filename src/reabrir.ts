@@ -39,7 +39,8 @@ function hostCode(cause: unknown) {
   return cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined
 }
 
-export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, refresh: () => Promise<Snapshot>) {
+export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, refresh: () => Promise<Snapshot>,
+  wait: (ms: number) => Promise<unknown>) {
   const pending = new Map<string, Promise<Result>>()
   const sessions = new Map<string, Promise<Result>>()
   const remembered = new Map<string, { workspaceId: string; terminalId: string; createdAt: number }>()
@@ -54,6 +55,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
     let opened = false
     let focused = false
     let fallback_directory = false
+    let found: 'live' | 'woken' | 'dormant' | 'none' = 'live'
     try {
       const fallen = findFallen(await current(), project, run) ?? rows.get(key)
       if (!fallen) throw noLongerFallen()
@@ -131,20 +133,41 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
             if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'Orca no tiene la carpeta del trabajo entre sus workspaces. Pedile al supervisor que lo retome.')
             const slug = fresh.intent === 'intent/intent.md' ? local.name
               : fresh.intent.replace(/^intent\//, '').replace(/\/intent\.md$/, '').replaceAll('/', '-')
-            let message = 'El usuario reabrió tu pestaña desde el panel. Corré `orca orchestration run-use --id ' + run +
-              '`, cargá `supervisar`, leé los mensajes sin leer, mandá el alta de nuevo y seguí con lo pendiente.'
-            if (fallback_directory) message += ' Tu carpeta ' + fresh.worktree + ' ya no está disponible: estás en la principal del proyecto.'
-            const command = [profile, '--resume', session, '--effort', fresh.effort, '--autocompact', '500k', '--', message].map(quote).join(' ')
-            operation = 'terminal.create'
-            try {
-              ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId: workspace.id, title: 'orq-' + slug, command }))
-            } catch (cause) {
-              const error = new SourceError(operation, 'creation_unconfirmed', 'Orca no confirmó la apertura. Mirá si se abrió antes de reintentar.', cause)
-              unconfirmed.set(session, { at: Date.now(), error })
-              throw error
+            if (!fallback_directory) {
+              // Tabs of a workspace Orca has not opened since it restarted are not listed, and a second process
+              // would resume the same session once they wake up.
+              operation = 'workspace.open'
+              await orca.host.call('workspace.open', { workspaceId: workspace.id })
+              for (let attempt = 0; !terminalId && attempt < 10; attempt++) {
+                await wait(1000)
+                terminalId = await liveTerminal()
+              }
+              if (terminalId) found = 'woken'
+              else {
+                operation = 'terminal.list'
+                const tabs = await orca.host.call('terminal.list', { workspaceId: workspace.id })
+                terminalId = tabs.terminals.find(item => item.title === 'orq-' + slug)?.id
+                if (terminalId) found = 'dormant'
+                else if (tabs.truncated) throw new SourceError(operation, 'truncated', 'No se pudieron listar todas las pestañas del workspace.')
+              }
             }
-            opened = true
-            remembered.set(session, { workspaceId: workspace.id, terminalId, createdAt: Date.now() })
+            if (!terminalId) {
+              found = 'none'
+              let message = 'El usuario reabrió tu pestaña desde el panel. Corré `orca orchestration run-use --id ' + run +
+                '`, cargá `supervisar`, leé los mensajes sin leer, mandá el alta de nuevo y seguí con lo pendiente.'
+              if (fallback_directory) message += ' Tu carpeta ' + fresh.worktree + ' ya no está disponible: estás en la principal del proyecto.'
+              const command = [profile, '--resume', session, '--effort', fresh.effort, '--autocompact', '500k', '--', message].map(quote).join(' ')
+              operation = 'terminal.create'
+              try {
+                ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId: workspace.id, title: 'orq-' + slug, command }))
+              } catch (cause) {
+                const error = new SourceError(operation, 'creation_unconfirmed', 'Orca no confirmó la apertura. Mirá si se abrió antes de reintentar.', cause)
+                unconfirmed.set(session, { at: Date.now(), error })
+                throw error
+              }
+              opened = true
+              remembered.set(session, { workspaceId: workspace.id, terminalId, createdAt: Date.now() })
+            }
           }
         }
         operation = 'terminal.focus'
@@ -155,7 +178,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
           if (!opened) throw cause
           focusCode = hostCode(cause) ?? 'host_call_failed'
         }
-        orca.log(JSON.stringify({ event: 'panel.reopen', id, run, outcome: focused ? 'success' : 'degraded', opened, focused, fallback_directory,
+        orca.log(JSON.stringify({ event: 'panel.reopen', id, run, outcome: focused ? 'success' : 'degraded', opened, focused, fallback_directory, found,
           ...(!focused && { operation, code: focusCode }) }))
         return { opened, focused }
       })

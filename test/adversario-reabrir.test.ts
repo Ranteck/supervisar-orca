@@ -48,7 +48,7 @@ async function setup() {
       'workspace.list': () => ({ workspaces, truncated }),
       'settings.get': { settings: {} },
       'storage.keys': { keys: [] },
-      'statusBar.update': {},
+      'statusBar.update': {}, 'workspace.open': { opened: true },
       'agents.list': ({ workspaceId }) => {
         onList?.()
         return { agents: agents.filter(agent => agent.workspace === workspaceId).map(agent => ({
@@ -75,7 +75,7 @@ async function setup() {
       }
     }
   })
-  const worker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default(orca, undefined, join(root, 'state')) }, { host })
+  const worker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default(orca, undefined, join(root, 'state'), async () => {}) }, { host })
   return { root, lost, previousHome, worker, report, row, workspaces, terminals, agents, created, focused,
     reopen: (params: unknown = input) => worker.request('reabrir', params),
     truncate: () => { truncated = true }, onList: (callback: () => void) => { onList = callback } }

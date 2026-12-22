@@ -48,7 +48,7 @@ print(json.dumps(r))`
       'workspace.list': () => ({ workspaces: [
         { id: 'main', projectId: 'alpha', hostId: 'local', path: root, kind: 'worktree', name: 'main', branch: 'main' },
         { id: 'lost', projectId: 'alpha', hostId: 'local', path: wt, kind: 'worktree', name: 'lost', branch: 'lost/orq' }], truncated: false }),
-      'settings.get': { settings: {} }, 'storage.keys': { keys: [] }, 'storage.get': { value: null }, 'storage.set': {}, 'statusBar.update': {},
+      'settings.get': { settings: {} }, 'storage.keys': { keys: [] }, 'storage.get': { value: null }, 'storage.set': {}, 'statusBar.update': {}, 'workspace.open': { opened: true },
       'agents.list': { agents: [] }, 'terminal.list': { terminals: [], truncated: false },
       'terminal.create': ((args: any) => {
         const terminalId = 'term_' + (++n)
@@ -62,7 +62,7 @@ print(json.dumps(r))`
       'terminal.close': { closed: true }, 'terminal.focus': { focused: true }
     }
   })
-  const worker = await mountWorker({ ...main, default: (orca: any) => main.default(orca, undefined, join(base, 'state')) }, { host })
+  const worker = await mountWorker({ ...main, default: (orca: any) => main.default(orca, undefined, join(base, 'state'), async () => {}) }, { host })
   e.worker = worker; e.reopen = () => worker.request('reabrir', { project: 'alpha', run: 'run_lost' })
   try { await action(e) } finally {
     await worker.deactivate(); Object.assign(process.env, prev); rmSync(base, { recursive: true, force: true })
