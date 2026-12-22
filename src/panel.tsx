@@ -333,9 +333,13 @@ function cutTitle(text: string, max: number): { heading: string; consumed: numbe
   return cutAtWord(head, max)
 }
 
+function withoutReplacement(question: string) {
+  return question.replace(/\s*(?:[·—–-]\s*)?(?:\(\s*reemplaza a\s+msg_[\p{L}\p{N}_-]+(?:[\s,]+(?:y\s+)?msg_[\p{L}\p{N}_-]+)*\s*\)|\breemplaza a\s+msg_[\p{L}\p{N}_-]+(?:[\s,]+(?:y\s+)?msg_[\p{L}\p{N}_-]+)*)/giu, '')
+}
+
 function title(question: string, max = 90) {
   // Skip cutTitle here: a leading statement would hide the question (N2).
-  return cutAtWord(question.replace(/\s+/g, ' ').trim(), max).heading
+  return cutAtWord(withoutReplacement(question).replace(/\s+/g, ' ').trim(), max).heading
 }
 
 function splitQuestion(question: string, max = 200): { heading: string; rest: string } {
@@ -628,7 +632,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
       failed(cause instanceof Error ? cause.message : 'No se pudo enfocar la pestaña.')
     }
   }
-  const { heading, rest } = splitQuestion(item.question, 200)
+  const { heading, rest } = splitQuestion(withoutReplacement(item.question), 200)
   const context = item.context.trim()
   const isPath = PATH.test(context)
   const at = Date.parse(item.created_at)
@@ -652,6 +656,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
       </Toolbar>
       <Heading level={2}>{heading}</Heading>
       {rest && <Markdown content={rest} />}
+      {Boolean(item.summary?.trim()) && <Text>{item.summary}</Text>}
       <Row gap="xs" align="center" wrap>
         <Text muted size="sm">
           {project.name} · {item.orchestrator} ·{' '}
@@ -878,13 +883,15 @@ export default function Panel() {
         {open && <List label={project.name}>{entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}</List>}
       </Collapsible>
     })}
-    {fallen.length > 0 && <Collapsible title={'Sin nadie esperando · ' + fallen.length}
-      description="Su orquestador se cayó; no suman al número"
+    {fallen.length > 0 && <Collapsible title={'Pestaña cerrada · ' + fallen.length}
+      description="Puede ser una pausa tuya o una caída"
       open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>
       {read(fallenOpen) && fallen.map(({ project, item }) =>
         <Stack key={JSON.stringify([project.id, item.msg_id])} gap="xs">
           <Text weight="medium">{item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name}</Text>
-          {(item.questions ?? []).map(question => <Text key={question.msg_id}>{question.question}</Text>)}
+          <Text>Si lo pausaste, no hagas nada: sale de la lista a los 7 días. Si no, pedile al supervisor que lo retome.</Text>
+          {Boolean(item.questions?.length) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
+          {(item.questions ?? []).map(question => <Text key={question.msg_id}>{withoutReplacement(question.question)}</Text>)}
           <Text muted size="sm">
             {project.name} · {item.run} · {item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}
           </Text>

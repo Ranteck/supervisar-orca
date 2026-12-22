@@ -80,7 +80,7 @@ def read_project(root, marker):
         if not code:
             report = json.loads(result.stdout)
             question_fields = ("msg_id", "orchestrator", "created_at", "question", "options",
-                               "options_text", "recommended", "context", "terminal", "run")
+                               "options_text", "recommended", "context", "terminal", "run", "summary")
 
             def project_questions(rows, extra=()):
                 if not isinstance(rows, list):
@@ -453,6 +453,7 @@ function question(row: Record<string, unknown>): Question {
     orchestrator: string(row.orchestrator),
     created_at,
     question: string(row.question),
+    summary: row.summary === undefined ? '' : string(row.summary),
     options,
     options_text: string(row.options_text),
     recommended,

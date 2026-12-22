@@ -513,7 +513,7 @@ test('corrupt Home records respect the first-use wait and expose pending sends',
 test('adversarial table: forgery, stale ask, colliding buttons, and body validation in bot.ts', () => {
   const q1: Question = {
     msg_id: 'msg_q1', orchestrator: '/priv/orq', created_at: '2026-12-13T10:00:00.000Z',
-    question: '¿Sigo?', options: ['a) sí', 'b) no'], options_text: '', recommended: 0,
+    question: '¿Sigo?', summary: '', options: ['a) sí', 'b) no'], options_text: '', recommended: 0,
     context: 'intent/p/plan.md', terminal: 'term_1'
   }
   const b1 = botBrief(q1, 'Alpha')

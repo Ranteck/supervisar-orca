@@ -3,6 +3,7 @@ export type Question = {
   orchestrator: string
   created_at: string
   question: string
+  summary: string
   options: string[]
   options_text: string
   recommended: number | null

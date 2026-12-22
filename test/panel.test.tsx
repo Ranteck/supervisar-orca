@@ -718,10 +718,12 @@ test('renders a compact list and opens details for questions and conflicts', asy
       node.props.format === 'duration' && node.props.tone === 'warning'))
     assert.ok(ui.find({ type: 'Badge', text: 'Conflicto' }))
     assert.equal(ui.find({ type: 'KeyValue' }), null)
-    const fallen = { type: 'Collapsible', label: 'Sin nadie esperando · 1' }
+    const fallen = { type: 'Collapsible', label: 'Pestaña cerrada · 1' }
     assert.equal(ui.find(fallen)?.props.open, false)
     await ui.toggle(fallen)
     assert.ok(ui.find({ text: '¿Retomamos la migración?' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Si lo pausaste, no hagas nada: sale de la lista a los 7 días. Si no, pedile al supervisor que lo retome.' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Sus preguntas no le llegan a nadie hasta que se retome.' }))
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 3' }))
     await ui.press(firstRow)
     assert.ok(ui.find({ type: 'Heading', text: firstTitle }))
@@ -1013,8 +1015,8 @@ test('F6 F7 F8 F12 F13 F16 F19 refresh chrome, read errors, fallen description, 
     assert.ok(ui.find({ type: 'Text', text: /^Actualizado/ }))
     assert.equal(ui.find({ type: 'RelativeTime' })?.props.muted, true)
     assert.ok(ui.find({ type: 'List', label: 'alpha' }))
-    const fallen = { type: 'Collapsible', label: 'Sin nadie esperando · 1' }
-    assert.equal(ui.find(fallen)?.props.description, 'Su orquestador se cayó; no suman al número')
+    const fallen = { type: 'Collapsible', label: 'Pestaña cerrada · 1' }
+    assert.equal(ui.find(fallen)?.props.description, 'Puede ser una pausa tuya o una caída')
     await ui.toggle(fallen)
     const meta = ui.find({ type: 'Text', text: 'alpha · run_lost · session-1 · claude' })
     assert.equal(meta?.props.muted, true)
@@ -1048,8 +1050,10 @@ for (const [intent, name] of [['intent/menu-canales/intent.md', 'menu-canales'],
       }] })
     } }) })
     try {
-      await ui.toggle({ type: 'Collapsible', label: 'Sin nadie esperando · 1' })
+      await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })
       assert.equal(ui.find({ type: 'Text', text: name })?.props.weight, 'medium')
+      assert.ok(ui.find({ type: 'Text', text: 'Si lo pausaste, no hagas nada: sale de la lista a los 7 días. Si no, pedile al supervisor que lo retome.' }))
+      assert.equal(ui.find({ type: 'Text', text: 'Sus preguntas no le llegan a nadie hasta que se retome.' }), null)
       assert.ok(ui.find({ type: 'Text', text: 'alpha · run_lost · session-1 · claude' }))
     } finally { ui.unmount() }
   })
@@ -1059,7 +1063,10 @@ const titleCases = [
   ['1. ¿Apruebo el plan?\n2. …', '1. ¿Apruebo el plan?'],
   ['1. ¿Apruebo el plan? 2. …', '1. ¿Apruebo el plan? 2. …'],
   ['¿Publico la versión nueva (p. ej. hoy a la tarde) o espero al lunes?'],
-  ['Plan de claude-marketplace, rev. 3: ¿lo apruebo?']
+  ['Plan de claude-marketplace, rev. 3: ¿lo apruebo?'],
+  ['¿Seguimos? · reemplaza a msg_uno, msg_dos y msg_tres', '¿Seguimos?'],
+  ['¿Seguimos? (REEMPLAZA A MSG_UNO MSG_DOS)', '¿Seguimos?'],
+  ['¿Seguimos? — reemplaza a msg_uno', '¿Seguimos?']
 ]
 
 for (const [question, expected = question] of titleCases) {
@@ -1069,11 +1076,32 @@ for (const [question, expected = question] of titleCases) {
       pendientes: () => ({ incomplete: false, complete: true, projects: [project] })
     } }) })
     try {
+      if (question !== expected && /reemplaza a/i.test(question)) {
+        assert.ok(ui.find({ type: 'Text', text: expected }))
+        assert.equal(ui.find({ type: 'Text', text: /reemplaza a/i }), null)
+      }
       await ui.press({ type: 'ListItem' })
       assert.equal(ui.find({ type: 'Heading' })?.text, expected)
     } finally { ui.unmount() }
   })
 }
+
+test('detail shows the summary before context, and omits it when empty', async () => {
+  const summary = 'Migrar los datos evita mantener dos sistemas.'
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [
+      { ...alpha, questions: [{ ...first, summary }], conflicts: [], caidos: [] },
+      { ...beta, questions: [{ ...second, summary: '' }] }
+    ] })
+  } }) })
+  try {
+    await ui.press(firstRow)
+    assert.ok(ui.find({ type: 'Text', text: summary }))
+    await ui.press(nextButton)
+    assert.equal(ui.find({ type: 'Text', text: summary }), null)
+    assert.equal(ui.find({ type: 'Text', text: '' }), null)
+  } finally { ui.unmount() }
+})
 
 test('R3 opens the live list when a saved selection is 30 minutes old', async () => {
   const ui = await mount(panel, {

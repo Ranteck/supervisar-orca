@@ -5,7 +5,7 @@ import type { Conflict, Fallen, ProjectView, Question, Snapshot } from './protoc
 const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
 
 const question = (msg_id: string, fields: Partial<Question>): Question => ({
-  msg_id, orchestrator: 'orq-demo', created_at: hoursAgo(1), question: '¿Seguimos?', options: [],
+  msg_id, orchestrator: 'orq-demo', created_at: hoursAgo(1), question: '¿Seguimos?', summary: '', options: [],
   options_text: '', recommended: null, context: '', terminal: 'term_demo', ...fields
 })
 const project = (id: string, fields: Partial<ProjectView>): ProjectView =>
@@ -20,6 +20,7 @@ const selecting = (projectId: string, msgId: string) =>
 
 const largo = question('msg_largo', {
   orchestrator: 'orq-importar',
+  summary: 'Decidí cuánto histórico migrar según el costo de la ventana de mantenimiento.',
   question: '¿Importamos el histórico completo de facturación de los últimos ocho años desde el sistema ' +
     'viejo de contabilidad hacia la base nueva o migramos solamente los últimos doce meses ' +
     'activos sabiendo que el resto queda disponible para consulta en el archivo de solo lectura?',

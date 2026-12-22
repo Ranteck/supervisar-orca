@@ -502,7 +502,7 @@ print(pathlib.Path("estado.json").read_text())
       profile: 'claude', worktree: '/alpha/lost', status: 'inactive', intent: 'intent/lost/intent.md',
       questions: [{
         msg_id: 'msg_lost', orchestrator: 'orq-lost', created_at: '2026-12-08T11:30:00Z',
-        question: '¿Seguimos con la migración?', options: ['1) sí', '2) no'],
+        question: '¿Seguimos con la migración?', summary: '', options: ['1) sí', '2) no'],
         options_text: '1) sí · 2) no', recommended: null, context: '', terminal: null
       }]
     }])
@@ -734,6 +734,29 @@ ${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
     cleanup: () => cleanFixture(root)
   }
 }
+
+test('snapshot carries summary, defaults an absent summary and rejects a non-string summary', async () => {
+  const env = setupPanelEnv()
+  const original = fixture.alpha.questions[0]
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+    ...fixture.alpha, questions: [
+      { ...original, summary: 'Contexto breve' },
+      { ...original, msg_id: 'msg_old' },
+      { ...original, msg_id: 'msg_invalid', summary: 123 }
+    ]
+  }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const { projects: [project] } = await worker.request('pendientes')
+    assert.deepEqual(project.questions.map(q => [q.msg_id, q.summary]), [
+      ['msg_alpha', 'Contexto breve'], ['msg_old', '']
+    ])
+    assert.ok(worker.logs.some(line => line.includes('invalid_question')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
 
 test('discards malformed question and conflict rows and reports their codes', async () => {
   const env = setupPanelEnv()
@@ -2914,7 +2937,7 @@ test('parses real estado output with conflict answers and origins through the pl
         {
           id: 'msg_q1', created_at: '2026-12-08T10:01:00Z',
           subject: 'pregunta: ¿Qué elegimos?',
-          body: 'opciones: a) uno · b) dos · c) tres',
+          body: 'opciones: a) uno · b) dos · c) tres\nresumen: Necesitamos elegir una alternativa.',
           from_handle: 'term_orq', to_handle: 'run:run_sup'
         },
         {
@@ -2974,6 +2997,7 @@ else:
     const view = await worker.request('pendientes')
     assert.equal(view.projects[0].error, undefined)
     assert.equal(view.projects[0].conflicts.length, 1)
+    assert.equal(view.projects[0].conflicts[0].summary, 'Necesitamos elegir una alternativa.')
     assert.deepEqual(view.projects[0].conflicts[0].answers, [
       { text: 'b) dos', origin: 'other', label: 'b' },
       { text: 'a) uno', origin: 'supervisor', label: 'a' },

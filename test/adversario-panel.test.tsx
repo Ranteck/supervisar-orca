@@ -8,6 +8,7 @@ const baseQuestion: Question = {
   orchestrator: 'orq-demo',
   created_at: '2026-12-10T10:00:00Z',
   question: '¿Aprobamos el cambio?',
+  summary: '',
   options: ['a) Sí', 'b) No'],
   options_text: 'a) Sí · b) No',
   recommended: 0,
