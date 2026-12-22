@@ -40,7 +40,7 @@ const foldedProjects = atom<string[]>('foldedProjects', [], { persist: 'plugin' 
 const selected = atom<{ id: string; at: number } | null>('selected', null, { persist: 'plugin' })
 const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
-type NoticeState = { title: string; tone: Tone; text: string; terminal?: string; below?: boolean }
+type NoticeState = { title: string; tone: Tone; text: string; terminal?: string; below?: boolean; entryId?: string; tabError?: string }
 const notice = atom<NoticeState | null>(null)
 type FailedSend = { id: string; title: string; tone: Tone; text: string }
 const failedSends = atom<FailedSend[]>('failedSends', [])
@@ -314,7 +314,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
         ? `${baseNotice}. Ahora: ${nextEntry.item.orchestrator} · ${index + 1} de ${entries.length}`
         : baseNotice,
       ...(input.action === 'reply'
-        ? { below: true, ...(entry.item.terminal ? { terminal: entry.item.terminal } : {}) }
+        ? { below: true, entryId: id, ...(entry.item.terminal ? { terminal: entry.item.terminal } : {}) }
         : {})
     })
   } catch (cause) {
@@ -402,13 +402,14 @@ function Notice({ placement }: { placement?: 'above' | 'below' }) {
     if (!terminal) return
     const failed = await focusTerminal(terminal)
     const latest = read(notice)
-    if (failed && latest?.terminal === terminal && latest.text === current.text) {
-      set(notice, { title: 'No se pudo ir a la pestaña', tone: 'danger', text: failed, below: current.below })
+    if (latest?.terminal === terminal && latest.entryId === current.entryId && latest.text === current.text) {
+      set(notice, { ...latest, tabError: failed ?? undefined })
     }
   }
   return <Callout tone={current.tone} title={current.title}>
     {terminal ? <Stack gap="xs">
       <Text>{current.text}</Text>
+      {current.tabError && <Callout tone="danger" title="No se pudo ir a la pestaña"><Text>{current.tabError}</Text></Callout>}
       <Row justify="end">
         <Button size="sm" icon="terminal" variant="ghost" onPress={focus}>Ir a la pestaña</Button>
       </Row>
@@ -763,7 +764,11 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
     if (terminal === null) return
     changeForm(id, { tabError: '' })
     const failed = await focusTerminal(terminal)
-    if (failed) changeForm(id, { tabError: failed })
+    if (failed) {
+      if (read(sent).includes(sentKey(id, entry.conflict))) {
+        update(notice, current => current?.entryId === id ? { ...current, tabError: failed } : current)
+      } else changeForm(id, { tabError: failed })
+    }
   }
   const { heading, rest } = splitQuestion(withoutReplacement(item.question), 200)
   const context = item.context.trim()

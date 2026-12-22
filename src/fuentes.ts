@@ -102,6 +102,7 @@ def read_project(root, marker):
                 conflicts=[with_labels(item) for item in project_questions(report["conflicts"], ("answers",))],
                 caidos=[
                     {**{field: item[field] for field in fallen_fields},
+                     **({"effort": item["effort"]} if "effort" in item else {}),
                      "questions": project_questions(item["questions"])}
                     for item in report.get("caidos", [])
                 ],
@@ -452,7 +453,11 @@ function runProcess(args: string[], cliDirectory: string, operation: string, ter
         resolve({ exitCode: cause ? Number(cause.code) : 0, stdout })
         return
       }
-      const error = new SourceError(operation, cause.killed ? 'process_timeout' : 'process_failed',
+      const code = cause.code === 'ENOENT' ? 'command_not_found'
+        : cause.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'output_too_large'
+        : cause.killed ? 'process_timeout'
+        : cause.signal ? 'process_killed' : 'process_failed'
+      const error = new SourceError(operation, code,
         child.pid === undefined ? 'No se pudo ejecutar el comando.' : 'El proceso no confirmó el resultado.', cause)
       error.beforeTerminal = child.pid === undefined
       reject(error)
@@ -1227,6 +1232,7 @@ export async function readProjectState(orca: OrcaWorkerApi, projectId: string, m
     const data = record(outcome.value)
     return { report: parseReport(data), closedQuestion: parseClosedQuestion(data.closed_question), workspaceId: workspace.id, projectPath: project.path }
   } catch (cause) {
+    if (cause instanceof SourceError) throw cause
     throw new SourceError('interpretar estado', 'invalid_report', 'estado devolvió un informe inválido.', cause)
   }
 }

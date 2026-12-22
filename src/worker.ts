@@ -49,7 +49,7 @@ function toPanelError(cause: unknown, fallbackOperation: string, fallbackMessage
       ? 'invalid_params'
       : cause.code === 'channel_not_bot'
         ? 'conflict'
-        : cause.code === 'terminal_timeout' ? 'timeout' : 'action_failed'
+        : (cause.code === 'terminal_timeout' || cause.code === 'creation_unconfirmed') ? 'timeout' : 'action_failed'
     const error = new PanelError(code, cause.message, cause.code, cause.operation, cause)
     error.beforeTerminal = cause.beforeTerminal
     error.uncertainDelivery = cause.uncertainDelivery

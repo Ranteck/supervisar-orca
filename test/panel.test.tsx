@@ -3580,3 +3580,39 @@ test('REQ-3: refresh preserves opening and error states, and removing a row clea
     ui.unmount()
   }
 })
+
+for (const during of [false, true]) {
+  test('failed tab focus preserves the reply confirmation ' + (during ? 'after sending' : 'from notice'), async () => {
+    let finishFocus!: (value: { focused: boolean }) => void
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [first] }] }),
+      responder: () => ({ ok: true }),
+      'ir-a-pestana': () => new Promise(resolve => { finishFocus = resolve })
+    } }) })
+    let focusing: Promise<void> | undefined
+    let sending: Promise<void> | undefined
+    try {
+      await ui.press(firstRow)
+      if (during) {
+        focusing = ui.press(tab)
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+      sending = ui.press({ type: 'ListItem', text: /^a\) CSV/ })
+      await new Promise<void>(resolve => setImmediate(resolve))
+      if (!during) await sending
+      if (!during) {
+        focusing = ui.press(tab)
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+      finishFocus({ focused: false })
+      await Promise.all([focusing, sending])
+      assert.ok(ui.find({ type: 'Callout', text: /Enviado a/ }))
+      assert.ok(ui.find(tab))
+      assert.ok(ui.find({ type: 'Callout', text: /No se pudo enfocar la pestaña/ }))
+    } finally {
+      finishFocus?.({ focused: false })
+      await Promise.all([focusing, sending])
+      ui.unmount()
+    }
+  })
+}

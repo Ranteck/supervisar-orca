@@ -33,12 +33,17 @@ function findFallen(view: Snapshot, project: string, run: string) {
 
 const noLongerFallen = () => new SourceError('verificar trabajo', 'not_fallen', 'El trabajo ya no está caído.')
 
+function hostCode(cause: unknown) {
+  return cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined
+}
+
 export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, refresh: () => Promise<Snapshot>) {
   const pending = new Map<string, Promise<Result>>()
   const sessions = new Map<string, Promise<Result>>()
-  const remembered = new Map<string, { workspaceId: string; terminalId: string }>()
+  const remembered = new Map<string, { workspaceId: string; terminalId: string; createdAt: number }>()
+  const unconfirmed = new Map<string, { at: number; error: SourceError }>()
   const rows = new Map<string, Fallen>()
-  // Serialize different rows too: a session can have more than one fallen run.
+  // Open one at a time so each request checks the tabs after the previous one.
   let queue: Promise<unknown> = Promise.resolve()
 
   async function open(project: string, run: string, key: string): Promise<Result> {
@@ -77,17 +82,24 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
             orca.host.call('agents.list', { workspaceId: workspace.id })))
           const matching = agents.flatMap(result => result.agents).filter(agent => agent.sessionId === session)
           const terminal = matching.find(agent => agent.terminalId)?.terminalId
-          if (terminal) return terminal
+          if (terminal) {
+            unconfirmed.delete(session)
+            return terminal
+          }
           if (matching.length) throw new SourceError(operation, 'session_without_terminal', 'La sesión ya está activa, pero Orca no identificó su pestaña.')
+          const uncertain = unconfirmed.get(session)
+          if (uncertain && Date.now() - uncertain.at < 60_000) throw uncertain.error
+          unconfirmed.delete(session)
           const previous = remembered.get(session)
           if (previous && !listed.workspaces.some(workspace => workspace.id === previous.workspaceId)) {
             remembered.delete(session)
             return undefined
           }
           if (previous) {
+            if (agents.some(result => result.agents.some(agent => agent.terminalId === previous.terminalId))) return previous.terminalId
             operation = 'terminal.list'
             const result = await orca.host.call('terminal.list', { workspaceId: previous.workspaceId })
-            if (result.terminals.some(item => item.id === previous.terminalId)) return previous.terminalId
+            if (Date.now() - previous.createdAt < 60_000 && result.terminals.some(item => item.id === previous.terminalId)) return previous.terminalId
             if (result.truncated) throw new SourceError(operation, 'truncated', 'No se pudieron listar todas las pestañas del workspace.')
             remembered.delete(session)
           }
@@ -116,16 +128,24 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
             try {
               ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId: workspace.id, title: 'orq-' + slug, command }))
             } catch (cause) {
-              throw new SourceError(operation, 'creation_unconfirmed', 'Orca no confirmó la apertura. Mirá si se abrió antes de reintentar.', cause)
+              const error = new SourceError(operation, 'creation_unconfirmed', 'Orca no confirmó la apertura. Mirá si se abrió antes de reintentar.', cause)
+              unconfirmed.set(session, { at: Date.now(), error })
+              throw error
             }
             opened = true
-            remembered.set(session, { workspaceId: workspace.id, terminalId })
+            remembered.set(session, { workspaceId: workspace.id, terminalId, createdAt: Date.now() })
           }
         }
         operation = 'terminal.focus'
-        ;({ focused } = await orca.host.call('terminal.focus', { terminalId }))
+        let focusCode = 'not_focused'
+        try {
+          ;({ focused } = await orca.host.call('terminal.focus', { terminalId }))
+        } catch (cause) {
+          if (!opened) throw cause
+          focusCode = hostCode(cause) ?? 'host_call_failed'
+        }
         orca.log(JSON.stringify({ event: 'panel.reopen', id, run, outcome: focused ? 'success' : 'degraded', opened, focused, fallback_directory,
-          ...(!focused && { operation, code: 'not_focused' }) }))
+          ...(!focused && { operation, code: focusCode }) }))
         return { opened, focused }
       })
       sessions.set(session, work)
@@ -137,10 +157,11 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
       }
     } catch (cause) {
       const error = cause instanceof SourceError ? cause : new SourceError(operation,
-        cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : 'host_call_failed',
+        hostCode(cause) ?? 'host_call_failed',
         operation.endsWith('.list') ? 'No se pudo listar el estado de Orca.' : 'No se pudo reabrir o enfocar el trabajo.', cause)
       orca.log(JSON.stringify({ event: 'panel.reopen', id, run, outcome: 'error', opened, focused, fallback_directory,
-        operation: error.operation, code: error.code }))
+        operation: error.operation, code: error.code,
+        ...(error.code === 'creation_unconfirmed' && hostCode(error.cause) && { cause_code: hostCode(error.cause) }) }))
       throw error
     }
   }

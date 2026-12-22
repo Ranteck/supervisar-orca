@@ -40,6 +40,7 @@ async function setup() {
   let failList = false
   let failCreate = false
   let focusResult = true
+  let focusThrows = false
   const host = mockHost({
     capabilities: ['workspace:read', 'workspace:write', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own'],
     results: {
@@ -62,7 +63,7 @@ async function setup() {
           return { terminalId: 'term_read' }
         }
         created.push(args)
-        if (failCreate) throw new Error('create timed out')
+        if (failCreate) throw Object.assign(new Error('create timed out'), { code: 'timeout' })
         const id = 'term_new_' + created.length
         terminals.push({ id, workspace: args.workspaceId })
         return { terminalId: id }
@@ -71,6 +72,7 @@ async function setup() {
       'terminal.close': { closed: true },
       'terminal.focus': ({ terminalId }) => {
         focused.push(terminalId)
+        if (focusThrows) throw Object.assign(new Error('focus failed'), { code: 'timeout' })
         return { focused: focusResult }
       }
     }
@@ -79,7 +81,7 @@ async function setup() {
   return { root, lost, previousHome, worker, report, row, workspaces, terminals, agents, created, focused,
     reopen: (params: unknown = input) => worker.request('reabrir', params),
     failListing: () => { failList = true }, failCreation: () => { failCreate = true },
-    unfocused: () => { focusResult = false } }
+    unfocused: () => { focusResult = false }, failFocus: () => { focusThrows = true } }
 }
 test('reabrir creates the original session in its workspace, focuses it and logs the outcome', () => fixture(async env => {
   assert.deepEqual(await env.reopen(), { opened: true, focused: true })
@@ -177,4 +179,74 @@ test('a profile lookup error is reported instead of missing conversation', () =>
   assert.ok(env.worker.logs.some(line => line.includes('conversation_read_failed')))
   await assert.rejects(env.reopen(), /comprobar el estado/i)
   assert.equal(env.created.length, 0)
+}))
+
+test('remembered shell expires after startup unless an agent occupies it', () => fixture(async env => {
+  const now = Date.now
+  const start = now()
+  try {
+    await env.reopen()
+    Date.now = () => start + 61_000
+    env.agents.push({ terminalId: 'term_new_1', sessionId: 'other-session', workspace: 'lost' })
+    assert.deepEqual(await env.reopen(), { opened: false, focused: true })
+    env.agents.length = 0
+    assert.deepEqual(await env.reopen(), { opened: true, focused: true })
+    assert.equal(env.created.length, 2)
+  } finally { Date.now = now }
+}))
+
+test('unconfirmed creation blocks retry unless the session is visible', () => fixture(async env => {
+  await env.worker.request('pendientes')
+  env.failCreation()
+  await assert.rejects(env.reopen(), (error: any) => error.code === 'timeout')
+  await assert.rejects(env.reopen(), (error: any) => error.code === 'timeout')
+  assert.equal(env.created.length, 1)
+  assert.ok(env.worker.logs.some(line => line.includes('"cause_code":"timeout"')))
+  env.agents.push({ terminalId: 'term_live', sessionId: 'session-1', workspace: 'lost' })
+  assert.deepEqual(await env.reopen(), { opened: false, focused: true })
+}))
+
+test('focus exception after opening degrades but existing tab focus still rejects', () => fixture(async env => {
+  env.failFocus()
+  assert.deepEqual(await env.reopen(), { opened: true, focused: false })
+  assert.ok(env.worker.logs.some(line => line.includes('"outcome":"degraded"') && line.includes('"operation":"terminal.focus"') && line.includes('"code":"timeout"')))
+  await assert.rejects(env.reopen())
+  assert.equal(env.created.length, 1)
+}))
+
+test('real readEstado projection preserves effort and readProjectState propagates conversation errors', () => fixture(async env => {
+  const { execFileSync } = await import('node:child_process')
+  const { readProjectState } = await import('../src/fuentes.ts')
+  execFileSync('git', ['init', '-q', env.root])
+  mkdirSync(join(env.root, '.git/supervisar'))
+  writeFileSync(join(env.root, '.git/supervisar/run'), 'run_sup')
+  const estado = join(env.root, 'estado')
+  writeFileSync(estado, 'print(' + JSON.stringify(JSON.stringify(env.report)) + ')')
+  const shim = join(env.root, 'shim')
+  mkdirSync(shim)
+  const orca = { host: { call: async (method: string) => {
+    if (method === 'project.list') return { projects: [{ id: 'alpha', path: env.root, name: 'alpha', kind: 'git', hostId: 'local' }], truncated: false }
+    if (method === 'workspace.list') return { workspaces: env.workspaces, truncated: false }
+    if (method === 'settings.get') return { settings: {} }
+    throw new Error(method)
+  } } } as unknown as OrcaWorkerApi
+  const read = () => readProjectState(orca, 'alpha', 'msg_alta', new Set(), estado, shim)
+  assert.equal((await read()).report.caidos[0].effort, 'medium')
+  const python = join(shim, 'python3')
+  for (const [command, code] of [
+    ['kill -TERM $$', 'process_killed'],
+    ['exec /usr/bin/head -c 2000000 /dev/zero', 'output_too_large']
+  ]) {
+    writeFileSync(python, '#!/bin/sh\n' + command, { mode: 0o755 })
+    await assert.rejects(read(), (error: any) => error.code === code)
+  }
+  rmSync(python)
+  const previousPath = process.env.PATH
+  try {
+    process.env.PATH = shim
+    await assert.rejects(read(), (error: any) => error.code === 'command_not_found')
+  } finally { process.env.PATH = previousPath }
+  rmSync(join(env.root, '.claude/projects'), { recursive: true })
+  writeFileSync(join(env.root, '.claude/projects'), '')
+  await assert.rejects(read(), (error: any) => error.code === 'conversation_read_failed')
 }))
