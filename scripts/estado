@@ -3,6 +3,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -13,6 +14,10 @@ import shlex
 import subprocess
 import sys
 import unicodedata
+
+
+# Acota la carga simultánea sobre Orca al consultar muchos runs.
+TASK_LIST_WORKERS = 8
 
 
 class ReadError(Exception):
@@ -512,6 +517,14 @@ def debt(root):
 
 
 def snapshot():
+    executor = ThreadPoolExecutor(max_workers=TASK_LIST_WORKERS)
+    try:
+        return _snapshot(executor)
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
+
+
+def _snapshot(executor):
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
     root = common.parent
     run_file = common / "supervisar/run"
@@ -570,11 +583,15 @@ def snapshot():
     active_paths = {registered[run_id][1] for run_id in registered.keys() - closed.keys()}
     intent_counts = Counter(value[0] for value in registered.values())
     unreadable = 0
+    task_lists = {
+        run_id: executor.submit(orca_rows, "orchestration", "task-list", "--run", run_id,
+                                "--full", key="tasks", missing_run=True)
+        for run_id in sorted(registered)
+    }
     for run_id, (intent, path, data, alta) in sorted(registered.items()):
         groups["intent", intent].append(run_id)
         groups["rama", data["rama"]].append(run_id)
-        tasks = orca_rows("orchestration", "task-list", "--run", run_id, "--full",
-                          key="tasks", missing_run=True)
+        tasks = task_lists[run_id].result()
         terminal = latest[run_id]
         live = path in paths and terminals.get(terminal) == path
         tree = worktrees.get(path)
