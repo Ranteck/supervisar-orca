@@ -6,7 +6,7 @@ import type { Fallen, Snapshot } from './protocol'
 type Result = { opened: boolean; focused: boolean }
 
 const blockedMessages = {
-  segundo_plano: 'El proyecto está en segundo plano y tiene que correr aislado. Pedile al supervisor que lo retome.',
+  segundo_plano: 'El proyecto está en segundo plano y este trabajo tiene que correr aislado. Pedile al supervisor que lo retome.',
   sin_sesion: 'El trabajo no tiene sesión guardada.',
   sin_perfil: 'El trabajo no tiene perfil guardado.',
   sin_conversacion: 'No se encontró la conversación guardada.'

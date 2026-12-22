@@ -3390,7 +3390,7 @@ test('REQ-5: blocked fallen rows are disabled, show the reason text, and never c
     ['sin_sesion', 'No se puede reabrir desde acá: no quedó guardada su sesión. Pedile al supervisor que lo retome.'],
     ['sin_perfil', 'No se puede reabrir desde acá: no se sabe con qué perfil corría. Pedile al supervisor que lo retome.'],
     ['sin_conversacion', 'No se puede reabrir desde acá: su conversación ya no está en el disco. Pedile al supervisor que lo retome.'],
-    ['segundo_plano', 'No se puede reabrir desde acá: su proyecto está en segundo plano y tiene que correr aislado. Pedile al supervisor que lo retome.']
+    ['segundo_plano', 'No se puede reabrir desde acá: está en segundo plano y tiene que correr aislado. Pedile al supervisor que lo retome.']
   ]
   const calls: Array<{ project: string; run: string }> = []
   const caidos = cases.map(([blocked], idx) => makeFallen(`run_b${idx}`, {

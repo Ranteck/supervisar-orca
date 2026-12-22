@@ -1144,8 +1144,10 @@ def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot
         state_parts.append("aviso: estado de guardia ilegible")
     if pilot_code == "unwritable_piloto_aviso":
         state_parts.append("aviso: no se pudo guardar piloto-aviso")
-    elif pilot_code:
+    elif pilot_code == "invalid_niveles":
         state_parts.append("aviso: historial de niveles ilegible")
+    elif pilot_code:
+        state_parts.append("aviso: no se pudo revisar el piloto")
     lines.append(" · ".join(state_parts))
 
     def section(title, rows):
