@@ -621,7 +621,7 @@ export default function activate(
           opened: false, focused: false, fallback_directory: false, operation: cause.operation, code: cause.code }))
         throw new PanelError('invalid_params', cause.message, cause.code, cause.operation, cause)
       }
-      throw toPanelError(cause, 'reabrir trabajo', 'No se pudo reabrir el trabajo.')
+      throw toPanelError(cause, 'reabrir trabajo', 'No se pudo reabrir la pestaña.')
     }
   })
 

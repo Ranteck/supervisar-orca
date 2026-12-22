@@ -123,7 +123,7 @@ test('false focus does not recreate; a removed remembered terminal does', () => 
 test('a stale fallen row is rejected after rereading', () => fixture(async env => {
   await env.worker.request('pendientes')
   env.report.caidos.length = 0
-  await assert.rejects(env.reopen(), /ya no está caído/i)
+  await assert.rejects(env.reopen(), /Este trabajo cambió desde la última lectura\. Actualizá \(⟳\)\./)
   assert.equal(env.created.length, 0)
 }))
 test('missing worktree falls back to the main workspace and tells the session', () => fixture(async env => {
@@ -183,7 +183,7 @@ test('a profile lookup error is reported instead of missing conversation', () =>
   const view = await env.worker.request('pendientes')
   assert.match(view.projects[0].error, /comprobar la conversación/i)
   assert.ok(env.worker.logs.some(line => line.includes('conversation_read_failed')))
-  await assert.rejects(env.reopen(), /comprobar el estado/i)
+  await assert.rejects(env.reopen(), /No se pudo comprobar el estado del trabajo\. Actualizá \(⟳\) y probá de nuevo\./)
   assert.equal(env.created.length, 0)
 }))
 
@@ -217,7 +217,7 @@ test('focus exception after opening degrades but existing tab focus still reject
   env.failFocus()
   assert.deepEqual(await env.reopen(), { opened: true, focused: false })
   assert.ok(env.worker.logs.some(line => line.includes('"outcome":"degraded"') && line.includes('"operation":"terminal.focus"') && line.includes('"code":"timeout"')))
-  await assert.rejects(env.reopen())
+  await assert.rejects(env.reopen(), /No se pudo ir a la pestaña\./)
   assert.equal(env.created.length, 1)
 }))
 
@@ -261,7 +261,7 @@ test('real readEstado projection preserves effort and readProjectState propagate
 
 test('active session without terminal prevents creation', () => fixture(async env => {
   env.agents.push({ terminalId: null, sessionId: 'session-1', workspace: 'main' })
-  await assert.rejects(env.reopen(), /no identificó su pestaña/)
+  await assert.rejects(env.reopen(), /La sesión ya está abierta, pero Orca no dice en qué pestaña\. Buscala en Orca\./)
   assert.equal(env.created.length, 0)
 }))
 
@@ -280,7 +280,7 @@ for (const [field, value] of [['session', 'session-2'], ['profile', 'claude-pers
     writeFileSync(join(env.root, '.claude-personal/projects/x/session-1.jsonl'), '')
     writeFileSync(join(env.root, '.claude/projects/fixture/session-2.jsonl'), '')
     env.row[field] = value
-    await assert.rejects(env.reopen(), /ya no está caído/)
+    await assert.rejects(env.reopen(), /Este trabajo cambió desde la última lectura\. Actualizá \(⟳\)\./)
     assert.equal(env.created.length, 0)
   }))
 }

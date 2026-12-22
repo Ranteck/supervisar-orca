@@ -26,12 +26,12 @@ function validate(input: unknown) {
 function findFallen(view: Snapshot, project: string, run: string) {
   const row = view.projects.find(item => item.id === project)
   if (view.incomplete || !row || row.error) {
-    throw new SourceError('leer estado', 'project_read_failed', 'No se pudo comprobar el estado del trabajo.')
+    throw new SourceError('leer estado', 'project_read_failed', 'No se pudo comprobar el estado del trabajo. Actualizá (⟳) y probá de nuevo.')
   }
   return row.caidos.find(item => item.run === run)
 }
 
-const noLongerFallen = () => new SourceError('verificar trabajo', 'not_fallen', 'El trabajo ya no está caído.')
+const noLongerFallen = () => new SourceError('verificar trabajo', 'not_fallen', 'Este trabajo cambió desde la última lectura. Actualizá (⟳).')
 
 function hostCode(cause: unknown) {
   return cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined
@@ -87,7 +87,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
             unconfirmed.delete(session)
             return terminal
           }
-          if (matching.length) throw new SourceError(operation, 'session_without_terminal', 'La sesión ya está activa, pero Orca no identificó su pestaña.')
+          if (matching.length) throw new SourceError(operation, 'session_without_terminal', 'La sesión ya está abierta, pero Orca no dice en qué pestaña. Buscala en Orca.')
           const uncertain = unconfirmed.get(session)
           if (uncertain && Date.now() - uncertain.at < 60_000) throw uncertain.error
           unconfirmed.delete(session)
@@ -126,7 +126,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
             const workspace = workspaces.find(item => item.path === directory &&
               (item.projectId === project || item.path === local.path) &&
               (item.hostId === 'local' || item.path === local.path))
-            if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'No se encontró el workspace de la carpeta del trabajo.')
+            if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'Orca no tiene la carpeta del trabajo entre sus workspaces. Pedile al supervisor que lo retome.')
             const slug = fresh.intent === 'intent/intent.md' ? local.name
               : fresh.intent.replace(/^intent\//, '').replace(/\/intent\.md$/, '').replaceAll('/', '-')
             let message = 'El usuario reabrió tu pestaña desde el panel. Corré `orca orchestration run-use --id ' + run +
@@ -167,7 +167,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
     } catch (cause) {
       const error = cause instanceof SourceError ? cause : new SourceError(operation,
         hostCode(cause) ?? 'host_call_failed',
-        operation.endsWith('.list') ? 'No se pudo listar el estado de Orca.' : 'No se pudo reabrir o enfocar el trabajo.', cause)
+        operation.endsWith('.list') ? 'No se pudo listar el estado de Orca.' : operation === 'terminal.focus' ? 'No se pudo ir a la pestaña.' : 'No se pudo reabrir la pestaña.', cause)
       orca.log(JSON.stringify({ event: 'panel.reopen', id, run, outcome: 'error', opened, focused, fallback_directory,
         operation: error.operation, code: error.code,
         ...(error.code === 'creation_unconfirmed' && hostCode(error.cause) && { cause_code: hostCode(error.cause) }) }))

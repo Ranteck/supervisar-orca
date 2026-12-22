@@ -30,7 +30,7 @@ test('a fallen row returning before its request settles still shows Abriendo and
     await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })
     pending.push(ui.press(rowSelector))
     await tick()
-    assert.match(ui.find(rowSelector)?.text ?? '', /Abriendo/)
+    assert.ok(ui.find({ type: 'Spinner', label: 'Abriendo…' }))
     visible = false
     pending.push(ui.post('pendientes.changed', { ok: true }))
     await tick()
@@ -45,10 +45,10 @@ test('a fallen row returning before its request settles still shows Abriendo and
     pending.push(ui.press(rowSelector))
     await tick()
     assert.equal(requests, 1)
-    const opening = ui.find(rowSelector)?.text ?? ''
+    const opening = ui.find({ type: 'Spinner', label: 'Abriendo…' })
     reject(new Error('No pudo conectarse'))
     await Promise.all(pending)
-    assert.match(opening, /Abriendo/)
+    assert.ok(opening)
     assert.match(ui.find(rowSelector)?.text ?? '', /No pudo conectarse/)
   } finally {
     reject?.(new Error('cleanup'))

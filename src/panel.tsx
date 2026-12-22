@@ -40,7 +40,7 @@ const foldedProjects = atom<string[]>('foldedProjects', [], { persist: 'plugin' 
 const selected = atom<{ id: string; at: number } | null>('selected', null, { persist: 'plugin' })
 const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
-type NoticeState = { title: string; tone: Tone; text: string; terminal?: string; below?: boolean; entryId?: string; tabError?: string }
+type NoticeState = { title: string; tone: Tone; text: string; terminal?: string; orchestrator?: string; below?: boolean; entryId?: string; tabError?: string }
 const notice = atom<NoticeState | null>(null)
 type FailedSend = { id: string; title: string; tone: Tone; text: string }
 const failedSends = atom<FailedSend[]>('failedSends', [])
@@ -305,7 +305,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     })
     if (!early?.nextEntry) go(nextEntry?.id ?? null, Boolean(nextEntry))
     const baseNotice = input.action === 'reply'
-      ? `Enviado a ${entry.item.orchestrator}: «${input.body}»`
+      ? `Enviado a ${entry.item.orchestrator}: «${title(input.body, 90)}»`
       : `Marcada como resuelta: «${title(entry.item.question, 90)}»`
     const currentEntry = openEntries(read(view), []).find(candidate => candidate.id === id && Boolean(candidate.conflict) === Boolean(entry.conflict))
     const terminal = currentEntry ? currentEntry.item.terminal : entry.item.terminal
@@ -316,7 +316,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
         ? `${baseNotice}. Ahora: ${nextEntry.item.orchestrator} · ${index + 1} de ${entries.length}`
         : baseNotice,
       ...(input.action === 'reply'
-        ? { below: true, entryId: id, ...(terminal ? { terminal } : {}) }
+        ? { below: true, entryId: id, orchestrator: entry.item.orchestrator, ...(terminal ? { terminal } : {}) }
         : {})
     })
   } catch (cause) {
@@ -413,7 +413,7 @@ function Notice({ placement }: { placement?: 'above' | 'below' }) {
       <Text>{current.text}</Text>
       {current.tabError && <Callout tone="danger" title="No se pudo ir a la pestaña"><Text>{current.tabError}</Text></Callout>}
       <Row justify="end">
-        <Button size="sm" icon="terminal" variant="ghost" onPress={focus}>Ir a la pestaña</Button>
+        <Button size="sm" icon="terminal" variant="ghost" onPress={focus}>Ir a la pestaña de {current.orchestrator}</Button>
       </Row>
     </Stack> : <Text>{current.text}</Text>}
   </Callout>
@@ -658,8 +658,8 @@ async function reopenFallen(project: ProjectView, item: PanelFallen) {
     if (!(key in read(fallenStates))) return
     if (!result.focused) {
       const info = result.opened
-        ? 'Se abrió la pestaña, pero no se pudo ir a ella.'
-        : 'La pestaña ya estaba abierta, pero no se pudo ir a ella.'
+        ? 'Se abrió la pestaña, pero no se pudo ir a ella. Tocá de nuevo para ir.'
+        : 'La pestaña ya estaba abierta, pero no se pudo ir a ella. Tocá de nuevo para ir.'
       update(fallenStates, previous => ({ ...previous, [key]: { info } }))
       return
     }
@@ -673,7 +673,7 @@ async function reopenFallen(project: ProjectView, item: PanelFallen) {
     if (!(key in read(fallenStates))) return
     const isTimeout = cause instanceof Error && 'code' in cause && (cause as { code?: unknown }).code === 'timeout'
     const message = isTimeout
-      ? 'Tardó demasiado en responder: puede que la pestaña se haya abierto. Fijate antes de tocar otra vez.'
+      ? 'Orca no confirmó la apertura: puede que la pestaña se haya abierto. Fijate antes de tocar otra vez.'
       : cause instanceof Error ? cause.message : 'No se pudo reabrir la pestaña.'
     update(fallenStates, previous => ({
       ...previous,
@@ -701,11 +701,11 @@ function FallenRow({ project, item }: { project: ProjectView; item: PanelFallen 
     <Box gap="xs" grow minWidth={0}>
       <Text weight="medium">{name}</Text>
       {blocked ? <Text>{blocked}</Text>
-        : state?.opening ? <Text muted size="sm">Abriendo…</Text>
+        : state?.opening ? <Spinner label="Abriendo…" />
           : state?.info ? <Text size="sm" tone="warning">{state.info}</Text>
             : state?.error ? <Stack gap="xs">
               <Text size="sm" tone={state.errorTone ?? 'danger'}>
-                {state.errorTone === 'warning' ? state.error : `No se pudo reabrir: ${state.error}`}
+                {state.error}
               </Text>
               {state.errorTone !== 'warning' && <Text muted size="sm">Tocá para reintentar.</Text>}
             </Stack>

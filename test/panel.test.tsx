@@ -165,7 +165,7 @@ test('reply advances and numbers only expanded questions, then dismissing the la
     await ui.press({ type: 'ListItem', text: /¿Empezamos el backup\?/ })
     await ui.press({ type: 'ListItem', text: 'a) CSV' })
     assert.ok(ui.find({ type: 'Heading', text: finish.question }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «a) CSV» Ir a la pestaña' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «a) CSV» Ir a la pestaña de orq-importar' })?.props.tone, 'success')
     assert.ok(ui.find({ type: 'Text', text: '1 / 1' }))
     await ui.press({ type: 'Button', text: 'Ya resuelta' })
     await ui.press({ type: 'Button', text: 'Sacar sin avisar' })
@@ -238,7 +238,7 @@ test('REQ-7: replying to the last question of a project skips folded groups and 
       await ui.press({ type: 'ListItem', text: /¿Terminamos la importación\?/ })
       await ui.press({ type: 'ListItem', text: 'a) CSV' })
       assert.ok(ui.find({ type: 'Heading', text: followUp.question }), `Expected gamma with beta created at ${foldedAt}`)
-      assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «a) CSV» Ir a la pestaña' })?.props.tone, 'success')
+      assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «a) CSV» Ir a la pestaña de orq-importar' })?.props.tone, 'success')
     } finally { ui.unmount() }
   }
 })
@@ -264,7 +264,7 @@ test('REQ-7: replying from the bot notice returns to the list when every project
     await ui.press({ type: 'ListItem', text: 'a) CSV' })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
     assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 1' })?.props.open, false)
-    assert.equal(ui.find({ type: 'Callout', text: /^Listo Enviado a orq-importar: «a\) CSV» Ir a la pestaña$/ })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: /^Listo Enviado a orq-importar: «a\) CSV» Ir a la pestaña de orq-importar$/ })?.props.tone, 'success')
   } finally { ui.unmount() }
 })
 
@@ -416,7 +416,7 @@ test('shows a failed option send and retries when touched again', async () => {
     await ui.press(option)
     assert.deepEqual(replies, [reply, reply])
     assert.equal(ui.find(failure), null)
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a la pestaña' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a la pestaña de orq-importar' })?.props.tone, 'success')
   } finally {
     ui.unmount()
   }
@@ -470,7 +470,7 @@ test('REQ-8: a successful option send after the panel moved on shows a success n
     await ui.press(firstRow)
     await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
     assert.ok(ui.find({ type: 'Heading', text: '¿Cuándo hacemos backup?' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a la pestaña' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a la pestaña de orq-importar' })?.props.tone, 'success')
   } finally {
     ui.unmount()
   }
@@ -916,7 +916,7 @@ test('F27 confirms a sent reply and a resolved question on the next screen until
   try {
     await ui.press(firstRow)
     await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
-    const sentNotice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a la pestaña' })
+    const sentNotice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-importar: «b) JSON» Ir a la pestaña de orq-importar' })
     assert.equal(sentNotice?.props.tone, 'success')
     assert.ok(ui.find({ type: 'Heading', text: '¿Mostramos el aviso?' }))
     await ui.press(nextButton)
@@ -1764,12 +1764,12 @@ test('REQ-2 keeps the success notice after an automatic advance and on the list 
   try {
     await ui.press({ type: 'ListItem', text: /Primera/ })
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-demo: «a) Sí» Ir a la pestaña' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-demo: «a) Sí» Ir a la pestaña de orq-demo' })?.props.tone, 'success')
 
     now += 1000
     await ui.press({ type: 'ListItem', text: 'b) No' })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-beta: «b) No» Ir a la pestaña' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-beta: «b) No» Ir a la pestaña de orq-beta' })?.props.tone, 'success')
     assert.equal(replies.length, 2)
   } finally {
     Date.now = realNow
@@ -2451,7 +2451,7 @@ test('REQ-12 orders project groups by oldest question and updates next item and 
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
     assert.ok(ui.find({ type: 'Heading', text: 'Única beta' }))
     assert.ok(ui.find({ text: '1 / 2' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-alpha: «a) Sí» Ir a la pestaña' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-alpha: «a) Sí» Ir a la pestaña de orq-alpha' })?.props.tone, 'success')
   } finally {
     ui.unmount()
   }
@@ -2777,12 +2777,12 @@ test('REQ-11 (B): closing the auto-advanced question without draft appends the c
     await ui.press({ type: 'ListItem', text: /¿Primera\?/ })
     await ui.press({ type: 'ListItem', text: 'a) Sí' })
     assert.ok(ui.find({ type: 'Heading', text: '¿Segunda?' }))
-    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí» Ir a la pestaña' })?.props.tone, 'success')
+    assert.equal(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí» Ir a la pestaña de orq-uno' })?.props.tone, 'success')
 
     questions = []
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí». La pregunta de orq-dos se cerró en otro lado. Ir a la pestaña' }))
+    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-uno: «a) Sí». La pregunta de orq-dos se cerró en otro lado. Ir a la pestaña de orq-uno' }))
   } finally {
     ui.unmount()
   }
@@ -3263,9 +3263,8 @@ test('REQ-8: after auto-advance confirmation shows Enviado a below the options w
     const serialized = JSON.stringify(ui.tree())
     assert.ok(serialized.indexOf('Opciones: elegir una la envía') < serialized.indexOf('Enviado a orq-uno'), 'Notice must render below the options')
 
-    const tabButtons = ui.findAll(tab)
-    assert.equal(tabButtons.length, 2)
-    await ui.press(tabButtons[1])
+    assert.equal(ui.findAll(tab).length, 1)
+    await ui.press({ type: 'Button', text: 'Ir a la pestaña de orq-uno' })
     assert.deepEqual(focused, ['term_one'])
     assert.equal(replies.length, 1)
   } finally {
@@ -3355,7 +3354,8 @@ test('REQ-1/REQ-3: touching a fallen row sends reabrir once on double-tap, shows
     secondPress = ui.press(rowOne)
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.deepEqual(calls, [{ project: 'alpha', run: 'run_one' }])
-    assert.ok(ui.find(rowOne)?.text.includes('Abriendo…'))
+    assert.ok(ui.find({ type: 'Spinner', label: 'Abriendo…' })?.path.startsWith(ui.find(rowOne)!.path))
+    assert.equal(ui.find({ type: 'Spinner', label: 'Abriendo…' })?.props.labelHidden, undefined)
     assert.equal(ui.find(rowOne)?.text.includes(reopenHint), false)
 
     // Tapping again while Abriendo… is rendered still sends nothing extra.
@@ -3371,13 +3371,14 @@ test('REQ-1/REQ-3: touching a fallen row sends reabrir once on double-tap, shows
       { project: 'alpha', run: 'run_one' },
       { project: 'alpha', run: 'run_two' }
     ])
-    assert.ok(ui.find(rowTwo)?.text.includes('Abriendo…'))
+    assert.equal(ui.findAll({ type: 'Spinner', label: 'Abriendo…' }).length, 2)
+    assert.ok(ui.findAll({ type: 'Spinner', label: 'Abriendo…' }).some(node => node.path.startsWith(ui.find(rowTwo)!.path)))
 
     resolvers.get('run_one')?.({ opened: true, focused: true })
     resolvers.get('run_two')?.({ opened: true, focused: true })
     await Promise.all([firstPress, secondPress, thirdPress, otherPress])
-    assert.equal(ui.find(rowOne)?.text.includes('Abriendo…'), false)
-    assert.equal(ui.find(rowTwo)?.text.includes('Abriendo…'), false)
+    assert.equal(ui.findAll({ type: 'Spinner', label: 'Abriendo…' }).length, 0)
+    assert.equal(ui.findAll({ type: 'Spinner', label: 'Abriendo…' }).length, 0)
   } finally {
     resolvers.forEach(resolve => resolve({ opened: true, focused: true }))
     await Promise.allSettled([firstPress, secondPress, thirdPress, otherPress].filter(Boolean))
@@ -3439,7 +3440,7 @@ test('REQ-3/REQ-1: reabrir error stays on that row and tapping it again retries'
     await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 2' })
     await ui.press(errRow)
     assert.equal(calls.length, 1)
-    assert.ok(ui.find(errRow)?.text.includes('Falló Orca al abrir.'))
+    assert.ok(ui.find({ type: 'Text', text: 'Falló Orca al abrir.' }))
     assert.equal(ui.find(errRow)?.disabled, false)
     assert.equal(ui.find(okRow)?.text.includes('Falló Orca al abrir.'), false)
     assert.ok(ui.find(okRow)?.text.includes(reopenHint))
@@ -3467,7 +3468,7 @@ test('REQ-3: timeout error says the tab may have opened and asks to check before
     await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })
     await ui.press(rowSel)
     const text = ui.find(rowSel)?.text ?? ''
-    assert.match(text, /puede.*abierto/i)
+    assert.ok(text.includes('Orca no confirmó la apertura: puede que la pestaña se haya abierto. Fijate antes de tocar otra vez.'))
     assert.match(text, /antes de tocar otra vez/i)
     assert.equal(text.includes(reopenHint), false)
     assert.equal(text.includes('Tocá para reintentar'), false)
@@ -3494,6 +3495,7 @@ test('REQ-1: focused false shows a non-error notice without inviting to open ano
       const item = ui.find(rowSel)
       assert.ok(item)
       assert.match(item.text, expected)
+      assert.ok(item.text.includes('Tocá de nuevo para ir.'))
       assert.equal(item.text.includes(reopenHint), false)
       assert.equal(item.text.includes('Tocá para reintentar'), false)
       assert.equal(item.text.includes('No se pudo reabrir'), false)
@@ -3533,12 +3535,12 @@ test('REQ-3: refresh preserves opening and error states, and removing a row clea
 
     pending.push(ui.press(openRow))
     await tick()
-    assert.ok(ui.find(openRow)?.text.includes('Abriendo…'))
+    assert.ok(ui.find({ type: 'Spinner', label: 'Abriendo…' })?.path.startsWith(ui.find(openRow)!.path))
 
     // Refresh while rows are still present keeps both Abriendo… and the error.
     pending.push(ui.post('pendientes.changed', { ok: true }))
     await tick()
-    assert.ok(ui.find(openRow)?.text.includes('Abriendo…'))
+    assert.ok(ui.find({ type: 'Spinner', label: 'Abriendo…' })?.path.startsWith(ui.find(openRow)!.path))
     assert.ok(ui.find(errRow)?.text.includes('Error persistente.'))
     pending.push(ui.press(openRow))
     await tick()
@@ -3552,7 +3554,7 @@ test('REQ-3: refresh preserves opening and error states, and removing a row clea
     pending.push(ui.post('pendientes.changed', { ok: true }))
     await tick()
     assert.ok(ui.find(errRow)?.text.includes('Error persistente.'))
-    assert.ok(ui.find(openRow)?.text.includes('Abriendo…'))
+    assert.ok(ui.find({ type: 'Spinner', label: 'Abriendo…' })?.path.startsWith(ui.find(openRow)!.path))
 
     // Removing run_open cleans its state; a late failure must not resurrect it when it returns.
     snapshotMode = 'only-err'
@@ -3564,7 +3566,7 @@ test('REQ-3: refresh preserves opening and error states, and removing a row clea
     snapshotMode = 'both'
     await ui.press({ type: 'IconButton', label: 'Actualizar' })
     assert.ok(ui.find(openRow)?.text.includes(reopenHint))
-    assert.equal(ui.find(openRow)?.text.includes('Abriendo…'), false)
+    assert.equal(ui.find({ type: 'Spinner', label: 'Abriendo…' }), null)
     assert.equal(ui.find(openRow)?.text.includes('Fallo tardío'), false)
 
     // Complete refresh removing both cleans run_err too.
@@ -3601,13 +3603,13 @@ for (const during of [false, true]) {
       await new Promise<void>(resolve => setImmediate(resolve))
       if (!during) await sending
       if (!during) {
-        focusing = ui.press(tab)
+        focusing = ui.press({ type: 'Button', text: 'Ir a la pestaña de orq-importar' })
         await new Promise<void>(resolve => setImmediate(resolve))
       }
       finishFocus({ focused: false })
       await Promise.all([focusing, sending])
       assert.ok(ui.find({ type: 'Callout', text: /Enviado a/ }))
-      assert.ok(ui.find(tab))
+      assert.ok(ui.find({ type: 'Button', text: 'Ir a la pestaña de orq-importar' }))
       assert.ok(ui.find({ type: 'Callout', text: /No se pudo enfocar la pestaña/ }))
     } finally {
       finishFocus?.({ focused: false })
@@ -3616,3 +3618,19 @@ for (const during of [false, true]) {
     }
   })
 }
+
+test('a 500 character reply is sent whole but truncated to 90 characters in the notice', async () => {
+  const body = 'x'.repeat(500)
+  const replies: ReplyInput[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [first] }] }),
+    responder: input => { replies.push(input); return { ok: true } }
+  } }) })
+  try {
+    await ui.press(firstRow)
+    await ui.type({ type: 'Input', label: 'Respuesta' }, body)
+    await ui.press({ type: 'Button', text: 'Enviar' })
+    assert.equal(replies[0]?.body, body)
+    assert.ok(ui.find({ type: 'Text', text: 'Enviado a orq-importar: «' + 'x'.repeat(89) + '…»' }))
+  } finally { ui.unmount() }
+})
