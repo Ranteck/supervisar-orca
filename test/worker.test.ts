@@ -849,15 +849,15 @@ test('responder rereads estado and rejects closed questions without running comm
 for (const { label, detail, message, code } of [
   {
     label: 'supervisor reply', detail: { reason: 'answered', answers: ['a) respuesta del supervisor'], origin: 'supervisor' },
-    message: 'Ya tenía una respuesta que llegó por otro canal o por un envío anterior: «a) respuesta del supervisor». No hacía falta responderla de nuevo y lo de ahora no se envió.', code: 'already_closed'
+    message: 'Ya tenía respuesta, por otro canal o de un envío anterior: «a) respuesta del supervisor». No hacía falta responder de nuevo; tu respuesta de ahora no se envió.', code: 'already_closed'
   },
   {
     label: 'tab decision', detail: { reason: 'answered', answers: ['b) decisión de la pestaña'], origin: 'tab' },
-    message: 'Ya la habías respondido en su pestaña: «b) decisión de la pestaña». No hacía falta responderla de nuevo y lo de ahora no se envió.', code: 'already_closed'
+    message: 'Ya la habías respondido en su pestaña: «b) decisión de la pestaña». No hacía falta responder de nuevo; tu respuesta de ahora no se envió.', code: 'already_closed'
   },
   {
     label: 'other reply', detail: { reason: 'answered', answers: ['otro texto'], origin: 'other' },
-    message: 'Ya tenía una respuesta que llegó por otro canal o por un envío anterior: «otro texto». No hacía falta responderla de nuevo y lo de ahora no se envió.', code: 'already_closed'
+    message: 'Ya tenía respuesta, por otro canal o de un envío anterior: «otro texto». No hacía falta responder de nuevo; tu respuesta de ahora no se envió.', code: 'already_closed'
   },
   {
     label: 'multiple responses', detail: { reason: 'answered', answers: ['respuesta uno', 'respuesta dos'] },
@@ -922,6 +922,24 @@ for (const { label, detail, message, code } of [
     }
   })
 }
+
+test('responder explains that an already answered question did not need resolving', async () => {
+  const env = setupPanelEnv()
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+      ...fixture.alpha, questions: [], conflicts: [],
+      closed_questions: { msg_alpha: { reason: 'answered', answers: ['registered'], origin: 'tab' } }
+    }))
+    assert.deepEqual(await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'resuelta' }), {
+      ok: false, answered: true, message: 'Ya la habías respondido en su pestaña: «registered». No hacía falta sacarla.'
+    })
+    assert.deepEqual(env.readCommands(), [])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
 
 test('responder rejects a single closed answer with missing or invalid origin', async () => {
   const env = setupPanelEnv()
@@ -1523,7 +1541,7 @@ test('forwards open questions only when canal is bot, ignores panel/telegram/inv
     const before = env.readCommands()
     assert.deepEqual(await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }), {
       ok: false, answered: true,
-      message: 'Ya tenía una respuesta que llegó por otro canal o por un envío anterior: «b) JSON». No hacía falta responderla de nuevo y lo de ahora no se envió.'
+      message: 'Ya tenía respuesta, por otro canal o de un envío anterior: «b) JSON». No hacía falta responder de nuevo; tu respuesta de ahora no se envió.'
     })
     assert.deepEqual(env.readCommands(), before)
     assert.ok(worker.logs.every(log => !log.includes('b) JSON') && !log.includes('a) CSV')))

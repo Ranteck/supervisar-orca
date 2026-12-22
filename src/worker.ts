@@ -480,9 +480,12 @@ export default function activate(
         if (result.closed === 'answered' && result.answers.length === 1) {
           const intro = result.origin === 'tab'
             ? 'Ya la habías respondido en su pestaña'
-            : 'Ya tenía una respuesta que llegó por otro canal o por un envío anterior'
+            : 'Ya tenía respuesta, por otro canal o de un envío anterior'
+          const ending = parsed.action === 'reply'
+            ? 'No hacía falta responder de nuevo; tu respuesta de ahora no se envió.'
+            : 'No hacía falta sacarla.'
           return { ok: false as const, answered: true as const,
-            message: `${intro}: «${result.answers[0]}». No hacía falta responderla de nuevo y lo de ahora no se envió.` }
+            message: `${intro}: «${result.answers[0]}». ${ending}` }
         }
         throw closureError(result)
       }

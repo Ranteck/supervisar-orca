@@ -257,7 +257,9 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       return next
     })
     if (!result.ok && 'answered' in result) {
-      const text = result.message + (source === 'draft' ? ` Tu borrador: «${input.body}»` : '')
+      const draft = read(drafts)[id] ?? ''
+      const text = `${entry.item.orchestrator}, «${title(entry.item.question, 90)}»: ${result.message}` +
+        (draft.trim() ? ` Tu borrador: «${draft}»` : '')
       update(closedNotices, previous => [...previous.filter(item => item.id !== id), { id, text }])
       if (!early?.nextEntry) go(null)
       return
@@ -679,6 +681,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
       </Stack>}
       <Notice />
       <FailedSends />
+      <ClosedNotices />
       {item.options.length ? <Field label={`Elegí una: se envía a ${item.orchestrator} al instante`}>
         <Box border radius="md">
           <List label="Opciones: elegir una la envía">{item.options.map((option, i) => {

@@ -934,23 +934,24 @@ for (const action of ['option', 'draft', 'resolved']) {
     const draftKey = JSON.stringify(['alpha', first.msg_id])
     try {
       await ui.press(firstRow)
+      await ui.type({ type: 'Input', label: 'Respuesta' }, 'Mi borrador')
       if (action === 'option') {
         await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
         assert.ok(ui.find({ type: 'Heading', text: second.question }))
+        assert.ok(ui.find({ type: 'Callout', text: /Se cerró en otro lado.*Mi borrador/ }))
         await ui.press({ type: 'Button', text: '← Pendientes' })
       } else if (action === 'draft') {
-        await ui.type({ type: 'Input', label: 'Respuesta' }, 'Mi borrador')
         await ui.press({ type: 'Button', text: 'Enviar' })
       } else {
         await ui.press({ type: 'Button', text: 'Ya resuelta' })
         await ui.press({ type: 'Button', text: 'Sacar sin avisar' })
       }
-      const text = message + (action === 'draft' ? ' Tu borrador: «Mi borrador»' : '')
+      const text = 'orq-importar, «¿Importamos los datos? La pregunta completa incluye esta segunda línea.»: ' + message + ' Tu borrador: «Mi borrador»'
       assert.equal(ui.find({ type: 'Callout', text: 'Se cerró en otro lado ' + text + ' Cerrar' })?.props.tone, 'warning')
       assert.equal(ui.find(firstRow), null)
       assert.ok(ui.find(secondRow))
       assert.ok(ui.findAll({ type: 'Callout' }).every(node => !['danger', 'success'].includes(String(node.props.tone))))
-      if (action === 'draft') assert.equal((ui.persisted.plugin.drafts as Record<string, string>)[draftKey], 'Mi borrador')
+      assert.equal((ui.persisted.plugin.drafts as Record<string, string>)[draftKey], 'Mi borrador')
       await ui.press({ type: 'Button', text: 'Cerrar' })
       assert.equal(ui.find({ type: 'Callout', text: /Se cerró en otro lado/ }), null)
       assert.equal((ui.persisted.plugin.drafts as Record<string, string> | undefined)?.[draftKey], undefined)
