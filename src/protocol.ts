@@ -35,7 +35,7 @@ export type Fallen = {
   status: string | null
   intent: string
   effort: 'medium' | 'high'
-  blocked: 'sin_sesion' | 'sin_perfil' | 'sin_conversacion' | null
+  blocked: 'segundo_plano' | 'control_ilegible' | 'sin_sesion' | 'sin_perfil' | 'sin_conversacion' | null
   questions: Question[]
 }
 

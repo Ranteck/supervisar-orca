@@ -26,6 +26,8 @@ const fallenStates = atom<Record<string, FallenState>>({})
 const openingFallen = new Set<string>()
 const fallenKey = (projectId: string, run: string) => JSON.stringify([projectId, run])
 const fallenBlockedText: Record<FallenBlocked, string> = {
+  segundo_plano: 'No se puede reabrir desde acá: está en segundo plano y tiene que correr aislado. Pedile al supervisor que lo retome.',
+  control_ilegible: 'No se puede reabrir desde acá: no se pudo leer el nivel o las pausas de su proyecto. Pedile al supervisor que lo revise.',
   sin_sesion: 'No se puede reabrir desde acá: no quedó guardada su sesión. Pedile al supervisor que lo retome.',
   sin_perfil: 'No se puede reabrir desde acá: no se sabe con qué perfil corría. Pedile al supervisor que lo retome.',
   sin_conversacion: 'No se puede reabrir desde acá: su conversación ya no está en el disco. Pedile al supervisor que lo retome.'

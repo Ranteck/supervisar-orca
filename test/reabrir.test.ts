@@ -178,6 +178,25 @@ for (const [session, profile, blocked] of [
     assert.equal(env.created.length, 0)
   }))
 }
+test('a background project never reopens from the panel, where the tab would run unisolated', () => fixture(async env => {
+  await env.worker.request('pendientes')
+  // The level changed after the panel read the row: only the fresh read knows.
+  Object.assign(env.report, { nivel: 'segundo-plano' })
+  await assert.rejects(env.reopen(), /segundo plano/)
+  const view = await env.worker.request('pendientes', { refresh: true })
+  assert.equal(view.projects[0].caidos[0].blocked, 'segundo_plano')
+  await assert.rejects(env.reopen(), /segundo plano/)
+  assert.equal(env.created.length, 0)
+}))
+test('an unknown level never reopens', () => fixture(async env => {
+  Object.assign(env.report, { nivel: 'otro' })
+  await assert.rejects(env.reopen())
+  assert.equal(env.created.length, 0)
+}))
+test('a project in focus reopens', () => fixture(async env => {
+  Object.assign(env.report, { nivel: 'foco' })
+  assert.deepEqual(await env.reopen(), { opened: true, focused: true })
+}))
 test('old estado uses high effort without breaking the project', () => fixture(async env => {
   delete (env.row as Partial<typeof env.row>).effort
   const view = await env.worker.request('pendientes')
@@ -273,6 +292,9 @@ test('real readEstado projection preserves effort and readProjectState propagate
   } } } as unknown as OrcaWorkerApi
   const read = () => readProjectState(orca, 'alpha', 'msg_alta', new Set(), estado, shim)
   assert.equal((await read()).report.caidos[0].effort, 'medium')
+  writeFileSync(estado, 'print(' + JSON.stringify(JSON.stringify({ ...env.report, nivel: 'segundo-plano' })) + ')')
+  assert.equal((await read()).report.caidos[0].blocked, 'segundo_plano')
+  writeFileSync(estado, 'print(' + JSON.stringify(JSON.stringify(env.report)) + ')')
   const python = join(shim, 'python3')
   for (const [command, code] of [
     ['kill -TERM $$', 'process_killed'],

@@ -14,6 +14,8 @@ import uuid
 
 CANALES = ("panel", "bot", "supervisor", "reglas")
 _ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_TANDA_ID_RE = re.compile(r"([^\s@]+)@([0-9a-f]{12})")
+_APROBACION_RE = re.compile(r"^\s*[¿¡]?\s*(?:(?:lo\s+)?aprob[aá]s\b|aprobaci[oó]n\s*:)", re.IGNORECASE)
 _ORCA_CODE_RE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 LOGGER = logging.getLogger("supervisar.responder")
 
@@ -54,6 +56,14 @@ class _SolicitudValidada:
     stdin_bytes: bytes | None
 
 
+@dataclass(frozen=True)
+class _SolicitudTanda:
+    tanda_id: str
+    canal: str
+    proyecto: Path
+    common_dir: Path
+
+
 def _log(level, unit_id, operation, outcome, code, **extra):
     payload = {
         "event": "responder",
@@ -84,7 +94,30 @@ def _resolver_git_common_dir(proyecto: Path) -> Path:
     return Path(common)
 
 
+def _validar_tanda(args) -> _SolicitudTanda:
+    if args.id is not None or args.body is not None or args.body_file is not None:
+        raise ResponderError("validar argumentos", "invalid_args", "no combines --tanda con --id, --body o --body-file")
+    if not args.recomendadas:
+        raise ResponderError("validar argumentos", "invalid_args", "--tanda requiere --recomendadas")
+    match = _TANDA_ID_RE.fullmatch(args.tanda or "")
+    if not match:
+        raise ResponderError("validar tanda", "invalid_tanda", "el identificador de tanda debe ser <slug>@<huella12>")
+    slug = match.group(1)
+    if re.search(r"[\x00-\x1f\x7f\s]", slug) or slug.startswith("/") or slug.endswith("/") or ".." in Path(slug).parts:
+        raise ResponderError("validar tanda", "invalid_tanda", "el slug de la tanda no es válido")
+
+    proyecto = Path(args.proyecto)
+    if not proyecto.is_dir():
+        raise ResponderError("validar proyecto", "invalid_project", "la carpeta del proyecto no existe")
+    common_dir = _resolver_git_common_dir(proyecto)
+    return _SolicitudTanda(tanda_id=args.tanda, canal=args.canal, proyecto=proyecto, common_dir=common_dir)
+
+
 def _validar_entrada(args) -> _SolicitudValidada:
+    if args.recomendadas:
+        raise ResponderError("validar argumentos", "invalid_args", "--recomendadas requiere --tanda")
+    if not args.id or (args.body is None and args.body_file is None):
+        raise ResponderError("validar argumentos", "invalid_args", "se requieren --id y --body o --body-file")
     if not _ID_RE.fullmatch(args.id):
         raise ResponderError("validar entrada", "invalid_id", "el id de mensaje no es válido")
 
@@ -194,21 +227,112 @@ def _registrar_canal(common_dir: Path, reply_id: str, canal: str):
         os.close(fd)
 
 
+def _leer_estado(proyecto: Path) -> dict:
+    estado_path = Path(__file__).resolve().with_name("estado")
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(estado_path), "--json"],
+            cwd=proyecto,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ResponderError("ejecutar estado", type(error).__name__, "no se pudo ejecutar estado") from error
+    if proc.returncode != 0:
+        raise ResponderError("ejecutar estado", "estado_failed", "estado devolvió un error", returncode=proc.returncode)
+    try:
+        report = json.loads(proc.stdout)
+    except ValueError as error:
+        raise ResponderError("leer estado", "invalid_json", "estado no devolvió JSON válido") from error
+    if not isinstance(report, dict):
+        raise ResponderError("leer estado", "invalid_json", "estado devolvió un formato inválido")
+    return report
+
+
+def _es_pregunta_freno_o_aprobacion(question: dict) -> bool:
+    titulo = str(question.get("question") or "")
+    if titulo.lstrip().casefold().startswith("freno:"):
+        return True
+    if "version" in question:
+        return True
+    return bool(_APROBACION_RE.search(titulo))
+
+
+def _responder_tanda(solicitud: _SolicitudTanda, unit_id: str) -> int:
+    report = _leer_estado(solicitud.proyecto)
+    batches = report.get("batch")
+    if not isinstance(batches, dict) or solicitud.tanda_id not in batches:
+        raise ResponderError("buscar tanda", "batch_not_found", f"no existe la tanda {solicitud.tanda_id}")
+
+    results = []
+    for question in report.get("questions", []):
+        batch = question.get("batch")
+        if not isinstance(batch, dict) or batch.get("id") != solicitud.tanda_id:
+            continue
+        if _es_pregunta_freno_o_aprobacion(question):
+            continue
+        rec = question.get("recommended")
+        options = question.get("options")
+        if type(rec) is not int or not isinstance(options, list) or not (0 <= rec < len(options)):
+            continue
+        body = str(options[rec])
+        body_args = (f"--body={body}",) if body.startswith("-") else ("--body", body)
+        item = _SolicitudValidada(
+            msg_id=question["msg_id"],
+            canal=solicitud.canal,
+            common_dir=solicitud.common_dir,
+            body_args=body_args,
+            stdin_bytes=None,
+        )
+        reply_id, orca_request_id, warn_code = _enviar_reply(item)
+        recorded = False
+        if warn_code is None:
+            try:
+                _registrar_canal(solicitud.common_dir, reply_id, solicitud.canal)
+                recorded = True
+            except OSError as error:
+                _log(logging.WARNING, unit_id, "escribir respuestas.jsonl", "degraded", "registry_write_failed",
+                     reply_id=reply_id, msg_id=item.msg_id, canal=solicitud.canal, detail=type(error).__name__)
+        else:
+            _log(logging.WARNING, unit_id, "leer messageId", "degraded", warn_code,
+                 msg_id=item.msg_id, canal=solicitud.canal,
+                 **({"orca_request_id": orca_request_id} if orca_request_id else {}))
+        results.append({
+            "msg_id": item.msg_id,
+            "reply_id": reply_id,
+            "canal": solicitud.canal,
+            "recorded": recorded,
+        })
+
+    _log(logging.INFO, unit_id, "responder tanda", "success", "ok",
+         tanda=solicitud.tanda_id, canal=solicitud.canal, answered=len(results))
+    print(json.dumps({"tanda": solicitud.tanda_id, "canal": solicitud.canal, "results": results},
+                     ensure_ascii=False, separators=(",", ":")))
+    return 0
+
+
 def main(argv=None):
     logging.basicConfig(format="%(message)s", level=logging.INFO)
     parser = argparse.ArgumentParser(
         description="Envía un reply por Orca y registra su canal en respuestas.jsonl."
     )
-    parser.add_argument("--id", required=True, help="id del mensaje de la pregunta")
+    parser.add_argument("--id", help="id del mensaje de la pregunta")
     parser.add_argument("--canal", required=True, choices=CANALES, help="canal de la respuesta")
-    parser.add_argument("--proyecto", required=True, help="carpeta del repositorio git")
-    body_group = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("--proyecto", default=".", help="carpeta del repositorio git (por defecto, la actual)")
+    parser.add_argument("--tanda", help="id de la tanda (<slug>@<huella12>)")
+    parser.add_argument("--recomendadas", action="store_true", help="contesta las abiertas con recomendada de esa tanda")
+    body_group = parser.add_mutually_exclusive_group()
     body_group.add_argument("--body", help="cuerpo de la respuesta")
     body_group.add_argument("--body-file", help="archivo con el cuerpo, o - para stdin")
     args = parser.parse_args(argv)
 
     unit_id = uuid.uuid4().hex
     try:
+        if args.tanda is not None:
+            solicitud_tanda = _validar_tanda(args)
+            return _responder_tanda(solicitud_tanda, unit_id)
         solicitud = _validar_entrada(args)
         reply_id, orca_request_id, warn_code = _enviar_reply(solicitud)
     except ResponderError as error:

@@ -3344,7 +3344,7 @@ const makeFallen = (run: string, fields: Record<string, unknown> = {}) => ({
   run, msg_id: `msg_${run}`, created_at: first.created_at,
   session: `session-${run}`, profile: 'claude' as const, worktree: `/alpha/${run}`,
   status: 'inactive', intent: `intent/${run}/intent.md`,
-  effort: 'medium' as const, blocked: null as 'sin_sesion' | 'sin_perfil' | 'sin_conversacion' | null,
+  effort: 'medium' as const, blocked: null as 'sin_sesion' | 'sin_perfil' | 'sin_conversacion' | 'segundo_plano' | 'control_ilegible' | null,
   questions: [], ...fields
 })
 
@@ -3418,10 +3418,12 @@ test('REQ-1/REQ-3: touching a fallen row sends reabrir once on double-tap, shows
 })
 
 test('REQ-5: blocked fallen rows are disabled, show the reason text, and never call reabrir', async () => {
-  const cases: Array<['sin_sesion' | 'sin_perfil' | 'sin_conversacion', string]> = [
+  const cases: Array<['sin_sesion' | 'sin_perfil' | 'sin_conversacion' | 'segundo_plano' | 'control_ilegible', string]> = [
     ['sin_sesion', 'No se puede reabrir desde acá: no quedó guardada su sesión. Pedile al supervisor que lo retome.'],
     ['sin_perfil', 'No se puede reabrir desde acá: no se sabe con qué perfil corría. Pedile al supervisor que lo retome.'],
-    ['sin_conversacion', 'No se puede reabrir desde acá: su conversación ya no está en el disco. Pedile al supervisor que lo retome.']
+    ['sin_conversacion', 'No se puede reabrir desde acá: su conversación ya no está en el disco. Pedile al supervisor que lo retome.'],
+    ['segundo_plano', 'No se puede reabrir desde acá: está en segundo plano y tiene que correr aislado. Pedile al supervisor que lo retome.'],
+    ['control_ilegible', 'No se puede reabrir desde acá: no se pudo leer el nivel o las pausas de su proyecto. Pedile al supervisor que lo revise.']
   ]
   const calls: Array<{ project: string; run: string }> = []
   const caidos = cases.map(([blocked], idx) => makeFallen(`run_b${idx}`, {
@@ -3434,7 +3436,7 @@ test('REQ-5: blocked fallen rows are disabled, show the reason text, and never c
     reabrir: input => { calls.push(input); return { opened: true, focused: true } }
   } }) })
   try {
-    await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 3' })
+    await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 5' })
     for (let idx = 0; idx < cases.length; idx++) {
       const [, expected] = cases[idx]
       const rowSel = { type: 'ListItem', text: new RegExp(`run_b${idx}`) }
