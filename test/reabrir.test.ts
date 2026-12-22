@@ -11,6 +11,7 @@ async function fixture(action: (env: Awaited<ReturnType<typeof setup>>) => Promi
   const env = await setup()
   try { await action(env) }
   finally {
+    env.releaseAll()
     await env.worker.deactivate()
     process.env.HOME = env.previousHome
     rmSync(env.root, { recursive: true, force: true })
@@ -41,6 +42,14 @@ async function setup() {
   let truncateWorkspaces = false
   let truncateTerminals = false
   let beforeRead: (() => void) | undefined
+  const gates: Record<string, Promise<void> | undefined> = {}
+  const held: string[] = []
+  const releases: (() => void)[] = []
+  async function pass(method: string) {
+    if (!gates[method]) return
+    held.push(method)
+    await gates[method]
+  }
   let failCreate = false
   let focusResult = true
   let focusThrows = false
@@ -51,7 +60,7 @@ async function setup() {
       'workspace.list': () => ({ workspaces, truncated: truncateWorkspaces }),
       'settings.get': { settings: {} },
       'storage.keys': { keys: [] },
-      'statusBar.update': {},
+      'statusBar.update': async () => { await pass('statusBar.update'); return {} },
       'agents.list': ({ workspaceId }) => {
         if (failList && workspaceId === 'main') throw new Error('listing failed')
         return { agents: agents.filter(agent => agent.workspace === workspaceId).map(agent => ({
@@ -72,7 +81,7 @@ async function setup() {
         terminals.push({ id, workspace: args.workspaceId })
         return { terminalId: id }
       },
-      'terminal.read': () => ({ lines, truncated: false }),
+      'terminal.read': async () => { const read = lines; await pass('terminal.read'); return { lines: read, truncated: false } },
       'terminal.close': { closed: true },
       'terminal.focus': ({ terminalId }) => {
         focused.push(terminalId)
@@ -85,6 +94,22 @@ async function setup() {
   return { root, lost, previousHome, worker, report, row, workspaces, terminals, agents, created, focused,
     reopen: (params: unknown = input) => worker.request('reabrir', params),
     onRead: (callback: () => void) => { beforeRead = callback },
+    releaseAll: () => { for (const open of releases) open() },
+    hold: (method: 'terminal.read' | 'statusBar.update') => {
+      let open!: () => void
+      gates[method] = new Promise<void>(resolve => { open = resolve })
+      releases.push(open)
+      return {
+        reached: async () => {
+          const deadline = process.hrtime.bigint() + 30_000_000_000n
+          while (!held.includes(method)) {
+            if (process.hrtime.bigint() > deadline) throw new Error('fixture: the read never reached ' + method)
+            await new Promise<void>(resolve => setImmediate(resolve))
+          }
+        },
+        release: () => { gates[method] = undefined; open() }
+      }
+    },
     truncateWorkspaces: () => { truncateWorkspaces = true }, truncateTerminals: () => { truncateTerminals = true },
     failListing: () => { failList = true }, failCreation: () => { failCreate = true },
     unfocused: () => { focusResult = false }, failFocus: () => { focusThrows = true } }
@@ -377,4 +402,54 @@ test('remembered row no longer fallen still focuses live session', () => fixture
     assert.deepEqual(await env.reopen(), { opened: false, focused: true })
     assert.equal(env.created.length, 1)
   } finally { clock.mock.restore() }
+}))
+
+const question = { msg_id: 'msg_q1', orchestrator: 'orq-lost', created_at: '2026-12-22T00:00:00Z', question: '¿Sigo?',
+  summary: '', options: [], options_text: '', recommended: null, context: '', terminal: null }
+
+for (const [stage, method] of [['snapshot', 'terminal.read'], ['vigilar', 'statusBar.update']] as const) {
+  test('a read already in ' + stage + ' cannot bring a reopened row back; a later one can', () => fixture(async env => {
+    const { mock } = await import('node:test')
+    const { readAfterBotRefresh } = await import('./bot-refresh.fixture.ts')
+    await readAfterBotRefresh(env.worker)
+    env.agents.push({ terminalId: 'term_live', sessionId: 'session-1', workspace: 'main' })
+    const now = performance.now()
+    let elapsed = 61_000
+    const clock = mock.method(performance, 'now', () => now + elapsed)
+    try {
+      const gate = env.hold(method)
+      const stale = env.worker.request('pendientes')
+      await gate.reached()
+      // The test kit answers panel requests in order, so the held read goes first.
+      const reopened = env.reopen()
+      while (!env.worker.logs.some(line => line.includes('"event":"panel.reopen"'))) await new Promise<void>(resolve => setImmediate(resolve))
+      await new Promise<void>(resolve => setImmediate(resolve))
+      gate.release()
+      assert.deepEqual(await reopened, { opened: false, focused: true })
+      assert.equal((await stale).projects[0].caidos.length, 0)
+      assert.equal((await env.worker.request('pendientes')).projects[0].caidos.length, 0)
+      elapsed = 122_000
+      assert.deepEqual((await env.worker.request('pendientes')).projects[0].caidos.map(row => row.run), ['run_lost'])
+    } finally { clock.mock.restore() }
+  }))
+}
+
+test('reopening a live session schedules the read that brings its questions back', () => fixture(async env => {
+  const { mock } = await import('node:test')
+  const { readAfterBotRefresh } = await import('./bot-refresh.fixture.ts')
+  Object.assign(env.row, { questions: [question] })
+  await readAfterBotRefresh(env.worker)
+  env.agents.push({ terminalId: 'term_live', sessionId: 'session-1', workspace: 'main' })
+  const reads = () => env.worker.logs.filter(line => line.includes('"event":"panel.refresh"')).length
+  const before = reads()
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    await env.reopen()
+    Object.assign(env.report, { caidos: [], questions: [question] })
+    mock.timers.tick(60_000)
+    for (let turn = 0; reads() === before && turn < 1000; turn++) await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(reads(), before + 1)
+    const view = await env.worker.request('pendientes')
+    assert.deepEqual(view.projects[0].questions.map(item => item.msg_id), ['msg_q1'])
+  } finally { mock.timers.reset() }
 }))

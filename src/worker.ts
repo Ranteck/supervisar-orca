@@ -144,6 +144,8 @@ export default function activate(
   const answered = new Set<string>()
   // msg_ids whose conflict got a definitiva: or resuelta from the panel.
   const settled = new Set<string>()
+  // Jobs reopened since the last read started: that view and an in-flight one may still list them.
+  const reopened = new Set<string>()
   const sending = new Set<string>()
   const unsafe = new Map<string, boolean>()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -158,14 +160,27 @@ export default function activate(
   const readState = (project: string, msgId: string) => readProjectState(orca, project, msgId, own, estadoPath, cliDirectory)
   const bot = botRelay(orca, own, answerQuestion, readState, answered, stateDir)
 
+  function visible(view: Snapshot): Snapshot {
+    const filtered = filterSnapshot(view, answered, settled)
+    return !reopened.size ? filtered : {
+      ...filtered,
+      projects: filtered.projects.map(project => ({
+        ...project,
+        caidos: project.caidos.filter(item => !reopened.has(JSON.stringify([project.id, item.run])))
+      }))
+    }
+  }
+
   function read(retry?: string, id = randomUUID()): Promise<Snapshot> {
     started = performance.now()
+    // Reads never overlap, so every older one has finished: this one is authoritative.
+    reopened.clear()
     const failures: { operation: string; code: string }[] = []
     const skipped: typeof failures = []
     inflight = (async () => {
       try {
         const source = await snapshot(orca, failures, skipped, own, estadoPath)
-        const view = filterSnapshot(source.view, answered, settled)
+        const view = visible(source.view)
         const projects = answered.size
           ? source.projects.map(project => ({
               ...project,
@@ -178,7 +193,7 @@ export default function activate(
           failures, skipped }))
         watchDeadline = stopped ? undefined : await vigilar(orca, { ...source, view, projects }, own,
           terminal => !stopped && !unsafe.get(terminal), id)
-        const updated = { ...filterSnapshot(view, answered, settled), bot: bot.status() }
+        const updated = { ...visible(view), bot: bot.status() }
         recent = { view: updated, complete: source.complete }
         if (!stopped) {
           orca.panels.post('pendientes.changed', { ok: true })
@@ -221,7 +236,7 @@ export default function activate(
         recent = {
           ...recent,
           view: {
-            ...filterSnapshot(recent.view, answered, settled),
+            ...visible(recent.view),
             bot: bot.status()
           }
         }
@@ -309,7 +324,7 @@ export default function activate(
       if (exitCode === 4) throw new PanelError('action_failed', 'El estado de canales no es válido; elegí un canal desde el chat del supervisor.', 'invalid_channels', 'cambiar canales')
       if (exitCode !== 0) throw new PanelError('action_failed', 'No se pudo guardar el estado de canales.', 'canal_command_failed', 'cambiar canales')
       // The saved channel state can be returned without waiting for another project read.
-      let view: Snapshot = recent && 'view' in recent ? filterSnapshot(recent.view, answered, settled)
+      let view: Snapshot = recent && 'view' in recent ? visible(recent.view)
         : { projects: [], incomplete: true, complete: false }
       clearTimeout(timer)
       const refresh = inflight ?? read()
@@ -345,7 +360,7 @@ export default function activate(
     } else {
       if (input?.refresh) schedule(0)
       if ('error' in recent) throw recent.error
-      view = filterSnapshot(recent.view, answered, settled)
+      view = visible(recent.view)
     }
     const { channels, errorCode } = await readChannelStatus(stateDir)
     if (errorCode) orca.log(JSON.stringify({ event: 'panel.channel', outcome: 'degraded', operation: 'leer canal', code: errorCode }))
@@ -423,7 +438,7 @@ export default function activate(
       const cleanupWarning = await sendPanelResponse(orca, workspaceId, own, action, msgId, replyBody, report.run, () => {
         if (conflict) settled.add(msgId)
         else answered.add(msgId)
-        if (recent && 'view' in recent) recent = { ...recent, view: filterSnapshot(recent.view, answered, settled) }
+        if (recent && 'view' in recent) recent = { ...recent, view: visible(recent.view) }
       }, origin, projectPath, cliDirectory)
       if (cleanupWarning) warnings.push({ level: 'warn', operation: cleanupWarning.operation, code: cleanupWarning.code })
       if (origin === 'panel') orca.panels.post('pendientes.changed', { ok: true })
@@ -615,17 +630,17 @@ export default function activate(
   orca.panels.handle('reabrir', async input => {
     try {
       const result = await reopen(input)
-      if (result.focused && recent && 'view' in recent) {
-        recent = {
-          ...recent,
-          view: {
-            ...recent.view,
-            projects: recent.view.projects.map(project => project.id === input.project
-              ? { ...project, caidos: project.caidos.filter(item => item.run !== input.run) }
-              : project)
-          }
+      if (result.focused) {
+        // reopen() validated both fields.
+        const { project, run } = input as { project: string; run: string }
+        reopened.add(JSON.stringify([project, run]))
+        if (recent && 'view' in recent) {
+          recent = { ...recent, view: visible(recent.view) }
+          orca.panels.post('pendientes.changed', { ok: true })
         }
-        orca.panels.post('pendientes.changed', { ok: true })
+        // A live session's questions left with the row: read again to bring them back.
+        dirty = true
+        if (!inflight) scheduleNextRead()
       }
       return result
     } catch (cause) {
