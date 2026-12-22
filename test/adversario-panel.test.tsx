@@ -155,7 +155,7 @@ test('REQ-9: sending a draft matching an option text marks only footer Enviar as
     release()
     await pending
     assert.deepEqual(replies, [{ project: 'alpha', msg_id: 'msg_1', action: 'reply', body: 'a) Sí' }])
-    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-demo: «a) Sí»' }))
+    assert.ok(ui.find({ type: 'Callout', text: 'Listo Enviado a orq-demo: «a) Sí» Ir a la pestaña contestada' }))
   } finally {
     release?.()
     await pending
@@ -201,7 +201,7 @@ test('REQ-2: manual navigation clears the 1 s guard and answering the last queue
     await ui.press({ type: 'ListItem', text: /^a\) Sí/ })
     assert.equal(replies.length, 3)
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    const notice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-gamma: «a) Sí»' })
+    const notice = ui.find({ type: 'Callout', text: 'Listo Enviado a orq-gamma: «a) Sí» Ir a la pestaña contestada' })
     assert.equal(notice?.props.tone, 'success')
 
     // New question arrives; opening manually at the same timestamp sends immediately.

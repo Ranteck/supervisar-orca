@@ -34,6 +34,8 @@ export type Fallen = {
   worktree: string
   status: string | null
   intent: string
+  effort: 'medium' | 'high'
+  blocked: 'sin_sesion' | 'sin_perfil' | 'sin_conversacion' | null
   questions: Question[]
 }
 
@@ -115,6 +117,7 @@ declare module 'orca' {
     pendientes: { input: { refresh?: boolean }; output: Snapshot }
     responder: { input: ReplyInput; output: { ok: true } | { ok: false; uncertain: true; message: string } | { ok: false; answered: true; message: string } }
     'ir-a-pestana': { input: { terminal: string }; output: { focused: boolean } }
+    reabrir: { input: { project: string; run: string }; output: { opened: boolean; focused: boolean } }
   }
   interface PluginPanelEvents {
     'pendientes.changed': { ok: boolean }

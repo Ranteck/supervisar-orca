@@ -1,0 +1,324 @@
+import './isolated-orca.fixture.ts'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import * as main from '../src/worker.ts'
+import type { OrcaWorkerApi } from 'orca/worker'
+
+const input = { project: 'alpha', run: 'run_lost' }
+async function fixture(action: (env: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
+  const env = await setup()
+  try { await action(env) }
+  finally {
+    await env.worker.deactivate()
+    process.env.HOME = env.previousHome
+    rmSync(env.root, { recursive: true, force: true })
+  }
+}
+async function setup() {
+  const previousHome = process.env.HOME!
+  const root = mkdtempSync(join(tmpdir(), 'reopen-'))
+  process.env.HOME = root
+  const lost = join(root, 'lost')
+  mkdirSync(lost)
+  mkdirSync(join(root, '.claude/projects/fixture'), { recursive: true })
+  writeFileSync(join(root, '.claude/projects/fixture/session-1.jsonl'), '')
+  const row = { run: 'run_lost', msg_id: 'msg_alta', created_at: '2026-12-22T00:00:00Z',
+    session: 'session-1', profile: 'claude', worktree: lost, status: 'inactive',
+    intent: 'intent/lost/intent.md', effort: 'medium', questions: [] }
+  const report = { questions: [], conflicts: [], caidos: [row] }
+  const workspaces = [
+    { id: 'main', projectId: 'alpha', hostId: 'local', path: root, kind: 'worktree', name: 'main', branch: 'main' },
+    { id: 'lost', projectId: 'alpha', hostId: 'local', path: lost, kind: 'worktree', name: 'lost', branch: 'feat/lost' }
+  ]
+  const terminals: { id: string; workspace: string }[] = []
+  const agents: { terminalId: string | null; sessionId?: string; workspace: string }[] = []
+  const created: { title: string; command: string; workspaceId: string }[] = []
+  const focused: string[] = []
+  let lines: string[] = []
+  let failList = false
+  let truncateWorkspaces = false
+  let truncateTerminals = false
+  let beforeRead: (() => void) | undefined
+  let failCreate = false
+  let focusResult = true
+  let focusThrows = false
+  const host = mockHost({
+    capabilities: ['workspace:read', 'workspace:write', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own'],
+    results: {
+      'project.list': { projects: [{ id: 'alpha', path: root, name: 'alpha', kind: 'git', hostId: 'local' }], truncated: false },
+      'workspace.list': () => ({ workspaces, truncated: truncateWorkspaces }),
+      'settings.get': { settings: {} },
+      'storage.keys': { keys: [] },
+      'statusBar.update': {},
+      'agents.list': ({ workspaceId }) => {
+        if (failList && workspaceId === 'main') throw new Error('listing failed')
+        return { agents: agents.filter(agent => agent.workspace === workspaceId).map(agent => ({
+          ...agent, agent: 'claude', title: 'orq-lost', state: 'working', stateStartedAt: 0
+        })) }
+      },
+      'terminal.list': ({ workspaceId }) => ({ terminals: terminals.filter(terminal => terminal.workspace === workspaceId), truncated: truncateTerminals }),
+      'terminal.create': (args) => {
+        if (args.title === 'Supervisar · lectura') {
+          beforeRead?.()
+          const marker = args.command.match(/SUPERVISAR_[a-f0-9]{32}/)![0]
+          lines = [marker + '_0_BEGIN', Buffer.from(JSON.stringify(report)).toString('base64'), marker + '_0_END 0', marker + '_END 0']
+          return { terminalId: 'term_read' }
+        }
+        created.push(args)
+        if (failCreate) throw Object.assign(new Error('create timed out'), { code: 'timeout' })
+        const id = 'term_new_' + created.length
+        terminals.push({ id, workspace: args.workspaceId })
+        return { terminalId: id }
+      },
+      'terminal.read': () => ({ lines, truncated: false }),
+      'terminal.close': { closed: true },
+      'terminal.focus': ({ terminalId }) => {
+        focused.push(terminalId)
+        if (focusThrows) throw Object.assign(new Error('focus failed'), { code: 'timeout' })
+        return { focused: focusResult }
+      }
+    }
+  })
+  const worker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default(orca, undefined, join(root, 'state')) }, { host })
+  return { root, lost, previousHome, worker, report, row, workspaces, terminals, agents, created, focused,
+    reopen: (params: unknown = input) => worker.request('reabrir', params),
+    onRead: (callback: () => void) => { beforeRead = callback },
+    truncateWorkspaces: () => { truncateWorkspaces = true }, truncateTerminals: () => { truncateTerminals = true },
+    failListing: () => { failList = true }, failCreation: () => { failCreate = true },
+    unfocused: () => { focusResult = false }, failFocus: () => { focusThrows = true } }
+}
+test('reabrir creates the original session in its workspace, focuses it and logs the outcome', () => fixture(async env => {
+  assert.deepEqual(await env.reopen(), { opened: true, focused: true })
+  assert.equal(env.created.length, 1)
+  assert.equal(env.created[0].workspaceId, 'lost')
+  assert.equal(env.created[0].title, 'orq-lost')
+  assert.match(env.created[0].command, /'claude' '--resume' 'session-1' '--effort' 'medium' '--autocompact' '500k' '--'/)
+  assert.match(env.created[0].command, /orca orchestration run-use --id run_lost.*supervisar.*mensajes sin leer.*alta de nuevo/)
+  assert.deepEqual(env.focused, ['term_new_1'])
+  assert.ok(env.worker.logs.some(line => line.includes('panel.reopen') && line.includes('"opened":true') && line.includes('"focused":true')))
+}))
+test('simultaneous same-run requests share the result and aliases share the terminal', () => fixture(async env => {
+  env.report.caidos.push({ ...env.row, run: 'run_alias' })
+  const results = await Promise.all([env.reopen(), env.reopen(), env.reopen({ ...input, run: 'run_alias' })])
+  assert.deepEqual(results.slice(0, 2), [{ opened: true, focused: true }, { opened: true, focused: true }])
+  assert.equal(env.created.length, 1)
+}))
+test('focuses a live session in the main workspace without creating', () => fixture(async env => {
+  env.agents.push({ terminalId: 'term_live', sessionId: 'session-1', workspace: 'main' })
+  assert.deepEqual(await env.reopen(), { opened: false, focused: true })
+  assert.deepEqual(env.focused, ['term_live'])
+  assert.equal(env.created.length, 0)
+}))
+test('false focus does not recreate; a removed remembered terminal does', () => fixture(async env => {
+  env.unfocused()
+  assert.deepEqual(await env.reopen(), { opened: true, focused: false })
+  assert.deepEqual(await env.reopen(), { opened: false, focused: false })
+  assert.equal(env.created.length, 1)
+  env.terminals.length = 0
+  assert.deepEqual(await env.reopen(), { opened: true, focused: false })
+  assert.equal(env.created.length, 2)
+}))
+test('a stale fallen row is rejected after rereading', () => fixture(async env => {
+  await env.worker.request('pendientes')
+  env.report.caidos.length = 0
+  await assert.rejects(env.reopen(), /Este trabajo cambió desde la última lectura\. Actualizá \(⟳\)\./)
+  assert.equal(env.created.length, 0)
+}))
+test('missing worktree falls back to the main workspace and tells the session', () => fixture(async env => {
+  rmSync(env.lost, { recursive: true })
+  assert.deepEqual(await env.reopen(), { opened: true, focused: true })
+  assert.equal(env.created[0].workspaceId, 'main')
+  assert.ok(env.created[0].command.includes('Tu carpeta ' + env.lost + ' ya no está disponible'))
+}))
+for (const [session, profile, blocked] of [
+  [null, null, 'sin_sesion'], ['session-1', null, 'sin_perfil'], ['missing', 'claude', 'sin_conversacion'],
+  ['session-1', 'claude-personal', 'sin_conversacion']
+] as const) {
+  test('blocked ' + blocked + ' for ' + profile, () => fixture(async env => {
+    Object.assign(env.row, { session, profile })
+    const view = await env.worker.request('pendientes')
+    assert.equal(view.projects[0].caidos[0].blocked, blocked)
+    await assert.rejects(env.reopen())
+    assert.equal(env.created.length, 0)
+  }))
+}
+test('old estado uses high effort without breaking the project', () => fixture(async env => {
+  delete (env.row as Partial<typeof env.row>).effort
+  const view = await env.worker.request('pendientes')
+  assert.equal(view.projects[0].caidos[0].effort, 'high')
+  assert.equal(view.projects[0].caidos[0].blocked, null)
+  await env.reopen()
+  assert.match(env.created[0].command, /'--effort' 'high'/)
+}))
+test('invalid request fields and ids are rejected before creating', () => fixture(async env => {
+  for (const params of [{ ...input, extra: true }, { ...input, run: 'bad' }, { ...input, project: '\n' }]) {
+    await assert.rejects(env.reopen(params), (error: any) => error.code === 'invalid_params')
+  }
+  assert.equal(env.created.length, 0)
+}))
+test('listing failure prevents creation', () => fixture(async env => {
+  env.failListing()
+  await assert.rejects(env.reopen(), /listar/i)
+  assert.equal(env.created.length, 0)
+}))
+test('ambiguous creation failure asks to check before retrying', () => fixture(async env => {
+  env.failCreation()
+  await assert.rejects(env.reopen(), /antes de reintentar/i)
+  assert.equal(env.created.length, 1)
+}))
+
+test('simultaneous aliases never repeat an unconfirmed creation', () => fixture(async env => {
+  env.report.caidos.push({ ...env.row, run: 'run_alias' })
+  env.failCreation()
+  const results = await Promise.allSettled([env.reopen(), env.reopen({ ...input, run: 'run_alias' })])
+  assert.deepEqual(results.map(result => result.status), ['rejected', 'rejected'])
+  assert.equal(env.created.length, 1)
+}))
+
+test('a profile lookup error is reported instead of missing conversation', () => fixture(async env => {
+  rmSync(join(env.root, '.claude/projects'), { recursive: true })
+  writeFileSync(join(env.root, '.claude/projects'), '')
+  const view = await env.worker.request('pendientes')
+  assert.match(view.projects[0].error, /comprobar la conversación/i)
+  assert.ok(env.worker.logs.some(line => line.includes('conversation_read_failed')))
+  await assert.rejects(env.reopen(), /No se pudo comprobar el estado del trabajo\. Actualizá \(⟳\) y probá de nuevo\./)
+  assert.equal(env.created.length, 0)
+}))
+
+test('remembered shell expires after startup unless an agent occupies it', () => fixture(async env => {
+  const now = Date.now
+  const start = now()
+  try {
+    await env.reopen()
+    Date.now = () => start + 61_000
+    env.agents.push({ terminalId: 'term_new_1', workspace: 'lost' })
+    assert.deepEqual(await env.reopen(), { opened: false, focused: true })
+    env.agents.length = 0
+    env.truncateTerminals()
+    assert.deepEqual(await env.reopen(), { opened: true, focused: true })
+    assert.equal(env.created.length, 2)
+  } finally { Date.now = now }
+}))
+
+test('unconfirmed creation blocks retry unless the session is visible', () => fixture(async env => {
+  await env.worker.request('pendientes')
+  env.failCreation()
+  await assert.rejects(env.reopen(), (error: any) => error.code === 'timeout')
+  await assert.rejects(env.reopen(), (error: any) => error.code === 'timeout')
+  assert.equal(env.created.length, 1)
+  assert.ok(env.worker.logs.some(line => line.includes('"cause_code":"timeout"')))
+  env.agents.push({ terminalId: 'term_live', sessionId: 'session-1', workspace: 'lost' })
+  assert.deepEqual(await env.reopen(), { opened: false, focused: true })
+}))
+
+test('focus exception after opening degrades but existing tab focus still rejects', () => fixture(async env => {
+  env.failFocus()
+  assert.deepEqual(await env.reopen(), { opened: true, focused: false })
+  assert.ok(env.worker.logs.some(line => line.includes('"outcome":"degraded"') && line.includes('"operation":"terminal.focus"') && line.includes('"code":"timeout"')))
+  await assert.rejects(env.reopen(), /No se pudo ir a la pestaña\./)
+  assert.equal(env.created.length, 1)
+}))
+
+test('real readEstado projection preserves effort and readProjectState propagates conversation errors', () => fixture(async env => {
+  const { execFileSync } = await import('node:child_process')
+  const { readProjectState } = await import('../src/fuentes.ts')
+  execFileSync('git', ['init', '-q', env.root])
+  mkdirSync(join(env.root, '.git/supervisar'))
+  writeFileSync(join(env.root, '.git/supervisar/run'), 'run_sup')
+  const estado = join(env.root, 'estado')
+  writeFileSync(estado, 'print(' + JSON.stringify(JSON.stringify(env.report)) + ')')
+  const shim = join(env.root, 'shim')
+  mkdirSync(shim)
+  const orca = { host: { call: async (method: string) => {
+    if (method === 'project.list') return { projects: [{ id: 'alpha', path: env.root, name: 'alpha', kind: 'git', hostId: 'local' }], truncated: false }
+    if (method === 'workspace.list') return { workspaces: env.workspaces, truncated: false }
+    if (method === 'settings.get') return { settings: {} }
+    throw new Error(method)
+  } } } as unknown as OrcaWorkerApi
+  const read = () => readProjectState(orca, 'alpha', 'msg_alta', new Set(), estado, shim)
+  assert.equal((await read()).report.caidos[0].effort, 'medium')
+  const python = join(shim, 'python3')
+  for (const [command, code] of [
+    ['kill -TERM $$', 'process_killed'],
+    ['exec /usr/bin/head -c 2000000 /dev/zero', 'output_too_large']
+  ]) {
+    writeFileSync(python, '#!/bin/sh\n' + command, { mode: 0o755 })
+    await assert.rejects(read(), (error: any) => error.code === code)
+  }
+  rmSync(python)
+  const previousPath = process.env.PATH
+  try {
+    process.env.PATH = shim
+    await assert.rejects(read(), (error: any) => error.code === 'command_not_found')
+  } finally { process.env.PATH = previousPath }
+  rmSync(join(env.root, '.claude/projects'), { recursive: true })
+  writeFileSync(join(env.root, '.claude/projects'), '')
+  await assert.rejects(read(), (error: any) => error.code === 'conversation_read_failed')
+}))
+
+
+test('active session without terminal prevents creation', () => fixture(async env => {
+  env.agents.push({ terminalId: null, sessionId: 'session-1', workspace: 'main' })
+  await assert.rejects(env.reopen(), /La sesión ya está abierta, pero Orca no dice en qué pestaña\. Buscala en Orca\./)
+  assert.equal(env.created.length, 0)
+}))
+
+test('session starting during fresh state read is focused', () => fixture(async env => {
+  await env.worker.request('pendientes')
+  env.onRead(() => env.agents.push({ terminalId: 'term_live', sessionId: 'session-1', workspace: 'lost' }))
+  assert.deepEqual(await env.reopen(), { opened: false, focused: true })
+  assert.deepEqual(env.focused, ['term_live'])
+  assert.equal(env.created.length, 0)
+}))
+
+for (const [field, value] of [['session', 'session-2'], ['profile', 'claude-personal']] as const) {
+  test('fresh row with changed ' + field + ' prevents creation', () => fixture(async env => {
+    await env.worker.request('pendientes')
+    mkdirSync(join(env.root, '.claude-personal/projects/x'), { recursive: true })
+    writeFileSync(join(env.root, '.claude-personal/projects/x/session-1.jsonl'), '')
+    writeFileSync(join(env.root, '.claude/projects/fixture/session-2.jsonl'), '')
+    env.row[field] = value
+    await assert.rejects(env.reopen(), /Este trabajo cambió desde la última lectura\. Actualizá \(⟳\)\./)
+    assert.equal(env.created.length, 0)
+  }))
+}
+
+test('truncated workspace listing prevents creation', () => fixture(async env => {
+  await env.worker.request('pendientes')
+  env.truncateWorkspaces()
+  await assert.rejects(env.reopen(), /listar todos los workspaces/)
+  assert.equal(env.created.length, 0)
+}))
+
+test('truncated terminal listing without remembered terminal prevents recreation', () => fixture(async env => {
+  await env.reopen()
+  env.terminals.length = 0
+  env.truncateTerminals()
+  await assert.rejects(env.reopen(), /listar todas las pestañas/)
+  assert.equal(env.created.length, 1)
+}))
+
+test('personal profile resumes with the personal executable', () => fixture(async env => {
+  mkdirSync(join(env.root, '.claude-personal/projects/x'), { recursive: true })
+  writeFileSync(join(env.root, '.claude-personal/projects/x/session-1.jsonl'), '')
+  env.row.profile = 'claude-personal'
+  await env.reopen()
+  assert.match(env.created[0].command, /^'claude-personal' '--resume'/)
+}))
+
+test('remembered row no longer fallen still focuses live session', () => fixture(async env => {
+  const { mock } = await import('node:test')
+  await env.reopen()
+  env.agents.push({ terminalId: 'term_new_1', sessionId: 'session-1', workspace: 'lost' })
+  env.report.caidos.length = 0
+  const now = performance.now()
+  const clock = mock.method(performance, 'now', () => now + 61_000)
+  try {
+    const view = await env.worker.request('pendientes')
+    assert.equal(view.projects[0].caidos.length, 0)
+    assert.deepEqual(await env.reopen(), { opened: false, focused: true })
+    assert.equal(env.created.length, 1)
+  } finally { clock.mock.restore() }
+}))

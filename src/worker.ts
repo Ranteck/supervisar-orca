@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import type { HostErrorCode, OrcaWorkerApi } from 'orca/worker'
-import { changeChannels, identifier, record, readProjectState, sendPanelResponse, snapshot, SourceError } from './fuentes'
+import { changeChannels, identifier, orcaCliDirectory, record, readProjectState, sendPanelResponse, snapshot, SourceError } from './fuentes'
 import { updateQuestionsStatus, vigilar } from './vigia-worker'
 import { botRelay, defaultStateDir, readChannelStatus, readChannels, readTelegramDelivery, telegramPublished, type AnswerQuestion, type AnswerResult } from './bot-worker'
 import { replyBodyError } from './bot'
+import { reopener } from './reabrir'
 import type { ChannelsInput, ChannelsState, ChannelsView, Snapshot } from './protocol'
 
 const minute = 60_000
@@ -48,7 +49,7 @@ function toPanelError(cause: unknown, fallbackOperation: string, fallbackMessage
       ? 'invalid_params'
       : cause.code === 'channel_not_bot'
         ? 'conflict'
-        : cause.code === 'terminal_timeout' ? 'timeout' : 'action_failed'
+        : (cause.code === 'terminal_timeout' || cause.code === 'creation_unconfirmed') ? 'timeout' : 'action_failed'
     const error = new PanelError(code, cause.message, cause.code, cause.operation, cause)
     error.beforeTerminal = cause.beforeTerminal
     error.uncertainDelivery = cause.uncertainDelivery
@@ -152,7 +153,9 @@ export default function activate(
   // Reuse the latest view inside the rate limit. A new worker always rereads Orca.
   let recent: { view: Snapshot; complete: boolean } | { error: Error } | undefined
 
-  const readState = (project: string, msgId: string) => readProjectState(orca, project, msgId, own, estadoPath)
+  const cliDirectory = orcaCliDirectory()
+  const transport = cliDirectory ? 'process' : 'terminal'
+  const readState = (project: string, msgId: string) => readProjectState(orca, project, msgId, own, estadoPath, cliDirectory)
   const bot = botRelay(orca, own, answerQuestion, readState, answered, stateDir)
 
   function read(retry?: string, id = randomUUID()): Promise<Snapshot> {
@@ -375,7 +378,7 @@ export default function activate(
       reason === 'conflict' ? 'question_conflict' : 'already_closed', operation)
   }
 
-  async function answerQuestion(...[project, msgId, action, body, origin]: Parameters<AnswerQuestion>): Promise<AnswerResult> {
+  async function answerQuestion(...[project, msgId, action, body, origin, receivedAt = performance.now()]: [...Parameters<AnswerQuestion>, number?]): Promise<AnswerResult> {
     const id = randomUUID()
     let operation = 'verificar pregunta abierta'
     let outcome: 'success' | 'rejected' | 'uncertain' | 'error' = 'rejected'
@@ -421,7 +424,7 @@ export default function activate(
         if (conflict) settled.add(msgId)
         else answered.add(msgId)
         if (recent && 'view' in recent) recent = { ...recent, view: filterSnapshot(recent.view, answered, settled) }
-      }, origin, projectPath)
+      }, origin, projectPath, cliDirectory)
       if (cleanupWarning) warnings.push({ level: 'warn', operation: cleanupWarning.operation, code: cleanupWarning.code })
       if (origin === 'panel') orca.panels.post('pendientes.changed', { ok: true })
       if (recent && 'view' in recent) {
@@ -453,6 +456,7 @@ export default function activate(
       orca.log(JSON.stringify({
         event: origin === 'panel' ? 'panel.responder' : 'bot.answer',
         id, msg_id: msgId, action, outcome, operation, code,
+        ...(origin === 'panel' ? { duration_ms: Math.round(performance.now() - receivedAt), transport } : {}),
         ...(causeCode ? { cause_code: causeCode } : {}),
         ...(origin === 'panel' && attempted && action === 'reply' ? { definitive } : {}),
         ...(warnings.length ? { warnings } : {})
@@ -461,6 +465,7 @@ export default function activate(
   }
 
   orca.panels.handle('responder', async input => {
+    const receivedAt = performance.now()
     const logMeta: { msgId?: string; action?: 'reply' | 'resuelta' } = {}
     let parsed: ReturnType<typeof validateReplyInput>
     try {
@@ -468,11 +473,12 @@ export default function activate(
     } catch (cause) {
       const error = toPanelError(cause, 'validar respuesta', 'No se pudo validar la respuesta.')
       orca.log(JSON.stringify({ event: 'panel.responder', id: randomUUID(), msg_id: logMeta.msgId,
-        action: logMeta.action, outcome: 'error', operation: error.operation, code: error.logCode }))
+        action: logMeta.action, outcome: 'error', operation: error.operation, code: error.logCode,
+        duration_ms: Math.round(performance.now() - receivedAt), transport }))
       throw error
     }
     try {
-      const result = await answerQuestion(parsed.project, parsed.msgId, parsed.action, parsed.body, 'panel')
+      const result = await answerQuestion(parsed.project, parsed.msgId, parsed.action, parsed.body, 'panel', receivedAt)
       if ('busy' in result) {
         throw new PanelError('conflict', 'Ya se está enviando una respuesta para esta pregunta.', 'send_in_progress', 'verificar pregunta abierta')
       }
@@ -597,6 +603,25 @@ export default function activate(
         ...(outcome === 'degraded' && !responseError &&
           (refreshSkipped ? { operation: refreshOperation, code: 'worker_stopped' }
             : { operation: refreshOperation, code: 'refresh_pending', timeout_ms: botResponseDeadline })) }))
+    }
+  })
+
+  const reopen = reopener(orca,
+    () => recent && 'view' in recent ? Promise.resolve(recent.view) : inflight ?? read(),
+    () => {
+      clearTimeout(timer)
+      return inflight ?? read()
+    })
+  orca.panels.handle('reabrir', async input => {
+    try {
+      return await reopen(input)
+    } catch (cause) {
+      if (cause instanceof SourceError && cause.code === 'invalid_input') {
+        orca.log(JSON.stringify({ event: 'panel.reopen', id: randomUUID(), run: null, outcome: 'rejected',
+          opened: false, focused: false, fallback_directory: false, operation: cause.operation, code: cause.code }))
+        throw new PanelError('invalid_params', cause.message, cause.code, cause.operation, cause)
+      }
+      throw toPanelError(cause, 'reabrir trabajo', 'No se pudo reabrir la pestaña.')
     }
   })
 

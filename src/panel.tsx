@@ -20,6 +20,17 @@ const loading = atom(false)
 const error = atom('')
 const readAt = atom<number | null>(null)
 const fallenOpen = atom(false)
+type FallenBlocked = NonNullable<PanelFallen['blocked']>
+type FallenState = { opening?: boolean; error?: string; errorTone?: Tone; info?: string }
+const fallenStates = atom<Record<string, FallenState>>({})
+const openingFallen = new Set<string>()
+const fallenKey = (projectId: string, run: string) => JSON.stringify([projectId, run])
+const fallenBlockedText: Record<FallenBlocked, string> = {
+  sin_sesion: 'No se puede reabrir desde acá: no quedó guardada su sesión. Pedile al supervisor que lo retome.',
+  sin_perfil: 'No se puede reabrir desde acá: no se sabe con qué perfil corría. Pedile al supervisor que lo retome.',
+  sin_conversacion: 'No se puede reabrir desde acá: su conversación ya no está en el disco. Pedile al supervisor que lo retome.'
+}
+const FALLEN_REOPEN_HINT = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Si lo pausaste, no hagas nada: sale de la lista a los 7 días.'
 const settingsOpen = atom(false)
 const channelsBusy = atom(false)
 const channelsError = atom('')
@@ -29,7 +40,7 @@ const foldedProjects = atom<string[]>('foldedProjects', [], { persist: 'plugin' 
 const selected = atom<{ id: string; at: number } | null>('selected', null, { persist: 'plugin' })
 const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
-type NoticeState = { title: string; tone: Tone; text: string }
+type NoticeState = { title: string; tone: Tone; text: string; terminal?: string; below?: boolean; entryId?: string; tabError?: string }
 const notice = atom<NoticeState | null>(null)
 type FailedSend = { id: string; title: string; tone: Tone; text: string }
 const failedSends = atom<FailedSend[]>('failedSends', [])
@@ -135,6 +146,25 @@ async function refresh(signal: AbortSignal, requested = false) {
         set(botError, null)
         set(botRestartNotice, null)
       }
+      update(fallenStates, previous => {
+        const keys = Object.keys(previous)
+        if (keys.length === 0) return previous
+        const live = new Set(snapshot.projects.flatMap(project =>
+          project.caidos.map(item => fallenKey(project.id, item.run))
+        ))
+        const presentProjects = new Set(snapshot.projects.map(project => project.id))
+        let changed = false
+        const next = { ...previous }
+        for (const key of keys) {
+          if (live.has(key) || previous[key].opening) continue
+          const projectId = entryProjectId(key)
+          if (snapshot.complete && (projectId === undefined || presentProjects.has(projectId))) {
+            delete next[key]
+            changed = true
+          }
+        }
+        return changed ? next : previous
+      })
       set(view, snapshot)
       set(error, '')
       set(readAt, Date.now())
@@ -160,6 +190,7 @@ export function setup({ signal, subscriptions }: PanelContext) {
     } while (changedWhileLoading && !signal.aborted)
   }
   manual = () => readLatest(true)
+  signal.addEventListener('abort', () => { openingFallen.clear() }, { once: true })
   subscriptions.push(plugin.on('pendientes.changed', () => {
     set(confirming, null)
     if (read(loading)) changedWhileLoading = true
@@ -273,17 +304,20 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       return next
     })
     if (!early?.nextEntry) go(nextEntry?.id ?? null, Boolean(nextEntry))
-    // REQ-13: after an automatic advance only a failure is announced.
-    if (early?.nextEntry) return
     const baseNotice = input.action === 'reply'
-      ? `Enviado a ${entry.item.orchestrator}: «${input.body}»`
+      ? `Enviado a ${entry.item.orchestrator}: «${title(input.body, 90)}»`
       : `Marcada como resuelta: «${title(entry.item.question, 90)}»`
+    const currentEntry = openEntries(read(view), []).find(candidate => candidate.id === id && Boolean(candidate.conflict) === Boolean(entry.conflict))
+    const terminal = currentEntry ? currentEntry.item.terminal : entry.item.terminal
     set(notice, {
       title: 'Listo',
       tone: 'success',
-      text: nextEntry
+      text: nextEntry && !early?.nextEntry
         ? `${baseNotice}. Ahora: ${nextEntry.item.orchestrator} · ${index + 1} de ${entries.length}`
-        : baseNotice
+        : baseNotice,
+      ...(input.action === 'reply'
+        ? { below: true, entryId: id, ...(terminal ? { terminal } : {}) }
+        : {})
     })
   } catch (cause) {
     // Worker turns pre-attempt timeouts into action_failed, so a timeout here occurred after attempting delivery.
@@ -351,9 +385,38 @@ function splitQuestion(question: string, max = 200): { heading: string; rest: st
 
 const isOld = (at: number) => Date.now() - at > DAY
 
-function Notice() {
+async function focusTerminal(terminal: string): Promise<string | null> {
+  try {
+    const result = await plugin.request('ir-a-pestana', { terminal })
+    return result.focused ? null : 'No se pudo enfocar la pestaña.'
+  } catch (cause) {
+    return cause instanceof Error ? cause.message : 'No se pudo enfocar la pestaña.'
+  }
+}
+
+function Notice({ placement }: { placement?: 'above' | 'below' }) {
   const current = read(notice)
-  return current ? <Callout tone={current.tone} title={current.title}><Text>{current.text}</Text></Callout> : null
+  if (!current) return null
+  if (placement === 'above' && current.below) return null
+  if (placement === 'below' && !current.below) return null
+  const terminal = current.terminal
+  async function focus() {
+    if (!terminal) return
+    const failed = await focusTerminal(terminal)
+    const latest = read(notice)
+    if (latest?.terminal === terminal && latest.entryId === current.entryId && latest.text === current.text) {
+      set(notice, { ...latest, tabError: failed ?? undefined })
+    }
+  }
+  return <Callout tone={current.tone} title={current.title}>
+    {terminal ? <Stack gap="xs">
+      <Text>{current.text}</Text>
+      {current.tabError && <Callout tone="danger" title="No se pudo ir a la pestaña"><Text>{current.tabError}</Text></Callout>}
+      <Row justify="end">
+        <Button size="sm" icon="terminal" variant="ghost" onPress={focus}>Ir a la pestaña contestada</Button>
+      </Row>
+    </Stack> : <Text>{current.text}</Text>}
+  </Callout>
 }
 
 // Own list, not `notice`: typing, navigating or a later send must not hide a send that failed out of sight.
@@ -584,6 +647,78 @@ function QuestionRow({ entry }: { entry: Entry }) {
   </ListItem>
 }
 
+async function reopenFallen(project: ProjectView, item: PanelFallen) {
+  if (item.blocked) return
+  const key = fallenKey(project.id, item.run)
+  if (openingFallen.has(key) || read(fallenStates)[key]?.opening) return
+  openingFallen.add(key)
+  update(fallenStates, previous => ({ ...previous, [key]: { opening: true } }))
+  try {
+    const result = await plugin.request('reabrir', { project: project.id, run: item.run })
+    if (!(key in read(fallenStates))) return
+    if (!result.focused) {
+      const info = result.opened
+        ? 'Se abrió la pestaña, pero no se pudo ir a ella. Tocá de nuevo para ir.'
+        : 'La pestaña ya estaba abierta, pero no se pudo ir a ella. Tocá de nuevo para ir.'
+      update(fallenStates, previous => ({ ...previous, [key]: { info } }))
+      return
+    }
+    update(fallenStates, previous => {
+      if (!(key in previous)) return previous
+      const next = { ...previous }
+      delete next[key]
+      return next
+    })
+  } catch (cause) {
+    if (!(key in read(fallenStates))) return
+    const isTimeout = cause instanceof Error && 'code' in cause && (cause as { code?: unknown }).code === 'timeout'
+    const message = isTimeout
+      ? 'Orca no confirmó la apertura: puede que la pestaña se haya abierto. Fijate antes de tocar otra vez.'
+      : cause instanceof Error ? cause.message : 'No se pudo reabrir la pestaña.'
+    update(fallenStates, previous => ({
+      ...previous,
+      [key]: { error: message, errorTone: isTimeout ? 'warning' : 'danger' }
+    }))
+  } finally {
+    openingFallen.delete(key)
+    if (!read(view)?.projects.some(project => project.caidos.some(item => fallenKey(project.id, item.run) === key))) {
+      update(fallenStates, previous => {
+        const next = { ...previous }
+        delete next[key]
+        return next
+      })
+    }
+  }
+}
+
+function FallenRow({ project, item }: { project: ProjectView; item: PanelFallen }) {
+  const blocked = item.blocked ? fallenBlockedText[item.blocked] : null
+  const state = read(fallenStates)[fallenKey(project.id, item.run)]
+  const name = item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name
+  return <ListItem
+    disabled={Boolean(blocked)}
+    onPress={blocked ? undefined : () => void reopenFallen(project, item)}>
+    <Box gap="xs" grow minWidth={0}>
+      <Text weight="medium">{name}</Text>
+      {blocked ? <Text>{blocked}</Text>
+        : state?.opening ? <Spinner label="Abriendo…" />
+          : state?.info ? <Text size="sm" tone="warning">{state.info}</Text>
+            : state?.error ? <Stack gap="xs">
+              <Text size="sm" tone={state.errorTone ?? 'danger'}>
+                {state.error}
+              </Text>
+              {state.errorTone !== 'warning' && <Text muted size="sm">Tocá para reintentar.</Text>}
+            </Stack>
+              : <Text>{FALLEN_REOPEN_HINT}</Text>}
+      {Boolean(item.questions?.length) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
+      {(item.questions ?? []).map(question => <Text key={question.msg_id}>{withoutReplacement(question.question)}</Text>)}
+      <Text muted size="sm">
+        {project.name} · {item.run} · {item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}
+      </Text>
+    </Box>
+  </ListItem>
+}
+
 const PATH = /^(?:[\w.@~-]+\/)+[\w.@~-]+$|^\/(?:[\w.@~-]+\/)*[\w.@~-]+$/
 
 function optionLabel(option: string) {
@@ -636,13 +771,12 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
   const terminal = item.terminal
   async function focus() {
     if (terminal === null) return
-    const failed = (message: string) => changeForm(id, { tabError: message })
     changeForm(id, { tabError: '' })
-    try {
-      const result = await plugin.request('ir-a-pestana', { terminal })
-      if (!result.focused) failed('No se pudo enfocar la pestaña.')
-    } catch (cause) {
-      failed(cause instanceof Error ? cause.message : 'No se pudo enfocar la pestaña.')
+    const failed = await focusTerminal(terminal)
+    if (failed) {
+      if (read(sent).includes(sentKey(id, entry.conflict))) {
+        update(notice, current => current?.entryId === id ? { ...current, tabError: failed } : current)
+      } else changeForm(id, { tabError: failed })
     }
   }
   const { heading, rest } = splitQuestion(withoutReplacement(item.question), 200)
@@ -676,7 +810,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
           <RelativeTime at={at} format="long" muted={!isOld(at)} tone={isOld(at) ? 'warning' : undefined} />
         </Text>
         {conflict && <Badge tone="danger">Conflicto</Badge>}
-        <TabButton terminal={terminal} disabled={sending} onPress={focus} />
+        <TabButton terminal={terminal} disabled={false} onPress={focus} />
       </Row>
       <Separator />
       {context && !isPath && <Box maxHeight={240} scroll="y" shrink={false}>
@@ -697,7 +831,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
           value: answer.text
         }))} />}
       </Stack>}
-      <Notice />
+      <Notice placement="above" />
       {item.options.length ? <Field label={`Elegí una: se envía a ${item.orchestrator} al instante${draft.trim() ? ' con tu comentario. Para mandar solo el texto, usá Enviar' : ''}`}>
         <Box border radius="md">
           <List label="Opciones: elegir una la envía">{item.options.map((option, i) => {
@@ -740,11 +874,12 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
         <FailedSends />
         <ClosedNotices />
       </Box>}
+      <Notice placement="below" />
       {error && <Callout tone={uncertain ? 'warning' : 'danger'} title={errorTitle}>
         <Stack gap="xs">
           <Text>{error}</Text>
           {uncertain && <Text>{terminal === null ? 'Volvé a Pendientes y actualizá: si ya no está, no la reenvíes.' : 'Fijate en la pestaña si llegó antes de volver a enviar.'}</Text>}
-          {uncertain && <TabButton terminal={terminal} disabled={sending} onPress={focus} />}
+          {uncertain && <TabButton terminal={terminal} disabled={false} onPress={focus} />}
         </Stack>
       </Callout>}
       {optionError && <Callout tone="danger" title="No se pudo enviar">
@@ -909,17 +1044,11 @@ export default function Panel() {
     {fallen.length > 0 && <Collapsible title={'Pestaña cerrada · ' + fallen.length}
       description="Puede ser una pausa tuya o una caída"
       open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>
-      {read(fallenOpen) && fallen.map(({ project, item }) =>
-        <Stack key={JSON.stringify([project.id, item.msg_id])} gap="xs">
-          <Text weight="medium">{item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name}</Text>
-          <Text>Si lo pausaste, no hagas nada: sale de la lista a los 7 días. Si no, pedile al supervisor que lo retome.</Text>
-          {Boolean(item.questions?.length) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
-          {(item.questions ?? []).map(question => <Text key={question.msg_id}>{withoutReplacement(question.question)}</Text>)}
-          <Text muted size="sm">
-            {project.name} · {item.run} · {item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}
-          </Text>
-        </Stack>
-      )}
+      {read(fallenOpen) && <List label="Trabajos con pestaña cerrada">
+        {fallen.map(({ project, item }) =>
+          <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} />
+        )}
+      </List>}
     </Collapsible>}
   </Stack>
 }

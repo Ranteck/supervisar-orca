@@ -1,3 +1,4 @@
+import './isolated-orca.fixture.ts'
 import { mock } from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
