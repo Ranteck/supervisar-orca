@@ -29,7 +29,7 @@ const foldedProjects = atom<string[]>('foldedProjects', [], { persist: 'plugin' 
 const selected = atom<{ id: string; at: number } | null>('selected', null, { persist: 'plugin' })
 const lastOpened = atom<string | null>(null)
 const confirming = atom<string | null>(null)
-type NoticeState = { title: string; tone: Tone; text: string }
+type NoticeState = { title: string; tone: Tone; text: string; terminal?: string; below?: boolean }
 const notice = atom<NoticeState | null>(null)
 type FailedSend = { id: string; title: string; tone: Tone; text: string }
 const failedSends = atom<FailedSend[]>('failedSends', [])
@@ -273,17 +273,18 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       return next
     })
     if (!early?.nextEntry) go(nextEntry?.id ?? null, Boolean(nextEntry))
-    // REQ-13: after an automatic advance only a failure is announced.
-    if (early?.nextEntry) return
     const baseNotice = input.action === 'reply'
       ? `Enviado a ${entry.item.orchestrator}: «${input.body}»`
       : `Marcada como resuelta: «${title(entry.item.question, 90)}»`
     set(notice, {
       title: 'Listo',
       tone: 'success',
-      text: nextEntry
+      text: nextEntry && !early?.nextEntry
         ? `${baseNotice}. Ahora: ${nextEntry.item.orchestrator} · ${index + 1} de ${entries.length}`
-        : baseNotice
+        : baseNotice,
+      ...(input.action === 'reply'
+        ? { below: true, ...(entry.item.terminal ? { terminal: entry.item.terminal } : {}) }
+        : {})
     })
   } catch (cause) {
     // Worker turns pre-attempt timeouts into action_failed, so a timeout here occurred after attempting delivery.
@@ -351,9 +352,37 @@ function splitQuestion(question: string, max = 200): { heading: string; rest: st
 
 const isOld = (at: number) => Date.now() - at > DAY
 
-function Notice() {
+async function focusTerminal(terminal: string): Promise<string | null> {
+  try {
+    const result = await plugin.request('ir-a-pestana', { terminal })
+    return result.focused ? null : 'No se pudo enfocar la pestaña.'
+  } catch (cause) {
+    return cause instanceof Error ? cause.message : 'No se pudo enfocar la pestaña.'
+  }
+}
+
+function Notice({ placement }: { placement?: 'above' | 'below' }) {
   const current = read(notice)
-  return current ? <Callout tone={current.tone} title={current.title}><Text>{current.text}</Text></Callout> : null
+  if (!current) return null
+  if (placement === 'above' && current.below) return null
+  if (placement === 'below' && !current.below) return null
+  const terminal = current.terminal
+  async function focus() {
+    if (!terminal) return
+    const failed = await focusTerminal(terminal)
+    const latest = read(notice)
+    if (failed && latest?.terminal === terminal && latest.text === current.text) {
+      set(notice, { title: 'No se pudo ir a la pestaña', tone: 'danger', text: failed, below: current.below })
+    }
+  }
+  return <Callout tone={current.tone} title={current.title}>
+    {terminal ? <Stack gap="xs">
+      <Text>{current.text}</Text>
+      <Row justify="end">
+        <Button size="sm" icon="terminal" variant="ghost" onPress={focus}>Ir a la pestaña</Button>
+      </Row>
+    </Stack> : <Text>{current.text}</Text>}
+  </Callout>
 }
 
 // Own list, not `notice`: typing, navigating or a later send must not hide a send that failed out of sight.
@@ -636,14 +665,9 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
   const terminal = item.terminal
   async function focus() {
     if (terminal === null) return
-    const failed = (message: string) => changeForm(id, { tabError: message })
     changeForm(id, { tabError: '' })
-    try {
-      const result = await plugin.request('ir-a-pestana', { terminal })
-      if (!result.focused) failed('No se pudo enfocar la pestaña.')
-    } catch (cause) {
-      failed(cause instanceof Error ? cause.message : 'No se pudo enfocar la pestaña.')
-    }
+    const failed = await focusTerminal(terminal)
+    if (failed) changeForm(id, { tabError: failed })
   }
   const { heading, rest } = splitQuestion(withoutReplacement(item.question), 200)
   const context = item.context.trim()
@@ -676,7 +700,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
           <RelativeTime at={at} format="long" muted={!isOld(at)} tone={isOld(at) ? 'warning' : undefined} />
         </Text>
         {conflict && <Badge tone="danger">Conflicto</Badge>}
-        <TabButton terminal={terminal} disabled={sending} onPress={focus} />
+        <TabButton terminal={terminal} disabled={false} onPress={focus} />
       </Row>
       <Separator />
       {context && !isPath && <Box maxHeight={240} scroll="y" shrink={false}>
@@ -697,7 +721,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
           value: answer.text
         }))} />}
       </Stack>}
-      <Notice />
+      <Notice placement="above" />
       {item.options.length ? <Field label={`Elegí una: se envía a ${item.orchestrator} al instante${draft.trim() ? ' con tu comentario. Para mandar solo el texto, usá Enviar' : ''}`}>
         <Box border radius="md">
           <List label="Opciones: elegir una la envía">{item.options.map((option, i) => {
@@ -740,11 +764,12 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
         <FailedSends />
         <ClosedNotices />
       </Box>}
+      <Notice placement="below" />
       {error && <Callout tone={uncertain ? 'warning' : 'danger'} title={errorTitle}>
         <Stack gap="xs">
           <Text>{error}</Text>
           {uncertain && <Text>{terminal === null ? 'Volvé a Pendientes y actualizá: si ya no está, no la reenvíes.' : 'Fijate en la pestaña si llegó antes de volver a enviar.'}</Text>}
-          {uncertain && <TabButton terminal={terminal} disabled={sending} onPress={focus} />}
+          {uncertain && <TabButton terminal={terminal} disabled={false} onPress={focus} />}
         </Stack>
       </Callout>}
       {optionError && <Callout tone="danger" title="No se pudo enviar">
