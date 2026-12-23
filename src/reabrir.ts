@@ -42,7 +42,6 @@ const isDormant = (row: Fallen): row is Dormant => 'terminal' in row
 const resumeMessage = (run: string) => 'El usuario reabrió tu pestaña desde el panel. Corré orca orchestration run-use --id ' + run +
   ', cargá supervisar, leé los mensajes sin leer, mandá el alta de nuevo y seguí con lo pendiente.'
 
-
 const noLongerFallen = () => new SourceError('verificar trabajo', 'not_fallen', 'Este trabajo cambió desde la última lectura. Actualizá (⟳).')
 
 function hostCode(cause: unknown) {
@@ -200,11 +199,15 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
         let workspaces = await listWorkspaces()
 
         let home = ''
-        async function liveTerminal() {
+        async function listAgents() {
           operation = 'agents.list'
-          const agents = (await Promise.all(workspaces.map(async workspace =>
+          return (await Promise.all(workspaces.map(async workspace =>
             (await orca.host.call('agents.list', { workspaceId: workspace.id })).agents
               .map(agent => ({ ...agent, workspaceId: workspace.id }))))).flat()
+        }
+
+        async function liveTerminal() {
+          const agents = await listAgents()
           const matching = agents.filter(agent => agent.sessionId === session)
           const live = matching.find(agent => agent.terminalId)
           if (live?.terminalId) {
@@ -260,14 +263,16 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
           }
           const known = panes.get(session)
           let handle = (listed ?? seen).terminal
+          let tabs: Tab[] = []
           const find = async (pane: Pane | undefined, timeout?: number) => {
             operation = 'orca terminal list'
-            return (await listTabs(cliDirectory!, timeout)).find(tab => pane
+            return (tabs = await listTabs(cliDirectory!, timeout)).find(tab => pane
               ? tab.tabId === pane.tabId && tab.leafId === pane.leafId : tab.handle === handle)
           }
           if (known) handle = (await find(known))?.handle ?? handle
           let workspaceId = await workspaceShowing(handle)
           if (!workspaceId) throw otherConversation()
+          const holders = (await listAgents()).filter(agent => agent.sessionId === session)
           // Read right before waking: a byte sent to an awake tab would erase what the user typed.
           const tab = await find(known)
           if (!tab) {
@@ -277,6 +282,13 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
           if (typeof tab.ptyId === 'string' && tab.ptyId) {
             home = workspaceId
             return tab.handle
+          }
+          // Reopened by hand elsewhere: waking this tab would run the conversation twice.
+          const other = holders.find(agent => tabs.some(item =>
+            item.handle === agent.terminalId && typeof item.ptyId === 'string' && item.ptyId))
+          if (other?.terminalId) {
+            home = other.workspaceId
+            return other.terminalId
           }
           const { tabId, leafId } = tab
           if (tab.ptyId !== null || tab.connected !== true || tab.verdict !== 'exited' ||

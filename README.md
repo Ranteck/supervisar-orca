@@ -61,7 +61,7 @@ con el run y el resultado. Si falla el despertar, registra el fallo y avisa ense
 | `workspace:read` | Descubrir proyectos Git locales y un workspace local, necesario para la lectura, y comprobar que el workspace de la pestaña despertada esté activo. |
 | `workspace:write` | Enfocar la pestaña con **Ir a la pestaña** o al reabrir un trabajo. |
 | `agent:read` | Recibir cambios de estado y programar la actualización. |
-| `terminal:send` | Abrir y cerrar terminales temporales para leer estado si falta el CLI, responder y enviar correo cuando está habilitado, y abrir la pestaña que retoma un trabajo cuando tocás su fila en **Pestaña cerrada** o **Suspendido**, o despertar una pestaña dormida y escribir en la que se despertó el pedido de retomar. |
+| `terminal:send` | Abrir y cerrar terminales temporales para leer estado si falta el CLI, responder y enviar correo cuando está habilitado, y abrir la pestaña que retoma un trabajo cuando tocás su fila en **Pestaña cerrada** o **Suspendido**, y escribir el pedido de retomar en una pestaña dormida que se despertó. |
 | `terminal:read` | Leer el resultado de la terminal temporal y despertar la pestaña dormida de un trabajo (no usa ni registra lo leído). |
 | `storage:own` | Recordar las causas ya notificadas mientras sigan presentes y guardar los episodios de la condición g hasta notificar su resultado. |
 | `settings:own` | Leer el umbral y el modo de prueba. |

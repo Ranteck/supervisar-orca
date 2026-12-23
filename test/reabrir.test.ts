@@ -736,7 +736,7 @@ else:
 `
 const sleepingTab = (handle = 'term_sleep', leafId = 'leaf') => ({ handle, tabId: 'tab', leafId, title: 'orq-lost',
   ptyId: null as string | null, connected: true, verdict: 'exited' })
-const awakeTab = (handle = 'term_sleep') => ({ ...sleepingTab(handle), ptyId: 'pty', connected: false, verdict: 'unverifiable' })
+const awakeTab = (handle = 'term_sleep', leafId?: string) => ({ ...sleepingTab(handle, leafId), ptyId: 'pty', connected: false, verdict: 'unverifiable' })
 
 async function dormant(action: (env: ReturnType<typeof setupDormant>) => Promise<void>) {
   const { mock } = await import('node:test')
@@ -770,6 +770,8 @@ function setupDormant(advance: (ms: number) => void) {
   const snapshot: Snapshot = { projects: [project], complete: true, incomplete: false }
   // Orca lists the session of a sleeping tab too.
   const agents = [{ terminalId: 'term_sleep', sessionId: 'session-wake' }, { terminalId: 'term_twin', sessionId: 'session-twin' }]
+  // Agents of a second workspace, listed only when a test adds some.
+  const elsewhere: typeof agents = []
   const events: string[] = []
   const sent: { terminalId: string; text: string; enter?: boolean }[] = []
   const logs: string[] = []
@@ -779,8 +781,9 @@ function setupDormant(advance: (ms: number) => void) {
   const orca = { log: (line: string) => logs.push(line), host: { call: async (method: string, args: any) => {
     switch (method) {
       case 'project.list': return { projects: [{ id: 'alpha', hostId: 'local', kind: 'git', path: root, name: 'alpha' }], truncated: false }
-      case 'workspace.list': return { workspaces: [{ id: 'main', projectId: 'alpha', hostId: 'local', path: root, kind: 'worktree' }], truncated: false }
-      case 'agents.list': events.push('agents'); return { agents }
+      case 'workspace.list': return { workspaces: ['main', ...(elsewhere.length ? ['other'] : [])].map(id =>
+        ({ id, projectId: 'alpha', hostId: 'local', path: root, kind: 'worktree' })), truncated: false }
+      case 'agents.list': events.push('agents'); return { agents: args.workspaceId === 'other' ? elsewhere : agents }
       case 'terminal.focus': events.push('focus ' + args.terminalId); onFocus(); return { focused: true }
       case 'workspace.readContext': return { terminals: [{ id: 'term_sleep' }, { id: 'term_new' }] }
       case 'terminal.sendText': events.push('sendText'); sent.push(args); return { accepted }
@@ -789,7 +792,7 @@ function setupDormant(advance: (ms: number) => void) {
   } } } as unknown as OrcaWorkerApi
   let directory: string | null = root
   let reopen: ReturnType<typeof reopener> | undefined
-  return { root, cli, save, calls, row, project, agents, events, sent, logs,
+  return { root, cli, save, calls, row, project, agents, elsewhere, events, sent, logs,
     bytes: () => calls().filter(args => args[1] === 'send'),
     withoutCli: () => { directory = null },
     reject: () => { accepted = false },
@@ -848,6 +851,26 @@ test('a tab that already returned is only focused', () => dormant(async env => {
   await env.reopen()
   assert.equal(env.bytes().length, 0)
   assert.equal(env.sent.length, 0)
+}))
+
+test('a conversation already awake in another tab is only focused there', () => dormant(async env => {
+  env.elsewhere.push({ terminalId: 'term_other', sessionId: 'session-wake' })
+  env.cli.tabs = [sleepingTab(), awakeTab('term_other', 'other')]
+  env.save()
+  assert.deepEqual(await env.reopen(), { opened: false, focused: true })
+  assert.equal(env.bytes().length, 0)
+  assert.equal(env.sent.length, 0)
+  assert.deepEqual(env.events.filter(event => event !== 'agents'), ['focus term_other'])
+}))
+
+test('with the conversation also asleep in another tab, only the row tab is woken', () => dormant(async env => {
+  env.elsewhere.push({ terminalId: 'term_other', sessionId: 'session-wake' })
+  env.cli.tabs = [sleepingTab(), sleepingTab('term_other', 'other')]
+  env.cli.after = [env.cli.tabs[1], awakeTab()]
+  env.save()
+  await env.reopen()
+  assert.deepEqual(env.bytes().map(args => args[3]), ['term_sleep'])
+  assert.deepEqual(env.sent.map(item => item.terminalId), ['term_sleep'])
 }))
 
 test('another conversation in the row tab before waking gets nothing', () => dormant(async env => {
