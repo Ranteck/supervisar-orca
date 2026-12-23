@@ -181,7 +181,7 @@ export default function activate(
     const skipped: typeof failures = []
     inflight = (async () => {
       try {
-        const source = await snapshot(orca, failures, skipped, own, estadoPath)
+        const source = await snapshot(orca, failures, skipped, own, estadoPath, cliDirectory)
         const view = visible(source.view)
         const projects = answered.size
           ? source.projects.map(project => ({

@@ -882,6 +882,14 @@ os.execv("/usr/bin/python3", ["python3", *args])
   })
 }
 
+test('worker refresh uses the fake CLI for project state when available', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    const result = await worker.request('pendientes')
+    assert.equal(result.projects[0].questions[0].msg_id, 'msg_alpha')
+    assert.ok(!env.host.callsOf('terminal.create').some(call => call.title === 'Supervisar · lectura'))
+  })
+})
+
 function assertProcessTerminal(env: ReturnType<typeof setupPanelEnv>) {
   const created = env.host.callsOf('terminal.create')
   assert.equal(created.length, 1)
@@ -2507,9 +2515,10 @@ test('review 3: two large item histories get separate terminal commands and both
   } })
   const alpha = mockItem(alphaQuestion, 'home', 9, 'a) CSV')
   const beta = mockItem(betaQuestion, 'home', 10, 'El lunes', 'needs_you', 'beta')
+  // Each history fits the terminal frame, but both together exceed its limit.
   for (const item of [alpha, beta]) {
     item.events.unshift(...Array.from({ length: 48 }, (_, i) => ({
-      id: 'extra' + i, kind: 'commented', actor: { kind: 'bot' }, data: { text: 'x'.repeat(500) }
+      id: 'extra' + i, kind: 'commented', actor: { kind: 'bot' }, data: { text: 'x'.repeat(300) }
     })))
   }
   env.botResponses({ 'item:9': { result: alpha }, 'item:10': { result: beta } })

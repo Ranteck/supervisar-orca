@@ -12,12 +12,12 @@ import type { AnswerOrigin, BotItem, Conflict, ConflictAnswer, Fallen, ProjectVi
 import type { Mail, Project } from './vigia'
 
 // Short ASCII lines survive PTY wrapping.
-const pythonFrame = `import base64, json, textwrap
+const pythonFrame = `import base64, json, os, textwrap
 
 def frame(marker, data):
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
-    # shortcut: 45 kB per frame for the PTY, change transport if exceeded.
-    if len(payload) > 45000:
+    # Keep the encoded frame inside the terminal scrollback by default.
+    if len(payload) > int(os.environ.get("SUPERVISAR_FRAME_LIMIT", "24000")):
         return 125
     print(marker + "_BEGIN")
     print("\\n".join(textwrap.wrap(base64.b64encode(payload).decode(), 60)))
@@ -442,13 +442,15 @@ export function orcaCliDirectory(env = process.env): string | null {
   }
 }
 
-function runProcess(args: string[], cliDirectory: string, operation: string, terminalId?: string) {
+function runProcess(args: string[], cliDirectory: string, operation: string, terminalId?: string, timeout = 23_000) {
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: [cliDirectory, process.env.PATH].filter(Boolean).join(delimiter) }
+  env.SUPERVISAR_FRAME_LIMIT = '500000'
   delete env.ORCA_TERMINAL_HANDLE
   if (terminalId !== undefined) env.ORCA_TERMINAL_HANDLE = terminalId
   return new Promise<{ exitCode: number; stdout: string }>((resolve, reject) => {
     const child = execFile(args[0], args.slice(1), {
-      encoding: 'utf8', timeout: 23_000, killSignal: 'SIGKILL',
+      encoding: 'utf8', timeout, killSignal: 'SIGKILL',
+      maxBuffer: 1_000_000 * Math.ceil(timeout / 23_000),
       env
     }, (cause, stdout) => {
       if (!cause || typeof cause.code === 'number') {
@@ -719,7 +721,7 @@ function parseFrames(lines: string[], marker: string, count: number, operation: 
     if (line.startsWith(marker + '_END ')) {
       const code = line.slice(marker.length + '_END '.length)
       if (!/^\d{1,3}$/.test(code)) {
-        throw new SourceError('leer terminal temporal', 'invalid_frame', 'La terminal devolvió un código de salida inválido.')
+        throw new SourceError(operation, 'invalid_frame', 'La terminal devolvió un código de salida inválido.')
       }
       return { exitCode: Number(code), results,
         missing: new SourceError(operation, 'invalid_frame', 'La salida de la terminal llegó incompleta o con formato inválido.') }
@@ -755,7 +757,7 @@ const terminalCommandLimit = 4096
 
 function framedPythonCommand(script: string, marker: string, args: string[]): string {
   const code = deflateSync(script).toString('base64')
-  const run = ['python3', '-u', '-c', pythonBootstrap, code, ...args].map(quote).join(' ')
+  const run = 'unset SUPERVISAR_FRAME_LIMIT; ' + ['python3', '-u', '-c', pythonBootstrap, code, ...args].map(quote).join(' ')
   return 'sh -c ' + quote(run + ' || printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
 }
 
@@ -763,7 +765,7 @@ async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: str
   const marker = 'SUPERVISAR_' + randomUUID().replaceAll('-', '')
   const args = [estadoPath, bundledEstadoPath, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo]
   if (cliDirectory) {
-    const result = await runProcess(['python3', '-u', '-c', readEstado, ...args], cliDirectory, 'leer estado')
+    const result = await runProcess(['python3', '-u', '-c', readEstado, ...args], cliDirectory, 'leer estado', undefined, 23_000 * roots.length)
     const batch = parseFrames(result.stdout.split('\n'), marker, roots.length, 'leer estado')
     if (result.exitCode !== 0 || (batch.exitCode !== undefined && batch.exitCode !== 0)) {
       throw new SourceError('leer estado', 'process_failed', 'No se pudo ejecutar la lectura de estado.')
@@ -786,27 +788,45 @@ async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: str
 }
 
 async function readMail(orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
-  projects: readonly Omit<Project, 'agents'>[]) {
+  projects: readonly Omit<Project, 'agents'>[], cliDirectory: string | null = null) {
   const marker = 'SUPERVISAR_MAIL_' + randomUUID().replaceAll('-', '')
   const operation = 'leer bandeja del vigía'
   const handles = projects.flatMap(({ run, supervisor }) => supervisor ? ['run:' + run, supervisor] : ['run:' + run])
-  const command = framedPythonCommand(readVigiaMail, marker, [marker, JSON.stringify(handles)])
-  if (command.length > terminalCommandLimit) {
-    throw new SourceError(operation, 'terminal_command_too_large', 'La lectura de correo supera el límite del comando de Orca.')
+  const args = [marker, JSON.stringify(handles)]
+  const batch = await (async () => {
+    if (cliDirectory) {
+      const result = await runProcess(['python3', '-u', '-c', readVigiaMail, ...args], cliDirectory, operation)
+      const batch = parseFrames(result.stdout.split('\n'), marker, 1, operation)
+      if (result.exitCode !== 0 || batch.exitCode) {
+        throw new SourceError(operation, 'process_failed', 'No se pudo ejecutar la lectura del correo del vigía.')
+      }
+      if (batch.exitCode === undefined) throw batch.missing
+      return batch
+    }
+    const command = framedPythonCommand(readVigiaMail, marker, args)
+    if (command.length > terminalCommandLimit) {
+      throw new SourceError(operation, 'terminal_command_too_large', 'La lectura de correo supera el límite del comando de Orca.')
+    }
+    return withTemporaryTerminal(orca, workspaceId, 'Supervisar · correo del vigía', command, own, async terminalId => {
+      const batch = await readFrames(orca, terminalId, marker, 1, operation, 'La terminal no entregó el correo del vigía a tiempo.')
+      if (batch.exitCode) {
+        throw new SourceError(operation, 'terminal_command_failed', 'No se pudo ejecutar la lectura del correo del vigía.')
+      }
+      return batch
+    })
+  })()
+  const frame = batch.results.get(0) ?? batch.missing
+  if (frame instanceof SourceError) {
+    if (cliDirectory && frame.operation !== operation) {
+      throw new SourceError(operation, frame.code, frame.message, frame)
+    }
+    throw frame
   }
-  return withTemporaryTerminal(orca, workspaceId, 'Supervisar · correo del vigía', command, own, async terminalId => {
-    const batch = await readFrames(orca, terminalId, marker, 1, operation, 'La terminal no entregó el correo del vigía a tiempo.')
-    if (batch.exitCode) {
-      throw new SourceError(operation, 'terminal_command_failed', 'No se pudo ejecutar la lectura del correo del vigía.')
-    }
-    const frame = batch.results.get(0) ?? batch.missing
-    if (frame instanceof SourceError) throw frame
-    try {
-      return parseMail(record(frame).value)
-    } catch (cause) {
-      throw new SourceError(operation, 'invalid_mail', 'La bandeja del vigía devolvió datos inválidos.', cause)
-    }
-  })
+  try {
+    return parseMail(record(frame).value)
+  } catch (cause) {
+    throw new SourceError(operation, 'invalid_mail', 'La bandeja del vigía devolvió datos inválidos.', cause)
+  }
 }
 
 type BotReadOptions = { chatId?: string; numbers?: number[]; all?: boolean }
@@ -1256,7 +1276,7 @@ export type ClosedReason = typeof closureReasons[number] | 'conflict'
 
 type SourceIssue = { operation: string; code: string }
 
-export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], skipped: SourceIssue[], own: Set<string>, estadoPath: string) {
+export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], skipped: SourceIssue[], own: Set<string>, estadoPath: string, cliDirectory: string | null = null) {
   const view: Snapshot = { projects: [], incomplete: false, complete: false }
   const { local, truncated, settings, workspaces, workspaceTruncated, statusTruncated, workspace } = await loadHostContext(orca, true)
   view.incomplete = truncated || workspaceTruncated
@@ -1272,7 +1292,7 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
   const batch = await (async () => {
     try {
       if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'No hay un workspace disponible para leer estado.')
-      return await readProjects(orca, workspace.id, local.map(project => project.path), estadoPath, watch, own)
+      return await readProjects(orca, workspace.id, local.map(project => project.path), estadoPath, watch, own, '', cliDirectory)
     } catch (cause) {
       if (!(cause instanceof SourceError)) throw cause
       return { results: new Map<number, Frame>(), missing: cause }
@@ -1313,7 +1333,7 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
   let mail: Mail[] = []
   if (workspace && projects.length) {
     try {
-      mail = await readMail(orca, workspace.id, own, projects)
+      mail = await readMail(orca, workspace.id, own, projects, cliDirectory)
     } catch (error) {
       if (!(error instanceof SourceError)) throw error
       failures.push({ operation: error.operation, code: error.code })
