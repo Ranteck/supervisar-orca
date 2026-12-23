@@ -987,7 +987,7 @@ def _snapshot(executor, pregunta=None):
     terminal_rows = orca_rows("terminal", "list", "--limit", "10000", key="terminals") if need_terminals else []
     live_handles, terminals, existing_terminals = set(), {}, {}
     temporary = Counter()
-    sleeping_handles = set()
+    sleeping_handles, sleeping_panes = set(), {}
     for row in terminal_rows:
         path = Path(row["worktreePath"]).resolve() if row.get("worktreePath") else None
         title = row.get("title")
@@ -1002,6 +1002,8 @@ def _snapshot(executor, pregunta=None):
             if ("ptyId" in row and row["ptyId"] is None
                     and row.get("connected") is True and row.get("verdict") == "exited"):
                 sleeping_handles.add(row["handle"])
+                if isinstance(row.get("tabId"), str) and isinstance(row.get("leafId"), str):
+                    sleeping_panes[f"{row['tabId']}:{row['leafId']}"] = row["handle"]
             live_handles.add(row["handle"])
             if path:
                 terminals[row["handle"]] = path
@@ -1067,11 +1069,15 @@ def _snapshot(executor, pregunta=None):
         row = dict(run=run_id, intent=intent, msg_id=alta["id"], created_at=alta["created_at"],
                    questions=[], session=session, profile=profile, worktree=str(path), effort=effort,
                    status=tree.get("status") if tree else None)
-        if (run_id not in excluded_runs and live and terminal in sleeping_handles
-                and latest_alta[run_id] == alta
+        # Waking a tab changes its handle but not its pane, and it can sleep again without a new alta.
+        dormant, pane = terminal, alta.get("sender_pane_key")
+        if dormant not in live_handles and isinstance(pane, str):
+            dormant = sleeping_panes.get(pane)
+        if (run_id not in excluded_runs and path in paths and dormant in sleeping_handles
+                and terminals.get(dormant) == path and latest_alta[run_id] == alta
                 and not any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
                             for other, (value, folder, _, msg) in global_registered.items())):
-            report["dormidas"].append(dict(row, terminal=terminal))
+            report["dormidas"].append(dict(row, terminal=dormant))
         # A paused job without its registered tab is suspended even if other terminals use its folder.
         elif (run_id not in excluded_runs and
                 (open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"
