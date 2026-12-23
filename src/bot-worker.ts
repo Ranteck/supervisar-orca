@@ -337,7 +337,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const projects = new Map(view.projects.filter(project => !unreadable.has(project.id)).map(project => [project.id, project]))
       const open = new Map<string, { question: Question; project: string; name: string }>()
       for (const project of projects.values()) {
-        for (const question of project.questions) open.set(question.msg_id, { question, project: project.id, name: project.name })
+        for (const question of project.questions) {
+          if (question.free_text === undefined) open.set(question.msg_id, { question, project: project.id, name: project.name })
+        }
       }
       questions = [...open.values()].map(row => row.question)
         .filter(question => !answered.has(question.msg_id) && !corruptSent.has(question.msg_id))
@@ -499,8 +501,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           operation = 'leer estado'
           const latest = await readState(mark.project, mark.msgId)
           // A newer report can have reopened the question while this cycle was reading items.
-          if (latest.report.questions.some(question => question.msg_id === mark.msgId)) continue
-          const closure = latest.report.conflicts.some(question => question.msg_id === mark.msgId)
+          const current = latest.report.questions.find(question => question.msg_id === mark.msgId)
+          if (current && current.free_text === undefined) continue
+          const closure = current?.free_text !== undefined ? 'answered' : latest.report.conflicts.some(question => question.msg_id === mark.msgId)
             ? 'conflict' : latest.closedQuestion?.reason
           if (answer === 'respondiendo') answer = closure === 'answered' ? 'respondida' : 'respuesta_sin_confirmar'
           reason = statusReason(closure)
@@ -626,7 +629,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           // An explicit retry also verifies that the question is still open before sending.
           if (msgId === retry) {
             operation = 'leer estado'
-            if (!(await readState(row.project, msgId)).report.questions.some(question => question.msg_id === msgId)) continue
+            if (!(await readState(row.project, msgId)).report.questions.some(question => question.msg_id === msgId && question.free_text === undefined)) continue
           }
           const ensureBotChannel = async () => {
             const latest = await readChannels(stateDir)

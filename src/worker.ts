@@ -61,12 +61,11 @@ function toPanelError(cause: unknown, fallbackOperation: string, fallbackMessage
 
 // A normal reply hides only the question; a later conflict on the same msg_id stays visible until settled.
 function filterSnapshot(view: Snapshot, answered: ReadonlySet<string>, settled: ReadonlySet<string>): Snapshot {
-  if (!answered.size && !settled.size) return view
   return {
     ...view,
     projects: view.projects.map(project => ({
       ...project,
-      questions: project.questions.filter(item => !answered.has(item.msg_id) && !settled.has(item.msg_id)),
+      questions: project.questions.filter(item => item.free_text === undefined && !answered.has(item.msg_id) && !settled.has(item.msg_id)),
       conflicts: project.conflicts.filter(item => !settled.has(item.msg_id))
     }))
   }
@@ -418,6 +417,9 @@ export default function activate(
       const isOpen = report.questions.some(item => item.msg_id === msgId)
       const conflict = isOpen ? undefined : report.conflicts.find(item => item.msg_id === msgId)
       code = 'already_answered'
+      if (origin === 'bot' && report.questions.some(item => item.msg_id === msgId && item.free_text !== undefined)) {
+        return { closed: 'answered', answers: [] }
+      }
       if (answered.has(msgId) && !(conflict && origin === 'panel')) {
         return { closed: 'answered', answers: closedQuestion?.answers ?? [], origin: closedQuestion?.origin }
       }

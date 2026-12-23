@@ -367,6 +367,7 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
     replaced = _replaced_ids(messages)
 
     opened, conflicts, closed_questions = [], [], {}
+    number = 0
     for msg in messages:
         if not msg["subject"].startswith("pregunta: "):
             continue
@@ -383,6 +384,7 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
         options, options_text, recommended, context, summary = question_fields(msg["body"])
         answers_by_label = {}
         final_answer = None
+        free_text = None
         for answer, is_decision in sorted(answer_messages.get(msg_id, ()), key=lambda item: order(item[0])):
             body = answer["body"].strip()
             origin = (
@@ -400,6 +402,8 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             label = answer_label(body, options)
             if label is not None or is_decision:
                 answers_by_label.setdefault(label if label is not None else body, (body, origin))
+            elif options:
+                free_text = body
         if final_answer is not None:
             closed_questions[msg_id] = dict(reason="answered", answers=[final_answer[0]], origin=final_answer[1])
             continue
@@ -451,8 +455,11 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             fallen[run_id].append(question)
         elif conflicting:
             conflicts.append(question)
+        elif free_text is not None:
+            opened.append(dict(question, free_text=free_text))
         else:
-            opened.append(dict(question, number=len(opened) + 1))
+            number += 1
+            opened.append(dict(question, number=number))
     return opened, conflicts, closed_questions
 
 
@@ -1173,7 +1180,12 @@ def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot
             parts.append(f"contexto: {row['context']}")
         return " · ".join(parts)
 
-    section("Preguntas abiertas", [f"{row['number']}. {question(row)}" for row in report["questions"]])
+    section("Preguntas abiertas", [f"{row['number']}. {question(row)}"
+                                  for row in report["questions"] if "free_text" not in row])
+    section("Contestadas con otro texto, a la espera del orquestador", [
+        f"- {question(row)} · respuesta: " + " ".join(row["free_text"].splitlines())
+        for row in report["questions"] if "free_text" in row
+    ])
     origin_labels = {"supervisor": "supervisor", "tab": "pestaña", "other": "otro canal"}
     section("Conflictos", [
         f"- {question(row)} · "

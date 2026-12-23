@@ -782,6 +782,22 @@ test('snapshot carries summary, defaults an absent summary and rejects a non-str
   }
 })
 
+test('rejects a non-string free-text reply at the report boundary', async () => {
+  const env = setupPanelEnv()
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+    ...fixture.alpha, questions: [{ ...fixture.alpha.questions[0], free_text: 42 }]
+  }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await worker.request('pendientes')
+    assert.deepEqual(view.projects[0].questions, [])
+    assert.ok(worker.logs.some(line => line.includes('invalid_question')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
 test('discards malformed question and conflict rows and reports their codes', async () => {
   const env = setupPanelEnv()
   const hiddenText = 'private invalid row text'
@@ -1871,6 +1887,23 @@ test('forwards open questions only when canal is bot, ignores panel/telegram/inv
   }
 })
 
+test('fresh worker hides free-text replies from panel and bot without discarding the preflight row', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  const free = { ...alphaQuestion, free_text: 'Consultalo mañana' }
+  sourceState(env, { ...fixture.alpha, questions: [free], conflicts: [] })
+  env.botResponses({ 'page:': page(), chats: chatList('home'), 'new-chat': sendOk, send: sendOk })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await readAfterBotRefresh(worker)
+    assert.deepEqual(view.projects[0].questions, [])
+    assert.equal(commands(env, 'handoff').length, 0)
+    assert.equal((await worker.request('responder', { project: 'alpha', msg_id: free.msg_id, action: 'resuelta' })).ok, true)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
 test('Home failure is visible, creates no sent mark and recovers at the following read', async () => {
   const env = setupPanelEnv(undefined, false, true)
   env.botResponses({ 'page:': page(), chats: { error: 'not_found' } })
@@ -2250,6 +2283,24 @@ test('a loose comment does not relay, and an invalid free answer is preserved wi
       await worker.deactivate()
       env.cleanup()
     }
+  }
+})
+
+test('bot preflight does not relay a choice after free text arrives during its refresh', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  const item = mockItem(alphaQuestion, 'home', 9, 'b) JSON')
+  env.botResponses({ 'item:9': { result: item }, send: sendOk })
+  env.beforeBot(() => sourceState(env, {
+    ...fixture.alpha, questions: [{ ...alphaQuestion, free_text: 'Consultalo mañana' }]
+  }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.deepEqual(env.readCommands(), [])
+    assert.equal(commands(env, '--item').length, 1)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
   }
 })
 

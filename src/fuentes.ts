@@ -86,7 +86,7 @@ def read_project(root, marker):
         if not code:
             report = json.loads(result.stdout)
             question_fields = ("msg_id", "orchestrator", "created_at", "question", "options",
-                               "options_text", "recommended", "context", "terminal", "run", "summary")
+                               "options_text", "recommended", "context", "terminal", "run", "summary", "free_text")
 
             def project_questions(rows, extra=()):
                 if not isinstance(rows, list):
@@ -503,6 +503,7 @@ function question(row: Record<string, unknown>): Question {
     created_at,
     question: string(row.question),
     summary: row.summary === undefined ? '' : string(row.summary),
+    ...(row.free_text !== undefined && { free_text: string(row.free_text) }),
     options,
     options_text: string(row.options_text),
     recommended,
@@ -621,7 +622,8 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
     questions: parseRows(data.questions, 'invalid_question', row => {
       const parsed = question(row)
       if (data.vigia && row.run != null) {
-        pending.push({ id: parsed.msg_id, run: identifier(row.run, /^run_/) })
+        const run = identifier(row.run, /^run_/)
+        if (parsed.free_text === undefined) pending.push({ id: parsed.msg_id, run })
       }
       return parsed
     }),
