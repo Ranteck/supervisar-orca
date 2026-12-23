@@ -20,6 +20,7 @@ const cases = [
   { name: 'notifies the supervisor and does not repeat at 30 minutes', state: 'waiting', question: true, target: 'run_alpha' },
   { name: 'schedules the first deadline without an agent event', state: 'waiting', age: 14,
     question: true, conflict: true, deadline: true, target: 'run_alpha' },
+  { name: 'does not count or chase a question already answered with free text', state: 'waiting', question: true, freeText: true },
   { name: 'mails an orchestrator in an unfocused workspace once', state: 'waiting', target: 'run_orq' },
   { name: 'does not wake a working tab after 40 minutes', state: 'working', age: 40 },
   { name: 'routes a blocked tab to the supervisor', state: 'blocked', target: 'run_alpha' },
@@ -100,7 +101,7 @@ for (const fixture of cases) {
           ]
           lines = [...frame(marker + '_0', { questions: question ? [{
             ...alpha.questions[0], msg_id: 'msg_question', orchestrator: 'orq-feature', created_at: new Date(now - age * minute).toISOString(),
-            question: 'private question', run: 'run_orq'
+            question: 'private question', run: 'run_orq', ...'freeText' in fixture && { free_text: 'consultalo mañana' }
           }] : [], conflicts: conflict ? [{
             ...alpha.questions[0], msg_id: 'msg_conflict',
             answers: [{ text: 'sí', origin: 'supervisor', label: null }, { text: 'no', origin: 'tab', label: null }]
@@ -129,8 +130,8 @@ for (const fixture of cases) {
         await worker.request('pendientes')
       }
       assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
-        id: 'preguntas', text: conflict ? '2 preguntas' : question ? '1 pregunta' : '0 preguntas',
-        visible: question || conflict, tone: 'neutral'
+        id: 'preguntas', text: conflict ? '2 preguntas' : question && !('freeText' in fixture) ? '1 pregunta' : '0 preguntas',
+        visible: (question && !('freeText' in fixture)) || conflict, tone: 'neutral'
       })
       const target = 'target' in fixture ? fixture.target : undefined
       assert.equal(worker.logs.some(line => line.includes('host_call_failed')), false, JSON.stringify(worker.logs))

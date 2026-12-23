@@ -60,6 +60,7 @@ function toPanelError(cause: unknown, fallbackOperation: string, fallbackMessage
 }
 
 // A normal reply hides only the question; a later conflict on the same msg_id stays visible until settled.
+// Free-text replies are hidden too: the next move is the orchestrator's.
 function filterSnapshot(view: Snapshot, answered: ReadonlySet<string>, settled: ReadonlySet<string>): Snapshot {
   return {
     ...view,
@@ -417,6 +418,7 @@ export default function activate(
       const isOpen = report.questions.some(item => item.msg_id === msgId)
       const conflict = isOpen ? undefined : report.conflicts.find(item => item.msg_id === msgId)
       code = 'already_answered'
+      // A late bot choice must not override the free text the owner already sent.
       if (origin === 'bot' && report.questions.some(item => item.msg_id === msgId && item.free_text !== undefined)) {
         return { closed: 'answered', answers: [] }
       }

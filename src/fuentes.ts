@@ -16,7 +16,7 @@ const pythonFrame = `import base64, json, os, textwrap
 
 def frame(marker, data):
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
-    # Keep the encoded frame inside the terminal scrollback by default.
+    # The terminal transport only reads back its scrollback; the process transport raises this limit.
     if len(payload) > int(os.environ.get("SUPERVISAR_FRAME_LIMIT", "24000")):
         return 125
     print(marker + "_BEGIN")
@@ -91,6 +91,7 @@ def read_project(root, marker):
             def project_questions(rows, extra=()):
                 if not isinstance(rows, list):
                     raise TypeError("question rows")
+                # An unbounded reply would push the whole project over the frame limit.
                 return [
                     {field: item[field][:500] if field == "free_text" and isinstance(item[field], str) else item[field]
                      for field in question_fields + extra if field in item}
@@ -760,6 +761,7 @@ const terminalCommandLimit = 4096
 
 function framedPythonCommand(script: string, marker: string, args: string[]): string {
   const code = deflateSync(script).toString('base64')
+  // An inherited process limit would overflow the terminal scrollback.
   const run = 'unset SUPERVISAR_FRAME_LIMIT; ' + ['python3', '-u', '-c', pythonBootstrap, code, ...args].map(quote).join(' ')
   return 'sh -c ' + quote(run + ' || printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
 }

@@ -403,6 +403,7 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             if label is not None or is_decision:
                 answers_by_label.setdefault(label if label is not None else body, (body, origin))
             elif options and body:
+                # Not an option, so it authorizes nothing: stays open until the orchestrator follows up.
                 free_text = body
         if final_answer is not None:
             closed_questions[msg_id] = dict(reason="answered", answers=[final_answer[0]], origin=final_answer[1])
