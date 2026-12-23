@@ -1053,7 +1053,9 @@ export default function Panel() {
   const count = expanded.length
   const hidden = entries.length - expanded.length
   const failed = projects.filter(project => project.error)
-  const partial = Boolean(snapshot?.incomplete) || failed.length > 0
+  // A provisional read is incomplete too, but Orca did not truncate anything.
+  const truncated = Boolean(snapshot?.incomplete && !snapshot.checking)
+  const partial = truncated || failed.length > 0
   const at = read(readAt)
   const channels = snapshot?.channels
   const isBotChannel = Boolean(botActivation(channels))
@@ -1089,15 +1091,18 @@ export default function Panel() {
     </Callout>}
     {partial && <Callout tone="warning" title="No pude leer todo">
       <Stack gap="xs">
-        {snapshot?.incomplete && <Text>Orca devolvió una lista incompleta de proyectos o workspaces.</Text>}
+        {truncated && <Text>Orca devolvió una lista incompleta de proyectos o workspaces.</Text>}
         {failed.map(project => <Text key={project.id}>{project.name} · {project.error}</Text>)}
       </Stack>
+    </Callout>}
+    {snapshot?.checking && <Callout tone="neutral" title="Comprobando las pestañas">
+      <Text>El plugin recién arranca: antes de dar un trabajo por cerrado, vuelve a mirar en unos segundos.</Text>
     </Callout>}
     {channels && <ChannelWarning channels={channels} />}
     {isBotChannel && read(botError)?.place === 'top' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{read(botError)!.message}</Text></Callout>}
     {snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} isBot={isBotChannel} />}
     {/* Folded projects still have pending work, so an all-folded queue is not an empty state. */}
-    {snapshot && entries.length === 0 && !partial && !read(error) &&
+    {snapshot && entries.length === 0 && !partial && !snapshot.checking && !read(error) &&
       <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />}
     {groups.filter(group => group.entries.length > 0).map(({ project, entries }) => {
       const open = !folded.includes(project.id)

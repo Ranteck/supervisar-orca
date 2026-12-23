@@ -95,6 +95,7 @@ export default defineCheck({
       }
     }
   },
+  comprobando: { requests: { pendientes: { ...snapshot(project('alpha', {})), incomplete: true, complete: false, checking: true } } },
   una: { requests: { pendientes: snapshot(project('alpha', { questions: [largo] })) } },
   'bot-pendientes': {
     requests: {

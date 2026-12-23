@@ -3955,3 +3955,22 @@ test('sleeping jobs have their own folded group outside the count and wake on pr
     assert.deepEqual(ui.warnings, [])
   } finally { ui.unmount() }
 })
+
+test('a startup read says it is checking the tabs, without an empty state or a truncated list warning', async () => {
+  let project: typeof empty & { error?: string } = empty
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ projects: [project], incomplete: true, complete: false, checking: true })
+  } }) })
+  try {
+    assert.equal(ui.find({ type: 'EmptyState' }), null)
+    assert.equal(ui.find({ type: 'Callout' })?.props.tone, 'neutral')
+    assert.ok(ui.find({ type: 'Callout', text: /antes de dar un trabajo por cerrado/ }))
+    assert.equal(ui.find({ type: 'Callout', text: /lista incompleta/ }), null)
+    project = { ...empty, error: 'No se pudo consultar Vacío.' }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Callout', text: /Vacío · No se pudo consultar Vacío\./ }))
+    assert.equal(ui.find({ type: 'Callout', text: /lista incompleta/ }), null)
+  } finally {
+    ui.unmount()
+  }
+})

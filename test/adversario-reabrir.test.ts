@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { mountStarted } from './started.fixture.ts'
 import * as main from '../src/worker.ts'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { sendPanelResponse } from '../src/fuentes'
@@ -75,7 +76,7 @@ async function setup() {
       }
     }
   })
-  const worker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default(orca, undefined, join(root, 'state')) }, { host })
+  const worker = await mountStarted({ ...main, default: (orca: OrcaWorkerApi) => main.default(orca, undefined, join(root, 'state')) }, { host })
   return { root, lost, previousHome, worker, report, row, workspaces, terminals, agents, created, focused,
     reopen: (params: unknown = input) => worker.request('reabrir', params),
     truncate: () => { truncated = true }, onList: (callback: () => void) => { onList = callback } }

@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { mountStarted } from './started.fixture.ts'
 import * as main from '../src/worker.ts'
 
 type Opt = { nivel?: string | null, chmod?: boolean, pausas?: string, rootIsWorktree?: boolean }
@@ -62,7 +63,7 @@ print(json.dumps(r))`
       'terminal.close': { closed: true }, 'terminal.focus': { focused: true }
     }
   })
-  const worker = await mountWorker({ ...main, default: (orca: any) => main.default(orca, undefined, join(base, 'state')) }, { host })
+  const worker = await mountStarted({ ...main, default: (orca: any) => main.default(orca, undefined, join(base, 'state')) }, { host })
   e.worker = worker; e.reopen = () => worker.request('reabrir', { project: 'alpha', run: 'run_lost' })
   try { await action(e) } finally {
     await worker.deactivate(); Object.assign(process.env, prev); rmSync(base, { recursive: true, force: true })

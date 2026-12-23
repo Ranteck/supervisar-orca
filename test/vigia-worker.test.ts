@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { after, mock } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { mountStarted } from './started.fixture.ts'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import * as rawMain from '../src/worker.ts'
 
@@ -120,7 +121,7 @@ for (const fixture of cases) {
         }
       }
     })
-    let worker = await mountWorker(main, { host, events: ['agent.status.changed'] })
+    let worker = await mountStarted(main, { host, events: ['agent.status.changed'] })
     try {
       if (caido) {
         mock.timers.tick(5_000)
@@ -170,7 +171,7 @@ for (const fixture of cases) {
       if ('failed' in fixture) assert.equal(Object.keys(host.data().storage).length, 1)
       if (question && 'target' in fixture) {
         await worker.deactivate()
-        worker = await mountWorker(main, { host })
+        worker = await mountStarted(main, { host })
         await worker.request('pendientes')
         assert.equal(sent.length, 1)
         question = false
@@ -340,7 +341,7 @@ async function advanceAndFlush(ms: number) {
 
 test('wakes a quiet orchestrator on heartbeat without state events and notifies supervisor with leído after 2 min', async () => {
   const h = mountQuietHarness({ state: 'done' })
-  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
   try {
     await advanceAndFlush(5_000)
     assert.deepEqual(h.sent, [])
@@ -380,7 +381,7 @@ test('reports retenido: borrador and structured hold reasons without writing to 
     { label: 'sin efecto', warnings: undefined, expected: /sin efecto/ }
   ]) {
     const h = mountQuietHarness({ state: 'done', warnings: scenario.warnings })
-    const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+    const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
     try {
       await advanceAndFlush(5_000)
       await advanceAndFlush(10 * minute)
@@ -405,7 +406,7 @@ test('reports retenido: borrador and structured hold reasons without writing to 
 
 test('sends a single supervisor notice even when the orchestrator wake fails', async () => {
   const h = mountQuietHarness({ state: 'done', wakeExit: 1 })
-  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
   try {
     await advanceAndFlush(5_000)
     await advanceAndFlush(10 * minute)
@@ -422,7 +423,7 @@ test('sends a single supervisor notice even when the orchestrator wake fails', a
 
 test('dryRun true by default sends nothing for quiet orchestrators across heartbeats', async () => {
   const h = mountQuietHarness({ state: 'done', dryRun: true })
-  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
   try {
     await advanceAndFlush(5_000)
     await advanceAndFlush(15 * minute)
@@ -552,7 +553,7 @@ else:
   })
 
   const customMain = { ...main, default: (orca: OrcaWorkerApi) => main.default(orca, join(root, 'scripts/estado'), join(root, 'state')) }
-  const worker = await mountWorker(customMain, { host, events: ['agent.status.changed'] })
+  const worker = await mountStarted(customMain, { host, events: ['agent.status.changed'] })
   try {
     // Only worker status unread -> should NOT wake the orchestrator on the first heartbeat,
     // unless the run is unknown to worker-list, so nothing identifies the sender as a worker.
@@ -603,7 +604,7 @@ test('real read_mail keeps a recent read wake with mixed date formats and 300 ol
 
 test('a wake whose temporary terminal fails to close still counts as sent', async () => {
   const h = mountQuietHarness({ state: 'done', closeFails: true })
-  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
   try {
     await advanceAndFlush(5_000)
     await advanceAndFlush(10 * minute)
@@ -626,7 +627,7 @@ test('a message that condition a already woke the run for does not wake it again
     { id: 'msg_reply', kind: 'reply', from: 'term_sup', to: 'run:run_orq', thread: 'msg_question',
       date: new Date(Date.now() - minute).toISOString(), read: false }
   ])
-  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
   try {
     await advanceAndFlush(5_000)
     await advanceAndFlush(20 * minute)
@@ -645,7 +646,7 @@ test('a held condition a wake opens a quiet episode without sending another wake
     id: 'msg_reply', kind: 'reply', from: 'term_sup', to: 'run:run_orq', thread: 'msg_question',
     date: new Date(Date.now() - minute).toISOString(), read: false
   }])
-  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
   try {
     await advanceAndFlush(5_000)
     assert.deepEqual(h.sent.map(msg => [msg.to, msg.subject]), [['run_orq', 'vigía: espera vencida']])
@@ -678,7 +679,7 @@ test('a supervisor fallback for condition a does not suppress the orchestrator w
     id: 'msg_reply', kind: 'reply', from: 'term_sup', to: 'run:run_orq', thread: 'msg_question',
     date: new Date(Date.now() - minute).toISOString(), read: false
   }])
-  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
   try {
     await advanceAndFlush(5_000)
     assert.deepEqual(h.sent.map(msg => msg.to), ['run_alpha'])
@@ -694,7 +695,7 @@ test('a supervisor fallback for condition a does not suppress the orchestrator w
 
 test('an invalid stored episode is reported and does not prevent a fresh wake', async () => {
   const h = mountQuietHarness({ invalidEpisode: true })
-  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
   try {
     await advanceAndFlush(5_000)
     await advanceAndFlush(10 * minute)
@@ -710,7 +711,7 @@ for (const missingReceipt of [true, false]) {
   test(missingReceipt ? 'a successful wake without a message id reports unknown and logs the missing receipt'
     : 'a wake absent from complete mail reports unknown', async () => {
     const h = mountQuietHarness({ missingReceipt })
-    const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+    const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
     try {
       await advanceAndFlush(5_000)
       await advanceAndFlush(10 * minute)
@@ -734,7 +735,7 @@ for (const scenario of [
 ]) {
   test('a wake with ' + scenario.code + ' reports uncertain delivery and preserves the cause', async () => {
     const h = mountQuietHarness(scenario)
-    const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+    const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
     try {
       await advanceAndFlush(5_000)
       await advanceAndFlush(10 * minute)
@@ -759,7 +760,7 @@ for (const scenario of [
 
 test('an incomplete inbox leaves an episode pending and retries the measurement', async () => {
   const h = mountQuietHarness({})
-  const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+  const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
   try {
     await advanceAndFlush(5_000)
     await advanceAndFlush(10 * minute)
@@ -783,7 +784,7 @@ test('an incomplete inbox leaves an episode pending and retries the measurement'
 for (const fault of ['setMailFailed', 'setAgentsFailed'] as const) {
   test('the quiet-run heartbeat recovers from ' + fault + ' without agent events', async () => {
     const h = mountQuietHarness({})
-    const worker = await mountWorker(main, { host: h.host, events: ['agent.status.changed'] })
+    const worker = await mountStarted(main, { host: h.host, events: ['agent.status.changed'] })
     try {
       await advanceAndFlush(5_000)
       assert.deepEqual(h.sent, [])
@@ -982,10 +983,10 @@ function mountReadHarness({ dryRun = false }) {
   }
   return {
     host, sent, state,
-    mount: async () => { worker = await mountWorker(main, { host }) },
+    mount: async () => { worker = await mountStarted(main, { host }) },
     restart: async () => {
       await unmount()
-      worker = await mountWorker(main, { host })
+      worker = await mountStarted(main, { host })
     },
     read: async (times = 1) => {
       for (let i = 0; i < times; i += 1) {
@@ -1268,11 +1269,11 @@ function mountFreeHarness(options: { dryRun?: boolean } = {}) {
   return {
     host, sent, state, answer,
     routes: () => sent.map(msg => msg.to),
-    mount: async () => { worker = await mountWorker(main, { host }) },
+    mount: async () => { worker = await mountStarted(main, { host }) },
     restart: async () => {
       logs.push(...worker.logs)
       await worker.deactivate()
-      worker = await mountWorker(main, { host })
+      worker = await mountStarted(main, { host })
     },
     // Only the plugin's own timers: no events and no panel requests.
     pass: async (minutes: number) => { for (let i = 0; i < minutes; i += 1) await advanceAndFlush(minute) },
@@ -1474,5 +1475,62 @@ else:
     assert.deepEqual(mail.map(item => [item.id, item.kind]), [['msg_alta', 'alta'], ['msg_r1', 'reply']])
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a startup read does not report a fallen orchestrator until the window is over', async () => {
+  let now = 0
+  const clock = mock.method(performance, 'now', () => now)
+  mock.timers.enable({ apis: ['setTimeout'] })
+  let lines: string[] = []
+  let notices = 0
+  const lost = { run: 'run_lost', msg_id: 'msg_lost', created_at: '2026-12-22T00:00:00Z', session: 'session-1',
+    profile: 'claude', worktree: '/alpha/lost', status: 'inactive', intent: alpha.caidos[0].intent, questions: [] }
+  const frame = (key: string, data: unknown) => [key + '_BEGIN',
+    Buffer.from(JSON.stringify(data)).toString('base64'), key + '_END 0']
+  const host = mockHost({
+    capabilities: ['workspace:read', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own'],
+    results: {
+      'settings.get': { settings: { dryRun: false } },
+      'project.list': { projects: [{ id: 'alpha', name: 'alpha', kind: 'git', path: '/alpha', hostId: 'local' }], truncated: false },
+      'workspace.list': { workspaces: [{ id: 'ws', projectId: 'alpha', path: '/alpha', name: 'alpha',
+        hostId: 'local', kind: 'worktree', branch: 'main', status: { state: 'active', unread: false, terminalCount: 1, lastActivityAt: 0 } }], truncated: false },
+      'agents.list': { agents: [{ terminalId: 'term_sup', title: 'sup-alpha', agent: 'claude', state: 'waiting', stateStartedAt: 0 }] },
+      'terminal.create': ({ command }: { command: string }) => {
+        const wake = command.match(/VIGIA_[0-9a-f]{32}/)?.[0]
+        const inbox = command.match(/SUPERVISAR_MAIL_[0-9a-f]{32}/)?.[0]
+        if (wake) {
+          assert.match(command, /vigía: orquestador caído/)
+          notices++
+          lines = [wake + '_END 0']
+        } else if (inbox) {
+          lines = [...frameMarker(inbox + '_0', []), inbox + '_END 0']
+        } else {
+          const marker = command.match(/SUPERVISAR_[0-9a-f]{32}/)![0]
+          lines = [...frame(marker + '_0', { questions: [], conflicts: [], vigia: { run: 'run_alpha', supervisor: 'term_sup' },
+            caidos: [lost] }), marker + '_END 0']
+        }
+        return { terminalId: 'term_read' }
+      },
+      'terminal.read': () => ({ lines, truncated: false }),
+      'terminal.close': { closed: true },
+      'workspace.readContext': { workspaceId: 'other', branch: 'main', displayName: 'other', terminals: [] },
+      'terminal.list': { terminals: [{ id: 'term_sup' }], truncated: false }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  try {
+    await worker.request('pendientes')
+    assert.equal(notices, 0)
+    now = 31_000
+    mock.timers.tick(15_000)
+    const view = await worker.request('pendientes')
+    for (let turn = 0; notices === 0 && turn < 100_000; turn++) await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(notices, 1)
+    assert.equal(view.projects[0].caidos.length, 1)
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    clock.mock.restore()
   }
 })

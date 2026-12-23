@@ -2,15 +2,17 @@ import './isolated-orca.fixture.ts'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { mock } from 'node:test'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { mountStarted } from './started.fixture.ts'
 import * as main from '../src/worker.ts'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { reopener } from '../src/reabrir'
 import type { Dormant, Snapshot } from '../src/protocol'
 
 const input = { project: 'alpha', run: 'run_lost' }
-async function fixture(action: (env: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
-  const env = await setup()
+async function fixture(action: (env: Awaited<ReturnType<typeof setup>>) => Promise<void>, mount = mountStarted) {
+  const env = await setup(mount)
   try { await action(env) }
   finally {
     env.releaseAll()
@@ -19,7 +21,7 @@ async function fixture(action: (env: Awaited<ReturnType<typeof setup>>) => Promi
     rmSync(env.root, { recursive: true, force: true })
   }
 }
-async function setup() {
+async function setup(mount: typeof mountStarted) {
   const previousHome = process.env.HOME!
   const root = mkdtempSync(join(tmpdir(), 'reopen-'))
   process.env.HOME = root
@@ -108,7 +110,7 @@ async function setup() {
       }
     }
   })
-  const worker = await mountWorker({ ...main, default: (orca: OrcaWorkerApi) => main.default(orca, undefined, join(root, 'state'),
+  const worker = await mount({ ...main, default: (orca: OrcaWorkerApi) => main.default(orca, undefined, join(root, 'state'),
     async (ms: number) => { pauses.push(ms); onWait?.(pauses.length) }) }, { host })
   return { root, lost, previousHome, worker, report, row, workspaces, terminals, agents, created, focused,
     reopen: (params: unknown = input) => worker.request('reabrir', params),
@@ -957,4 +959,128 @@ test('an unaccepted resume message is not sent again', () => dormant(async env =
   await env.reopen()
   assert.equal(env.sent.length, 1)
   assert.equal(env.bytes().length, 1)
+}))
+
+// The fake clock starts before the worker activates: 30 s of startup are measured from there.
+async function startup(action: (env: Awaited<ReturnType<typeof setup>>, advance: (ms: number) => void,
+  nextRead: () => Promise<void>) => Promise<void>) {
+  let now = 1_000
+  const clock = mock.method(performance, 'now', () => now)
+  mock.timers.enable({ apis: ['setTimeout'] })
+  const advance = (ms: number) => { now += ms; mock.timers.tick(ms) }
+  try {
+    await fixture(env => {
+      const reads = () => env.worker.logs.filter(line => line.includes('"event":"panel.refresh"')).length
+      let seen = 0
+      return action(env, advance, async () => {
+        for (let turn = 0; reads() === seen && turn < 100_000; turn++) await new Promise<void>(resolve => setImmediate(resolve))
+        assert.equal(reads(), seen + 1)
+        seen = reads()
+        await new Promise<void>(resolve => setImmediate(resolve))
+      })
+    }, mountWorker)
+  } finally {
+    mock.timers.reset()
+    clock.mock.restore()
+  }
+}
+
+const lostRows = (env: { row: Awaited<ReturnType<typeof setup>>['row'] }) =>
+  [1, 2, 3, 4, 5, 6].map(number => ({ ...env.row, run: 'run_lost_' + number }))
+
+test('a startup read with six closed tabs is provisional and the next one finds them alive', () => startup(async (env, advance, nextRead) => {
+  env.report.caidos = lostRows(env)
+  const first = await env.worker.request('pendientes')
+  await nextRead()
+  assert.deepEqual(first.projects[0].caidos, [])
+  assert.equal(first.incomplete, true)
+  assert.equal(first.complete, false)
+  env.report.caidos = []
+  advance(15_000)
+  await nextRead()
+  const view = await env.worker.request('pendientes')
+  assert.deepEqual(view.projects[0].caidos, [])
+  assert.equal(view.incomplete, false)
+  assert.equal(view.complete, true)
+}))
+
+const shown = async (env: { worker: Awaited<ReturnType<typeof setup>>['worker'] }) =>
+  (await env.worker.request('pendientes')).projects[0].caidos.map(row => row.run)
+
+test('a tab really closed at startup shows up once a read starts after the first 30 seconds', () => startup(async (env, advance, nextRead) => {
+  assert.deepEqual(await shown(env), [])
+  await nextRead()
+  const log = env.worker.logs.map(line => JSON.parse(line)).find(row => row.event === 'panel.refresh')
+  assert.equal(log.outcome, 'degraded')
+  assert.equal(log.caidos, 1)
+  assert.deepEqual(log.skipped, [{ operation: 'comprobar pestañas', code: 'provisional_read' }])
+  advance(15_000)
+  await nextRead()
+  assert.deepEqual(await shown(env), [])
+  advance(15_000)
+  await nextRead()
+  assert.deepEqual(await shown(env), ['run_lost'])
+  assert.equal((await env.worker.request('pendientes')).incomplete, false)
+}))
+
+test('a tab closed after the first 30 seconds shows up at once', () => startup(async (env, advance, nextRead) => {
+  advance(30_000)
+  assert.deepEqual(await shown(env), ['run_lost'])
+  await nextRead()
+}))
+
+test('a paused job without a tab also makes the startup read provisional', () => startup(async (env, _advance, nextRead) => {
+  suspend(env)
+  const view = await env.worker.request('pendientes')
+  await nextRead()
+  assert.deepEqual(view.projects[0].suspendidos, [])
+  assert.equal(view.checking, true)
+}))
+
+test('reabrir during the startup recheck creates nothing', () => startup(async (env, _advance, nextRead) => {
+  await env.worker.request('pendientes')
+  await nextRead()
+  await assert.rejects(env.reopen(), /No se pudo comprobar el estado del trabajo/)
+  assert.deepEqual(env.created, [])
+}))
+
+test('status changes and refresh requests do not postpone the startup recheck', () => startup(async (env, advance, nextRead) => {
+  const event = { workspaceId: null, paneKey: 'fixture:pane', state: 'waiting' as const, receivedAt: 1 }
+  await env.worker.request('pendientes')
+  await nextRead()
+  for (let second = 0; second < 14; second++) {
+    advance(1_000)
+    await env.worker.emit('agent.status.changed', event)
+    await env.worker.request('pendientes', { refresh: true })
+  }
+  env.report.caidos = []
+  advance(1_000)
+  await nextRead()
+}))
+
+test('stopping during the startup recheck leaves no read scheduled', () => startup(async (env, advance, nextRead) => {
+  await env.worker.request('pendientes')
+  await nextRead()
+  await env.worker.deactivate()
+  const lines = env.worker.logs.length
+  advance(10 * 60_000)
+  for (let turn = 0; turn < 100; turn++) await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(env.worker.logs.length, lines)
+}))
+
+test('a failed startup recheck is retried 15 s later, and not after the first 30 seconds', () => startup(async (env, advance, nextRead) => {
+  await env.worker.request('pendientes')
+  await nextRead()
+  // Not a per-project failure: the whole read throws.
+  env.workspaces.push(null as never)
+  advance(15_000)
+  await nextRead()
+  advance(15_000)
+  await nextRead()
+  const outcomes = () => env.worker.logs.map(line => JSON.parse(line))
+    .filter(row => row.event === 'panel.refresh').map(row => row.outcome)
+  assert.deepEqual(outcomes(), ['degraded', 'error', 'error'])
+  advance(15_000)
+  for (let turn = 0; turn < 100; turn++) await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(outcomes().length, 3)
 }))

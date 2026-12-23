@@ -10,6 +10,8 @@ import type { ChannelsInput, ChannelsState, ChannelsView, Snapshot } from './pro
 
 const minute = 60_000
 const debounce = 5_000
+const startupWindow = 30_000
+const recheckDelay = 15_000
 // Leave a margin before Orca's 30 s panel request timeout.
 const botResponseDeadline = 20_000
 // Reserve the rest of the response deadline for the save and refresh.
@@ -136,7 +138,9 @@ export default function activate(
   stateDir = defaultStateDir(),
   wait = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms) })
 ) {
+  const activatedAt = performance.now()
   let started = -Infinity
+  let recheckAt: number | undefined
   let stopped = false
   let dirty = false
   let watchDeadline: number | undefined
@@ -176,13 +180,26 @@ export default function activate(
 
   function read(retry?: string, id = randomUUID()): Promise<Snapshot> {
     started = performance.now()
+    const early = started - activatedAt < startupWindow
+    const rechecking = recheckAt !== undefined
+    recheckAt = undefined
     // Reads never overlap, so every older one has finished: this one is authoritative.
     reopened.clear()
     const failures: { operation: string; code: string }[] = []
     const skipped: typeof failures = []
     inflight = (async () => {
       try {
-        const source = await snapshot(orca, failures, skipped, own, estadoPath, cliDirectory)
+        let source = await snapshot(orca, failures, skipped, own, estadoPath, cliDirectory)
+        const listed = visible(source.view)
+        // Right after an Orca restart its tabs may not be attached yet, so live jobs look closed.
+        const held = early && listed.projects.some(project => project.caidos.length || project.suspendidos.length)
+        if (held) {
+          skipped.push({ operation: 'comprobar pestañas', code: 'provisional_read' })
+          source = { ...source, complete: false,
+            projects: source.projects.map(project => ({ ...project, caidos: [] })),
+            view: { ...source.view, incomplete: true, complete: false, checking: true,
+              projects: source.view.projects.map(project => ({ ...project, caidos: [], suspendidos: [] })) } }
+        }
         const view = visible(source.view)
         const projects = answered.size
           ? source.projects.map(project => ({
@@ -192,8 +209,8 @@ export default function activate(
           : source.projects
         recent = { view, complete: source.complete }
         orca.log(JSON.stringify({ event: 'panel.refresh', id, outcome: failures.length || view.incomplete ? 'degraded' : 'success',
-          projects: view.projects.length, caidos: view.projects.reduce((sum, project) => sum + project.caidos.length, 0),
-          suspendidos: view.projects.reduce((sum, project) => sum + project.suspendidos.length, 0),
+          projects: view.projects.length, caidos: listed.projects.reduce((sum, project) => sum + project.caidos.length, 0),
+          suspendidos: listed.projects.reduce((sum, project) => sum + project.suspendidos.length, 0),
           failures, skipped }))
         watchDeadline = stopped ? undefined : await vigilar(orca, { ...source, view, projects }, own,
           terminal => !stopped && !unsafe.get(terminal), id)
@@ -208,11 +225,14 @@ export default function activate(
             background = refreshBot(source, id, retry)
           }
         }
+        if (held) recheckAt = performance.now() + recheckDelay
         return updated
       } catch (cause) {
         const known = cause instanceof Error && 'operation' in cause && 'code' in cause
         const error = new Error(known ? cause.message : 'No se pudieron leer los proyectos de Orca.', { cause })
         recent = { error }
+        // A recheck that fails inside the window is still owed; after it, no retry loop.
+        if (rechecking && early) recheckAt = performance.now() + recheckDelay
         // Without a view there is nothing to count, but a pending read failure still needs the next read.
         watchDeadline = stopped ? undefined : readRetryAt(orca)
         botDeadline = bot.needsPoll() ? Date.now() + minute : undefined
@@ -256,6 +276,7 @@ export default function activate(
   function scheduleNextRead() {
     const earliest = Math.min(watchDeadline ?? Infinity, botDeadline ?? Infinity)
     if (stopped) clearTimeout(timer)
+    else if (recheckAt !== undefined) schedule(0)
     else if (dirty && !background) {
       dirty = false
       schedule(debounce)
@@ -272,7 +293,8 @@ export default function activate(
       }
       // read() already reported the failure in the log and notified the panel.
       void read().catch(() => undefined)
-    }, Math.max(wait, started + minute - performance.now()))
+    // A pending recheck keeps its own time: nothing postpones it and the minute does not apply.
+    }, recheckAt === undefined ? Math.max(wait, started + minute - performance.now()) : recheckAt - performance.now())
   }
 
   async function channelsView(view: Snapshot, channels: ChannelsState): Promise<ChannelsView> {

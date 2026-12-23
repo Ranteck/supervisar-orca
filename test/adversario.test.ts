@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { mountStarted } from './started.fixture.ts'
 import * as main from '../src/worker.ts'
 import { readAfterBotRefresh, waitForBotRefresh } from './bot-refresh.fixture.ts'
 import { botBrief, optionButton, ownerChoice, replyBodyError } from '../src/bot.ts'
@@ -305,7 +306,7 @@ const page = (...items: ReturnType<typeof mockItem>[]) => ({ result: { items: it
 test('manual newChat is not executed twice when new-chat succeeds but follow-up chats read fails', async () => {
   const env = setupEnv({ storage: { 'bot:chat': { id: 'home_1', count: 3 } } })
   env.botResponses({ ...openHome, chats: chatList('home_1'), 'after-restart-1': { error: 'transient' } })
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     await worker.request('bot', { newChat: true })
     assert.equal(commands(env, 'new-chat').length, 1)
@@ -337,7 +338,7 @@ test('manual newChat is not executed twice when new-chat succeeds but follow-up 
 test('automatic rotation does not restart the new Home again after a failed new-chat that rotated Home', async () => {
   const env = setupEnv({ storage: { 'bot:chat': { id: 'home_1', count: 12 } } })
   env.botResponses({ ...openHome, chats: chatList('home_1'), 'new-chat': { error: 'timeout' }, 'after-restart-1': chatList('home_2') })
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     await readAfterBotRefresh(worker)
     assert.equal(commands(env, 'new-chat').length, 1)
@@ -373,7 +374,7 @@ test('a single corrupt bot:sent mark does not paralyze valid choices or new forw
   })
   env.sourceState({ ...fixture.alpha, questions: [alphaQuestion] }, 'alpha')
   env.botResponses({ ...openHome, 'page:': page(itemBeta), 'item:10': { result: itemBeta } })
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     const view = await readAfterBotRefresh(worker)
     assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', '  El lunes  ', '--json']])
@@ -395,7 +396,7 @@ test('corrupt bot:chat or bot:restart exposes unforwarded questions instead of r
   ] as Record<string, JsonValue>[]) {
     const env = setupEnv({ storage: corrupt })
     env.botResponses(openHome)
-    const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
     try {
       const view = await readAfterBotRefresh(worker)
       assert.ok(commands(env, 'handoff').length === 1 || view.bot?.pending.some(row => row.msgId === 'msg_alpha'))
@@ -417,7 +418,7 @@ test('a storage failure after delivering a bot reply does not mark it as respues
       throw new Error('transient storage failure')
     }
   })
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     await readAfterBotRefresh(worker)
     assert.equal(storageSetThrew, true)
@@ -437,7 +438,7 @@ test('an earlier opcion_invalida from an unlinked item does not overwrite the re
   const valid = mockItem(alphaQuestion, 'home', 10)
   const env = setupEnv({ storage: { 'bot:sent:msg_alpha': markFor(alphaQuestion) } })
   env.botResponses({ 'page:': page(forged), 'item:9': { result: forged } })
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     await readAfterBotRefresh(worker)
     assert.equal((env.host.data().storage['bot:sent:msg_alpha'] as { reason?: string }).reason, 'opcion_invalida')
@@ -464,7 +465,7 @@ test('corrupt mark for an open question stays pending until explicit retry repla
   const corrupt = 'private-corrupt-value'
   const env = setupEnv({ storage: { [key]: corrupt, 'bot:chat': { id: 'home', count: 2 } } })
   env.botResponses(openHome)
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     const view = await readAfterBotRefresh(worker)
     assert.deepEqual(view.bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
@@ -489,7 +490,7 @@ test('corrupt mark for an open question stays pending until explicit retry repla
 test('corrupt Home records respect the first-use wait and expose pending sends', async () => {
   const env = setupEnv({ storage: { 'bot:chat': 'private-chat', 'bot:restart': 'private-restart' } })
   env.botResponses({ ...openHome, chats: { result: { chats: [{ ...home(), lastActivityAt: Date.now() }] } } })
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     const view = await readAfterBotRefresh(worker)
     assert.deepEqual(view.bot?.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
@@ -595,7 +596,7 @@ test('panel responder racing while bot.refresh reads items neither duplicates re
     }
   })
 
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     const refresh = worker.request('pendientes')
     await inBotIo
@@ -641,7 +642,7 @@ test('worker restart reconciles enviando with item and respondiendo against conf
     conflicts: [{ ...betaQuestion, answers: [{ text: 'Hoy', origin: 'supervisor' }, { text: 'Mañana', origin: 'tab' }] }]
   }, 'beta')
   env.botResponses({ 'page:': page(itemAlpha), 'chat:home:page:': page(itemAlpha), 'item:9': { result: itemAlpha }, 'item:10': { result: itemBeta } })
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     const view = await readAfterBotRefresh(worker)
     assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json']])
@@ -671,7 +672,7 @@ test('show pagination past 50 events catches a late edited event and refuses to 
     'item:9:e50': { result: { item: itemHeader, events: events.slice(50) } },
     'item:9:e58': { result: { item: itemHeader, events: [] } }
   })
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     const view = await readAfterBotRefresh(worker)
     assert.equal(env.readCommands().length, 0)
@@ -686,7 +687,7 @@ test('truncated show page aborts cleanly and the next valid cycle delivers the c
   const item = mockItem(alphaQuestion, 'home', 9, 'b) JSON', 'done')
   const env = setupEnv({ storage: { 'bot:sent:msg_alpha': markFor(alphaQuestion, { item: 9 }) } })
   env.botResponses({ 'item:9': { result: { ...item, truncated: true } } })
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     await readAfterBotRefresh(worker)
     assert.equal(env.readCommands().length, 0)
@@ -709,7 +710,7 @@ test('multi-cycle: awaiting item blocks rotation at 12, then rotates and routes 
     }
   })
   env.botResponses({ ...openHome, chats: chatList('home_1'), 'after-restart-1': chatList('home_2') })
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     // msg_alpha is awaiting item (< 10 min), so rotation for msg_beta waits.
     await readAfterBotRefresh(worker)
@@ -757,7 +758,7 @@ test('channel switch mid-restart aborts bot send before marking or sending, and 
   env.beforeBot(command => {
     if (command.includes("'orca bot new-chat'")) env.setCanal('telegram\n')
   })
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     const view = await readAfterBotRefresh(worker)
     assert.equal(commands(env, 'new-chat').length, 1)
@@ -779,7 +780,7 @@ test('channel switch mid-restart aborts bot send before marking or sending, and 
   })
   const answered = mockItem(alphaQuestion, 'home', 9, 'b) JSON', 'done')
   offBot.botResponses({ 'item:9': { result: answered } })
-  const offWorker = await mountWorker(fixtureWorker(offBot.root), { host: offBot.host })
+  const offWorker = await mountStarted(fixtureWorker(offBot.root), { host: offBot.host })
   try {
     await readAfterBotRefresh(offWorker)
     assert.deepEqual(offBot.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json']])
@@ -795,7 +796,7 @@ test('REQ-2: unwritable respuestas.jsonl still delivers panel reply and reports 
   const regPath = join(env.root, 'alpha/.git/supervisar/respuestas.jsonl')
   writeFileSync(regPath, '')
   chmodSync(regPath, 0o444)
-  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     await worker.request('pendientes')
     assert.deepEqual(
@@ -823,7 +824,7 @@ test('REQ-2: reply text with quotes, newlines, $(), and leading dash reaches orc
   env.sourceState({ ...fixture.alpha, questions: [freeAlpha] }, 'alpha')
   let workerOrca!: OrcaWorkerApi
   const base = fixtureWorker(env.root)
-  const worker = await mountWorker({
+  const worker = await mountStarted({
     ...base,
     default: (orca: OrcaWorkerApi) => {
       workerOrca = orca
@@ -861,7 +862,7 @@ test('REQ-2: reply text with quotes, newlines, $(), and leading dash reaches orc
   botEnv.sourceState({ ...fixture.alpha, questions: [freeAlpha] }, 'alpha')
   const item = mockItem(freeAlpha, 'home', 9, botText)
   botEnv.botResponses({ 'page:': page(item), 'item:9': { result: item } })
-  const botWorker = await mountWorker(fixtureWorker(botEnv.root), { host: botEnv.host })
+  const botWorker = await mountStarted(fixtureWorker(botEnv.root), { host: botEnv.host })
   try {
     await readAfterBotRefresh(botWorker)
     assert.deepEqual(botEnv.readCommands(), [
