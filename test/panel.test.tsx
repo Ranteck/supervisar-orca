@@ -3705,8 +3705,8 @@ test('a blocked suspended job cannot be pressed and keeps its state when the gro
 })
 
 for (const [focused, text] of [
-  [true, 'La pestaña volvió, pero no se confirmó el mensaje para que retome. Fijate si lo recibió; si no, escribile «seguí».'],
-  [false, 'La pestaña volvió, pero no se pudo ir a ella ni pedirle que retome. Buscala en Orca y escribile «seguí».']
+  [true, 'la pestaña volvió, pero no se confirmó el mensaje para que retome. Fijate si lo recibió; si no, escribile «seguí».'],
+  [false, 'la pestaña volvió, pero no se pudo ir a ella ni pedirle que retome. Buscala en Orca y escribile «seguí».']
 ] as const) {
   for (const group of ['caidos', 'suspendidos'] as const) {
     test('an unconfirmed resume message stays above the list, ' + group + ' row ' + (focused ? 'gone' : 'still there') + ', focused ' + focused, async () => {
@@ -3722,7 +3722,7 @@ for (const [focused, text] of [
         await ui.toggle({ type: 'Collapsible', label: (group === 'caidos' ? 'Pestaña cerrada' : 'Suspendido') + ' · 1' })
         await ui.press({ type: 'ListItem', text: /run_nap/ })
         await ui.post('pendientes.changed', { ok: true })
-        const callout = ui.find({ type: 'Callout', text: /La pestaña volvió/ })
+        const callout = ui.find({ type: 'Callout', text: /la pestaña volvió/ })
         assert.ok(callout?.text.includes(text))
         assert.equal(callout.props.tone, 'warning')
         assert.ok(!ui.find({ type: 'Text', text: /pero no se pudo ir a ella\. Tocá de nuevo/ }))
@@ -3754,9 +3754,9 @@ test('the resume warning appears when the row left before the answer, and closes
     assert.equal(ui.find({ type: 'ListItem', text: /run_late/ }), null)
     answer({ opened: false, focused: true, notified: false })
     await Promise.all(pending)
-    assert.ok(ui.find({ type: 'Callout', text: /run_late: La pestaña volvió/ }))
+    assert.ok(ui.find({ type: 'Callout', text: /run_late: la pestaña volvió/ }))
     await ui.press({ type: 'Button', text: 'Cerrar aviso' })
-    assert.equal(ui.find({ type: 'Callout', text: /La pestaña volvió/ }), null)
+    assert.equal(ui.find({ type: 'Callout', text: /la pestaña volvió/ }), null)
   } finally {
     answer?.({ opened: false, focused: true, notified: false })
     await Promise.allSettled(pending)

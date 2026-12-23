@@ -512,7 +512,7 @@ const wakes = (env: Env, workspace = 'lost') => env.onWake(() => {
 })
 const wakesUnseen = (env: Env) => env.onWake(() => env.agents.push({ terminalId: 'term_awake', sessionId: 'session-1', workspace: 'lost' }))
 const reopenLog = (env: Env) => JSON.parse(env.worker.logs.filter(line => line.includes('"event":"panel.reopen"')).at(-1)!)
-const notReturned = /La pestaña de este trabajo sigue en Orca, pero no volvió\. Cerrala en Orca y tocá de nuevo\./
+const notReturned = /La pestaña de este trabajo sigue en Orca, pero no volvió\. Cerrala en Orca\./
 
 test('a sleeping tab is woken, focused and told once to resume', () => fixture(async env => {
   asleep(env)
@@ -550,7 +550,7 @@ test('tabs with another title or another session are not candidates', () => fixt
 test('several candidate tabs: none is woken and nothing is created', () => fixture(async env => {
   asleep(env)
   asleep(env, 'term_asleep_2')
-  await assert.rejects(env.reopen(), /Hay varias pestañas de este trabajo en Orca\. Cerrá las que sobran y tocá de nuevo\./)
+  await assert.rejects(env.reopen(), /Hay varias pestañas de este trabajo en Orca\. Cerrá las que sobran\./)
   assert.deepEqual(env.reads, [])
   assert.equal(env.created.length, 0)
 }))

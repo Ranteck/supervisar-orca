@@ -683,8 +683,8 @@ async function reopenFallen(project: ProjectView, item: PanelFallen) {
     // Above the list, not on the row: the row leaves once the session is back.
     if (result.notified === false) {
       const text = `${fallenName(project, item)}: ` + (result.focused
-        ? 'La pestaña volvió, pero no se confirmó el mensaje para que retome. Fijate si lo recibió; si no, escribile «seguí».'
-        : 'La pestaña volvió, pero no se pudo ir a ella ni pedirle que retome. Buscala en Orca y escribile «seguí».')
+        ? 'la pestaña volvió, pero no se confirmó el mensaje para que retome. Fijate si lo recibió; si no, escribile «seguí».'
+        : 'la pestaña volvió, pero no se pudo ir a ella ni pedirle que retome. Buscala en Orca y escribile «seguí».')
       update(unresumed, previous => [...previous.filter(entry => entry.id !== key), { id: key, text }])
     }
     if (!(key in read(fallenStates))) return

@@ -53,9 +53,9 @@ async function wake(orca: OrcaWorkerApi, wait: Wait, workspaceId: string, title:
   const candidates = listed.terminals.filter(terminal => terminal.title === title &&
     !before.some(agent => agent.terminalId === terminal.id && agent.sessionId && agent.sessionId !== session))
   if (!candidates.length) return undefined
-  if (candidates.length > 1) throw new SourceError('buscar pestaña', 'several_tabs', 'Hay varias pestañas de este trabajo en Orca. Cerrá las que sobran y tocá de nuevo.')
+  if (candidates.length > 1) throw new SourceError('buscar pestaña', 'several_tabs', 'Hay varias pestañas de este trabajo en Orca. Cerrá las que sobran.')
   const notReturned = (operation: string, code: string, cause?: unknown) => new SourceError(operation, code,
-    'La pestaña de este trabajo sigue en Orca, pero no volvió. Cerrala en Orca y tocá de nuevo.', cause)
+    'La pestaña de este trabajo sigue en Orca, pero no volvió. Cerrala en Orca.', cause)
   step('terminal.read')
   try {
     await orca.host.call('terminal.read', { terminalId: candidates[0].id })
