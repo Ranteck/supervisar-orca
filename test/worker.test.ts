@@ -588,7 +588,7 @@ test('debounces agent events and coalesces refresh requests within one minute', 
 })
 
 function setupPanelEnv(supervisorRun = 'run_sup_alpha', includeMissing = false, botFixture = false,
-  options: { storage?: Record<string, JsonValue>; settings?: Record<string, JsonValue>; beta?: boolean; noWorkspace?: boolean; emptyWorkspaces?: boolean; alphaKind?: string; alphaHost?: string; canal?: string | null } = {}) {
+  options: { storage?: Record<string, JsonValue>; settings?: Record<string, JsonValue>; beta?: boolean; noWorkspace?: boolean; emptyWorkspaces?: boolean; alphaKind?: string; alphaHost?: string; canal?: string | null; results?: Record<string, unknown> } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-panel-'))
   const stateDir = join(root, 'state')
   mkdirSync(stateDir, { recursive: true })
@@ -718,7 +718,8 @@ ${panelCommands.trimEnd().split('\n').map(line => '    ' + line).join('\n')}
         return { closed: true }
       },
       'statusBar.update': {},
-      ...(!botFixture && { 'storage.keys': { keys: [] } })
+      ...(!botFixture && { 'storage.keys': { keys: [] } }),
+      ...options.results
     }
   })
   const readCommands = () => {
@@ -864,8 +865,8 @@ test('skips a missing project directory without logging a project failure', asyn
 // Process fixtures use the same fake CLI as the terminal fixtures.
 async function withResponseTransport(transport: 'process' | 'terminal', run: (
   env: ReturnType<typeof setupPanelEnv>, worker: Awaited<ReturnType<typeof mountWorker>>
-) => Promise<void>) {
-  const env = setupPanelEnv()
+) => Promise<void>, options: Parameters<typeof setupPanelEnv>[3] = {}) {
+  const env = setupPanelEnv(undefined, false, false, options)
   const previous = { ...process.env }
   delete process.env.ORCA_USER_DATA_PATH
   delete process.env.ORCA_TERMINAL_HANDLE
@@ -4875,4 +4876,34 @@ test('texto libre largo desde chat/CLI no debe romper el frame PTY de todo el pr
     await worker.deactivate()
     env.cleanup()
   }
+})
+
+test('sleeping rows reach the panel, leave once woken, and an estado without them gives none', async () => {
+  const results = {
+    'agents.list': { agents: [{ terminalId: 'term_sleep', sessionId: 'session-sleep', agent: 'claude', title: 'orq-sleep', state: 'done', stateStartedAt: 0 }] },
+    'terminal.focus': { focused: true }
+  }
+  await withResponseTransport('process', async (env, worker) => {
+    const conversations = join(process.env.HOME!, '.claude/projects/sleeping')
+    mkdirSync(conversations, { recursive: true })
+    writeFileSync(join(conversations, 'session-sleep.jsonl'), '')
+    // The tab is already awake, so reopening only focuses it.
+    const cli = join(env.root, 'bin/orca')
+    writeFileSync(cli, readFileSync(cli, 'utf8').replace('import json, os, pathlib, sys, uuid\n', `import json, os, pathlib, sys, uuid
+if sys.argv[1:3] == ["terminal", "list"]:
+    print(json.dumps({"ok": True, "result": {"truncated": False, "terminals": [{"handle": "term_sleep", "tabId": "tab", "leafId": "leaf", "ptyId": "pty"}]}}))
+    sys.exit(0)
+`))
+    assert.deepEqual((await worker.request('pendientes')).projects[0].dormidas, [])
+    const row = { run: 'run_sleep', msg_id: 'msg_sleep', created_at: '2026-12-22T00:00:00Z', session: 'session-sleep',
+      profile: 'claude', worktree: join(env.root, 'alpha'), status: 'inactive', intent: 'intent/sleep/intent.md',
+      effort: 'medium', questions: [], terminal: 'term_sleep' }
+    writeFileSync(join(env.root, 'alpha/estado.json'), JSON.stringify({ ...fixture.alpha, dormidas: [row] }))
+    const later = performance.now() + 61_000
+    const clock = mock.method(performance, 'now', () => later)
+    const view = await worker.request('pendientes', { refresh: true }).finally(() => clock.mock.restore())
+    assert.deepEqual(view.projects[0].dormidas, [{ ...row, blocked: null }])
+    assert.deepEqual(await worker.request('reabrir', { project: 'alpha', run: 'run_sleep' }), { opened: false, focused: true })
+    assert.deepEqual((await worker.request('pendientes')).projects[0].dormidas, [])
+  }, { results })
 })

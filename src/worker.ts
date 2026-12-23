@@ -168,7 +168,8 @@ export default function activate(
       projects: filtered.projects.map(project => ({
         ...project,
         caidos: project.caidos.filter(item => !reopened.has(JSON.stringify([project.id, item.run]))),
-        suspendidos: project.suspendidos.filter(item => !reopened.has(JSON.stringify([project.id, item.run])))
+        suspendidos: project.suspendidos.filter(item => !reopened.has(JSON.stringify([project.id, item.run]))),
+        ...(project.dormidas && { dormidas: project.dormidas.filter(item => !reopened.has(JSON.stringify([project.id, item.run]))) })
       }))
     }
   }
@@ -635,7 +636,7 @@ export default function activate(
     () => {
       clearTimeout(timer)
       return inflight ?? read()
-    }, wait)
+    }, wait, cliDirectory)
   orca.panels.handle('reabrir', async input => {
     try {
       const result = await reopen(input)

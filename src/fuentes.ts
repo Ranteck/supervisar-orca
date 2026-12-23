@@ -105,11 +105,12 @@ def read_project(root, marker):
                 questions=project_questions(report["questions"]),
                 conflicts=[with_labels(item) for item in project_questions(report["conflicts"], ("answers",))],
                 **{key: [
-                    {**{field: item[field] for field in fallen_fields},
+                    {**{field: item[field] for field in fields},
                      **({"effort": item["effort"]} if "effort" in item else {}),
                      "questions": project_questions(item["questions"])}
                     for item in report.get(key, [])
-                ] for key in ("caidos", "suspendidos")},
+                ] for key, fields in (("caidos", fallen_fields), ("suspendidos", fallen_fields),
+                                      ("dormidas", fallen_fields + ("terminal",)))},
                 **{field: report[field] for field in ("nivel", "control_ilegible") if field in report},
             )
             if reply_to:
@@ -445,7 +446,7 @@ export function orcaCliDirectory(env = process.env): string | null {
   }
 }
 
-function runProcess(args: string[], cliDirectory: string, operation: string, terminalId?: string, timeout = 23_000) {
+export function runProcess(args: string[], cliDirectory: string, operation: string, terminalId?: string, timeout = 23_000) {
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: [cliDirectory, process.env.PATH].filter(Boolean).join(delimiter) }
   env.SUPERVISAR_FRAME_LIMIT = '500000'
   delete env.ORCA_TERMINAL_HANDLE
@@ -517,7 +518,7 @@ function question(row: Record<string, unknown>): Question {
   }
 }
 
-type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos' | 'suspendidos'> &
+type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos' | 'suspendidos' | 'dormidas'> &
   { run?: string; vigia?: Omit<Project, 'id' | 'name' | 'agents'> }
 
 function missingFile(cause: unknown): boolean {
@@ -624,6 +625,8 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
   const report: Report = {
     caidos: list(data.caidos === undefined ? [] : data.caidos).map(row => fallen(row, unsafe)),
     suspendidos: list(data.suspendidos === undefined ? [] : data.suspendidos).map(row => fallen(row, unsafe)),
+    dormidas: list(data.dormidas === undefined ? [] : data.dormidas).map(row =>
+      ({ ...fallen(row, unsafe), terminal: identifier(record(row).terminal, /^term_/) })),
     questions: parseRows(data.questions, 'invalid_question', row => {
       const parsed = question(row)
       if (data.vigia && row.run != null) {

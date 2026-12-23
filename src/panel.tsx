@@ -21,6 +21,7 @@ const error = atom('')
 const readAt = atom<number | null>(null)
 const fallenOpen = atom(false)
 const suspendedOpen = atom(false)
+const dormantOpen = atom(false)
 type FallenBlocked = NonNullable<PanelFallen['blocked']>
 type FallenState = { opening?: boolean; error?: string; errorTone?: Tone; info?: string }
 const fallenStates = atom<Record<string, FallenState>>({})
@@ -35,7 +36,8 @@ const fallenBlockedText: Record<FallenBlocked, string> = {
 }
 const FALLEN_REOPEN_HINT = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Sale de la lista a los 7 días.'
 const SUSPENDED_REOPEN_HINT = 'Tocá para reabrirla: retoma el trabajo sola y gasta cuota. Sigue en pausa hasta que se la saques desde el supervisor.'
-const reopenable = (project: ProjectView) => [...project.caidos, ...project.suspendidos]
+const DORMANT_HINT = 'Tocá para despertarla: retoma el trabajo sola y gasta cuota.'
+const reopenable = (project: ProjectView) => [...project.caidos, ...project.suspendidos, ...project.dormidas ?? []]
 const settingsOpen = atom(false)
 const channelsBusy = atom(false)
 const channelsError = atom('')
@@ -1038,6 +1040,7 @@ export default function Panel() {
   const expanded = expandedEntries(entries, folded)
   const fallen = projects.flatMap(project => project.caidos.map((item: PanelFallen) => ({ project, item })))
   const suspended = projects.flatMap(project => project.suspendidos.map((item: PanelFallen) => ({ project, item })))
+  const dormant = projects.flatMap(project => (project.dormidas ?? []).map((item: PanelFallen) => ({ project, item })))
   const selectedId = currentSelectedId()
   const index = expanded.findIndex(entry => entry.id === selectedId)
   if (index !== -1) return <Detail entries={expanded} index={index} />
@@ -1117,6 +1120,14 @@ export default function Panel() {
       {read(suspendedOpen) && <List label="Trabajos suspendidos">
         {suspended.map(({ project, item }) =>
           <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} hint={SUSPENDED_REOPEN_HINT} />
+        )}
+      </List>}
+    </Collapsible>}
+    {dormant.length > 0 && <Collapsible title={'Dormida · ' + dormant.length}
+      open={read(dormantOpen)} onChange={open => { set(notice, null); set(dormantOpen, open) }}>
+      {read(dormantOpen) && <List label="Trabajos con pestaña dormida">
+        {dormant.map(({ project, item }) =>
+          <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} hint={DORMANT_HINT} />
         )}
       </List>}
     </Collapsible>}

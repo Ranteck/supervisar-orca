@@ -130,6 +130,7 @@ export default defineCheck({
   'caido-bloqueado': { requests: { pendientes: snapshot(project('alpha', { caidos: [caidoBloqueado] })) } },
   'suspendido-reabrir': { requests: { pendientes: snapshot(project('alpha', { suspendidos: [caido] })) } },
   'suspendido-bloqueado': { requests: { pendientes: snapshot(project('alpha', { suspendidos: [caidoBloqueado] })) } },
+  'dormida': { requests: { pendientes: snapshot(project('alpha', { dormidas: [{ ...caido, terminal: 'term_demo', questions: [] }] })) } },
   'reemplazada': {
     requests: {
       pendientes: snapshot(project('alpha', {

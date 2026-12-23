@@ -3936,3 +3936,22 @@ for (const gone of ['closed', 'other project', 'old estado']) {
     } finally { ui.unmount() }
   })
 }
+
+test('sleeping jobs have their own folded group outside the count and wake on press', async () => {
+  const requests: unknown[] = []
+  const sleeping = { ...suspendedRow, run: 'run_asleep', intent: 'intent/dormido/intent.md', terminal: 'term_sleep' }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, dormidas: [sleeping] }] }),
+    reabrir: (input: unknown) => { requests.push(input); return { opened: false, focused: true } }
+  } }) })
+  try {
+    const group = { type: 'Collapsible', label: 'Dormida · 1' }
+    assert.equal(ui.find(group)?.props.open, false)
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    await ui.toggle(group)
+    assert.ok(ui.find({ type: 'Text', text: 'Tocá para despertarla: retoma el trabajo sola y gasta cuota.' }))
+    await ui.press({ type: 'ListItem', text: /^dormido/ })
+    assert.deepEqual(requests, [{ project: empty.id, run: 'run_asleep' }])
+    assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})

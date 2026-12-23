@@ -41,6 +41,9 @@ export type Fallen = {
   questions: Question[]
 }
 
+// A job whose tab Orca put to sleep; `terminal` is that tab's handle.
+export type Dormant = Fallen & { terminal: string }
+
 export type ProjectView = {
   id: string
   name: string
@@ -48,6 +51,7 @@ export type ProjectView = {
   conflicts: Conflict[]
   caidos: Fallen[]
   suspendidos: Fallen[]
+  dormidas?: Dormant[]
   error?: string
 }
 
