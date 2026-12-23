@@ -1086,7 +1086,7 @@ test('F6 F7 F8 F12 F13 F16 F19 refresh chrome, read errors, fallen description, 
     assert.equal(ui.find({ type: 'RelativeTime' })?.props.muted, true)
     assert.ok(ui.find({ type: 'List', label: 'alpha' }))
     const fallen = { type: 'Collapsible', label: 'Pestaña cerrada · 1' }
-    assert.equal(ui.find(fallen)?.props.description, 'Se cayeron y no están en pausa')
+    assert.equal(ui.find(fallen)?.props.description, 'Sin pestaña y sin pausa registrada')
     await ui.toggle(fallen)
     const meta = ui.find({ type: 'Text', text: 'alpha · run_lost · session-1 · claude' })
     assert.equal(meta?.props.muted, true)
@@ -3709,7 +3709,7 @@ for (const [focused, text] of [
   [false, 'La pestaña volvió, pero no se pudo ir a ella ni pedirle que retome. Buscala en Orca y escribile «seguí».']
 ] as const) {
   for (const group of ['caidos', 'suspendidos'] as const) {
-    test('an unconfirmed resume message stays above the list once the ' + group + ' row is gone, focused ' + focused, async () => {
+    test('an unconfirmed resume message stays above the list, ' + group + ' row ' + (focused ? 'gone' : 'still there') + ', focused ' + focused, async () => {
       let gone = false
       const host = mockHost({ requests: {
         pendientes: () => ({ incomplete: false, complete: true, projects: [{
@@ -3732,3 +3732,60 @@ for (const [focused, text] of [
     })
   }
 }
+
+test('the resume warning appears when the row left before the answer, and closes on its own button', async () => {
+  let gone = false
+  let answer!: (value: { opened: boolean; focused: boolean; notified: false }) => void
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha',
+      caidos: gone ? [] : [makeFallen('run_late')] }] }),
+    reabrir: () => new Promise(resolve => { answer = resolve })
+  } }) })
+  // A post only settles once the pending tap does, so it is collected and not awaited.
+  const pending: Promise<void>[] = []
+  const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+  try {
+    await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })
+    pending.push(ui.press({ type: 'ListItem', text: /run_late/ }))
+    await tick()
+    gone = true
+    pending.push(ui.post('pendientes.changed', { ok: true }))
+    await tick()
+    assert.equal(ui.find({ type: 'ListItem', text: /run_late/ }), null)
+    answer({ opened: false, focused: true, notified: false })
+    await Promise.all(pending)
+    assert.ok(ui.find({ type: 'Callout', text: /run_late: La pestaña volvió/ }))
+    await ui.press({ type: 'Button', text: 'Cerrar aviso' })
+    assert.equal(ui.find({ type: 'Callout', text: /La pestaña volvió/ }), null)
+  } finally {
+    answer?.({ opened: false, focused: true, notified: false })
+    await Promise.allSettled(pending)
+    ui.unmount()
+  }
+})
+
+test('a suspended row keeps Abriendo… through a refresh and then shows its failure', async () => {
+  let fail!: (error: Error) => void
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, suspendidos: [suspendedRow] }] }),
+    reabrir: () => new Promise((_resolve, reject) => { fail = reject })
+  } }) })
+  const pending: Promise<void>[] = []
+  const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+  const row = { type: 'ListItem', text: /^pausado/ }
+  try {
+    await ui.toggle({ type: 'Collapsible', label: 'Suspendido · 1' })
+    pending.push(ui.press(row))
+    await tick()
+    pending.push(ui.post('pendientes.changed', { ok: true }))
+    await tick()
+    assert.ok(ui.find({ type: 'Spinner', label: 'Abriendo…' })?.path.startsWith(ui.find(row)!.path))
+    fail(hostError('action_failed', 'Falló Orca al abrir.'))
+    await Promise.all(pending)
+    assert.ok(ui.find(row)?.text.includes('Falló Orca al abrir.'))
+  } finally {
+    fail?.(new Error('cleanup'))
+    await Promise.allSettled(pending)
+    ui.unmount()
+  }
+})

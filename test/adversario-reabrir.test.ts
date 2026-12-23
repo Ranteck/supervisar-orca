@@ -126,7 +126,9 @@ test('seeded fallback paths survive shell quoting as a single resume prompt', ()
     execFileSync('/bin/sh', ['-c', command], { env: { PATH: bin, CAPTURE: capture } })
     const argv = JSON.parse(readFileSync(capture, 'utf8'))
     assert.deepEqual(argv.slice(0, -1), ['--resume', 'session-1', '--effort', 'medium', '--autocompact', '500k', '--'])
-    assert.ok(argv.at(-1).includes(env.row.worktree))
+    // The message may reach a plain shell, so a path with shell characters is left out of it.
+    assert.equal(argv.at(-1).includes(env.row.worktree), /^[\p{L}\p{N}/._ -]+$/u.test(env.row.worktree))
+    assert.ok(argv.at(-1).endsWith('ya no está disponible: estás en la principal del proyecto.'))
   }
 }))
 

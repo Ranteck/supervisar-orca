@@ -940,7 +940,7 @@ def _snapshot(executor, pregunta=None):
     mail = inbox()
     messages = [msg for msg in mail if msg["to_handle"] == f"run:{supervisor}"]
     registered, closed, latest, senders, mixed, invalid, _, latest_intent = identify(messages)
-    _, global_closures, _, global_senders, _, _, latest_alta, _ = identify(mail)
+    global_registered, global_closures, _, global_senders, _, _, latest_alta, _ = identify(mail)
     historical_closures = defaultdict(list)
     for msg in messages:
         kind, _, intent = msg["subject"].partition(": ")
@@ -1044,8 +1044,10 @@ def _snapshot(executor, pregunta=None):
             excluded_runs.setdefault(run_id, "fallen")
         progress, status, blocks = task_status(tasks, closed.get(run_id), live, has_sessions)
         effort = "medium" if re.match(r"\d+/\d+", progress) else "high"
+        # A paused job without its registered tab is suspended even if other terminals use its folder.
         if (run_id not in excluded_runs and
-                open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"):
+                (open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"
+                 or paused and alta["from_handle"] not in live_handles)):
             # Legacy handoffs could close without registering the new handle.
             verified_close = intent_counts[intent] == 1 and any(
                 order(msg) > order(alta) and task_status(tasks, msg, False, False)[1] == "terminado"
@@ -1062,7 +1064,10 @@ def _snapshot(executor, pregunta=None):
                            status=tree.get("status") if tree else None)
                 # Un intent pausado no está caído: sus preguntas siguen abiertas en la lista común.
                 if paused:
-                    report["suspendidos"].append(row)
+                    replaced = any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
+                                   for other, (value, folder, _, msg) in global_registered.items())
+                    if tasks is not None and not replaced:
+                        report["suspendidos"].append(row)
                 else:
                     fallen[run_id] = row["questions"]
                     report["caidos"].append(row)

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { directoryExists, identifier, quote, record, reopenBlocked, SourceError, unsafeReopen } from './fuentes'
 import type { Fallen, Snapshot } from './protocol'
@@ -42,7 +43,8 @@ function hostCode(cause: unknown) {
 }
 
 // Reading a sleeping tab wakes it, and Orca gives it a new terminal id. Undefined means: create the tab.
-async function wake(orca: OrcaWorkerApi, wait: Wait, workspaceId: string, title: string, session: string, step: (operation: string) => void) {
+async function wake(orca: OrcaWorkerApi, wait: Wait, workspaceId: string, title: string, session: string,
+    step: (operation: string) => void, onRead: () => void) {
   step('terminal.list')
   const listed = await orca.host.call('terminal.list', { workspaceId })
   if (listed.truncated) throw new SourceError('terminal.list', 'truncated', 'No se pudieron listar todas las pestañas del workspace.')
@@ -60,6 +62,7 @@ async function wake(orca: OrcaWorkerApi, wait: Wait, workspaceId: string, title:
   } catch (cause) {
     throw notReturned('terminal.read', 'wake_failed', cause)
   }
+  onRead()
   step('agents.list')
   for (let second = 0; second < 30; second++) {
     await wait(1000)
@@ -73,8 +76,8 @@ async function wake(orca: OrcaWorkerApi, wait: Wait, workspaceId: string, title:
   throw notReturned('agents.list', 'wake_timeout')
 }
 
-// Types the message once, and only into a tab Orca shows as active: sendText refuses any other.
-async function resume(orca: OrcaWorkerApi, wait: Wait, terminalId: string, message: string):
+// sendText only writes in the active workspace, which changes a moment after the focus; the message is sent once.
+async function resume(orca: OrcaWorkerApi, wait: Wait, terminalId: string, message: string, workspaceId: string, session: string):
     Promise<{ focused: boolean; failure?: { operation: string; code: string } }> {
   let operation = 'terminal.focus'
   let focused = false
@@ -89,6 +92,10 @@ async function resume(orca: OrcaWorkerApi, wait: Wait, terminalId: string, messa
       if (attempt === 50) return failed('workspace_not_active')
       await wait(100)
     }
+    // The tab may have started another conversation while the workspace changed.
+    operation = 'agents.list'
+    const { agents } = await orca.host.call('agents.list', { workspaceId })
+    if (!agents.some(agent => agent.terminalId === terminalId && agent.sessionId === session)) return failed('session_changed')
     operation = 'terminal.sendText'
     const { accepted } = await orca.host.call('terminal.sendText', { terminalId, text: message, enter: true })
     return accepted ? { focused } : failed('not_accepted')
@@ -103,6 +110,8 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
   const remembered = new Map<string, { workspaceId: string; terminalId: string; createdAt: number }>()
   const unconfirmed = new Map<string, { at: number; error: SourceError }>()
   const rows = new Map<string, Fallen>()
+  // Messages for tabs that were woken before their session showed up.
+  const unsent = new Map<string, string>()
   // Open one at a time so each request checks the tabs after the previous one.
   let queue: Promise<unknown> = Promise.resolve()
 
@@ -113,6 +122,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
     let focused = false
     let fallback_directory = false
     let woke = false
+    let woke_other = false
     let notified = false
     try {
       const fallen = findFallen(await current(), project, run) ?? rows.get(key)
@@ -139,15 +149,18 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
         }
         let workspaces = await listWorkspaces()
 
+        let home = ''
         async function liveTerminal() {
           operation = 'agents.list'
-          const agents = (await Promise.all(workspaces.map(workspace =>
-            orca.host.call('agents.list', { workspaceId: workspace.id })))).flatMap(result => result.agents)
+          const agents = (await Promise.all(workspaces.map(async workspace =>
+            (await orca.host.call('agents.list', { workspaceId: workspace.id })).agents
+              .map(agent => ({ ...agent, workspaceId: workspace.id }))))).flat()
           const matching = agents.filter(agent => agent.sessionId === session)
-          const terminal = matching.find(agent => agent.terminalId)?.terminalId
-          if (terminal) {
+          const live = matching.find(agent => agent.terminalId)
+          if (live?.terminalId) {
             unconfirmed.delete(session)
-            return terminal
+            home = live.workspaceId
+            return live.terminalId
           }
           if (matching.length) throw new SourceError(operation, 'session_without_terminal', 'La sesión ya está abierta, pero Orca no dice en qué pestaña. Buscala en Orca.')
           const uncertain = unconfirmed.get(session)
@@ -174,7 +187,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
         }
 
         let terminalId = await liveTerminal()
-        let message = ''
+        let message: string | undefined
         if (!terminalId) {
           operation = 'leer estado'
           const fresh = findFallen(await refresh(), project, run)
@@ -190,16 +203,33 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
               (item.projectId === project || item.path === local.path) &&
               (item.hostId === 'local' || item.path === local.path))
             if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'Orca no tiene la carpeta del trabajo entre sus workspaces. Pedile al supervisor que lo retome.')
-            const slug = fresh.intent === 'intent/intent.md' ? local.name
+            const slug = fresh.intent === 'intent/intent.md' ? basename(local.path)
               : fresh.intent.replace(/^intent\//, '').replace(/\/intent\.md$/, '').replaceAll('/', '-')
-            message = 'El usuario reabrió tu pestaña desde el panel. Corré `orca orchestration run-use --id ' + run +
-              '`, cargá `supervisar`, leé los mensajes sin leer, mandá el alta de nuevo y seguí con lo pendiente.'
-            if (fallback_directory) message += ' Tu carpeta ' + fresh.worktree + ' ya no está disponible: estás en la principal del proyecto.'
+            // No shell-active characters: the tab may turn out to be a plain shell.
+            let text = 'El usuario reabrió tu pestaña desde el panel. Corré orca orchestration run-use --id ' + run +
+              ', cargá supervisar, leé los mensajes sin leer, mandá el alta de nuevo y seguí con lo pendiente.'
+            if (fallback_directory) {
+              const path = /^[\p{L}\p{N}/._ -]+$/u.test(fresh.worktree) ? ' ' + fresh.worktree : ''
+              text += ' Tu carpeta' + path + ' ya no está disponible: estás en la principal del proyecto.'
+            }
             const title = 'orq-' + slug
-            terminalId = await wake(orca, wait, workspace.id, title, session, step => { operation = step })
-            woke = Boolean(terminalId)
+            try {
+              terminalId = await wake(orca, wait, workspace.id, title, session, step => { operation = step }, () => { woke = true })
+            } catch (cause) {
+              if (woke) unsent.set(session, text)
+              throw cause
+            }
+            if (terminalId) {
+              message = text
+              home = workspace.id
+            } else {
+              // The session may have started elsewhere while the tab was waking.
+              terminalId = await liveTerminal()
+            }
             if (!terminalId) {
-              const command = [profile, '--resume', session, '--effort', fresh.effort, '--autocompact', '500k', '--', message].map(quote).join(' ')
+              woke_other = woke
+              unsent.delete(session)
+              const command = [profile, '--resume', session, '--effort', fresh.effort, '--autocompact', '500k', '--', text].map(quote).join(' ')
               operation = 'terminal.create'
               try {
                 ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId: workspace.id, title, command }))
@@ -213,9 +243,11 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
             }
           }
         }
+        message ??= unsent.get(session)
         let failure: { operation: string; code: string } | undefined
-        if (woke) {
-          ;({ focused, failure } = await resume(orca, wait, terminalId, message))
+        if (message) {
+          unsent.delete(session)
+          ;({ focused, failure } = await resume(orca, wait, terminalId, message, home, session))
           notified = !failure
         } else {
           operation = 'terminal.focus'
@@ -229,8 +261,8 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
           if (!focused) failure = { operation, code: focusCode }
         }
         orca.log(JSON.stringify({ event: 'panel.reopen', id, run, outcome: failure ? 'degraded' : 'success', opened, focused, woke, notified,
-          fallback_directory, ...failure }))
-        return { opened, focused, ...(woke && !notified && { notified: false as const }) }
+          fallback_directory, ...(woke_other && { woke_other }), ...failure }))
+        return { opened, focused, ...(message && !notified && { notified: false as const }) }
       })
       sessions.set(session, work)
       queue = work.catch(() => undefined) // The caller reports the error below.

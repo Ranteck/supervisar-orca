@@ -52,6 +52,12 @@ const failedSends = atom<FailedSend[]>('failedSends', [])
 function dropFailedSend(id: string) {
   update(failedSends, previous => previous.filter(item => item.id !== id))
 }
+// One per job, so a second unconfirmed resume does not overwrite the first.
+type Unresumed = { id: string; text: string }
+const unresumed = atom<Unresumed[]>('unresumed', [])
+function dropUnresumed(id: string) {
+  update(unresumed, previous => previous.filter(item => item.id !== id))
+}
 type ClosedNotice = { id: string; text: string }
 // Persisted so closed-elsewhere warnings keep their drafts across panel remounts; panel.check.ts seeds it.
 const closedNotices = atom<ClosedNotice[]>('closedNotices', [], { persist: 'plugin' })
@@ -439,6 +445,19 @@ function FailedSends() {
   )}</>
 }
 
+function UnresumedNotices() {
+  return <>{read(unresumed).map(item =>
+    <Callout key={item.id} tone="warning" title="Falta pedirle que retome">
+      <Stack gap="xs">
+        <Text>{item.text}</Text>
+        <Row justify="end">
+          <Button size="sm" variant="ghost" onPress={() => dropUnresumed(item.id)}>Cerrar aviso</Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )}</>
+}
+
 function ClosedNotices() {
   return <>{read(closedNotices).map(item =>
     <Callout key={item.id} tone="warning" title="Se cerró en otro lado">
@@ -663,9 +682,10 @@ async function reopenFallen(project: ProjectView, item: PanelFallen) {
     const result = await plugin.request('reabrir', { project: project.id, run: item.run }, { timeoutMs: 90_000 })
     // Above the list, not on the row: the row leaves once the session is back.
     if (result.notified === false) {
-      set(notice, { title: 'Falta pedirle que retome', tone: 'warning', text: result.focused
+      const text = `${fallenName(project, item)}: ` + (result.focused
         ? 'La pestaña volvió, pero no se confirmó el mensaje para que retome. Fijate si lo recibió; si no, escribile «seguí».'
-        : 'La pestaña volvió, pero no se pudo ir a ella ni pedirle que retome. Buscala en Orca y escribile «seguí».' })
+        : 'La pestaña volvió, pero no se pudo ir a ella ni pedirle que retome. Buscala en Orca y escribile «seguí».')
+      update(unresumed, previous => [...previous.filter(entry => entry.id !== key), { id: key, text }])
     }
     if (!(key in read(fallenStates))) return
     if (!result.focused && result.notified !== false) {
@@ -703,10 +723,14 @@ async function reopenFallen(project: ProjectView, item: PanelFallen) {
   }
 }
 
+function fallenName(project: ProjectView, item: PanelFallen) {
+  return item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name
+}
+
 function FallenRow({ project, item, hint }: { project: ProjectView; item: PanelFallen; hint: string }) {
   const blocked = item.blocked ? fallenBlockedText[item.blocked] : null
   const state = read(fallenStates)[fallenKey(project.id, item.run)]
-  const name = item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name
+  const name = fallenName(project, item)
   return <ListItem
     disabled={Boolean(blocked)}
     onPress={blocked ? undefined : () => void reopenFallen(project, item)}>
@@ -882,8 +906,9 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
     </Box>
     <Box shrink={false} gap="xs">
       {/* Below the options: a late warning must not move them under a finger, since a tap sends at once. */}
-      {(read(failedSends).length > 0 || read(closedNotices).length > 0) && <Box maxHeight={160} scroll="y">
+      {(read(failedSends).length > 0 || read(unresumed).length > 0 || read(closedNotices).length > 0) && <Box maxHeight={160} scroll="y">
         <FailedSends />
+        <UnresumedNotices />
         <ClosedNotices />
       </Box>}
       <Notice placement="below" />
@@ -1010,6 +1035,7 @@ export default function Panel() {
   return <Stack gap="md">
     <Notice />
     <FailedSends />
+    <UnresumedNotices />
     <ClosedNotices />
     <Stack gap="xs">
       <Row justify="between" align="center">
@@ -1055,7 +1081,7 @@ export default function Panel() {
       </Collapsible>
     })}
     {fallen.length > 0 && <Collapsible title={'Pestaña cerrada · ' + fallen.length}
-      description="Se cayeron y no están en pausa"
+      description="Sin pestaña y sin pausa registrada"
       open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>
       {read(fallenOpen) && <List label="Trabajos con pestaña cerrada">
         {fallen.map(({ project, item }) =>

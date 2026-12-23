@@ -33,7 +33,8 @@ const cases = [
   { name: 'dry run records the fallen orchestrator notice without sending',
     state: 'waiting', caido: true, dryRun: true },
   { name: 'keeps the fallen orchestrator in the panel when the supervisor tab is absent',
-    state: 'waiting', caido: true, noSupervisor: true }
+    state: 'waiting', caido: true, noSupervisor: true },
+  { name: 'does not wake anyone about a suspended orchestrator', state: 'waiting', suspended: true }
 ] as const
 
 for (const fixture of cases) {
@@ -48,7 +49,8 @@ for (const fixture of cases) {
     let question = 'question' in fixture
     let conflict = 'conflict' in fixture
     const caido = 'caido' in fixture
-    const mail = caido ? [] : [
+    const fallenRow = caido || 'suspended' in fixture
+    const mail = fallenRow ? [] : [
       { id: 'msg_alta', kind: 'alta', from: terminalId, to: 'run:run_alpha', run: 'run_orq',
         intent: 'intent/feature/intent.md', date: new Date(now - 45 * minute).toISOString(), read: true },
       ...question ? [] : [{ id: 'msg_reply', kind: 'reply', from: 'term_sup', to: 'run:run_orq',
@@ -71,13 +73,13 @@ for (const fixture of cases) {
           if (wake) {
             assert.match(command, /orca.*orchestration.*send.*--type.*handoff/)
             const run = command.match(/run:(run_[a-z]+)/)?.[1]
-            const evidence = caido
+            const evidence = fallenRow
               ? command.match(/run: run_lost sesión: sin sesión perfil: sin perfil/)?.[0]
               : command.match(/msg_(reply|question)/)?.[0]
             assert.ok(run && evidence)
-            assert.match(command, caido ? /vigía: orquestador caído/ : /vigía: espera vencida/)
+            assert.match(command, fallenRow ? /vigía: orquestador caído/ : /vigía: espera vencida/)
             assert.equal(/private question|a\) CSV/.test(command), false)
-            sent.push({ run, subject: caido ? 'vigía: orquestador caído' : 'vigía: espera vencida', evidence })
+            sent.push({ run, subject: fallenRow ? 'vigía: orquestador caído' : 'vigía: espera vencida', evidence })
             lines = [wake + ('failed' in fixture && sent.length === 1 ? '_END 1' : '_END 0')]
             return { terminalId: 'term_wake' }
           }
@@ -88,6 +90,10 @@ for (const fixture of cases) {
           }
           const marker = command.match(/SUPERVISAR_[0-9a-f]{32}/)?.[0]
           assert.ok(marker)
+          const lost = { run: 'run_lost', msg_id: 'msg_lost',
+            created_at: new Date(now - age * minute).toISOString(), session: 'bad/session',
+            profile: 'bad profile', worktree: '/alpha/lost', status: 'inactive',
+            intent: alpha.caidos[0].intent, questions: alpha.caidos[0].questions }
           const frame = (key: string, data: unknown) => [
             key + '_BEGIN', Buffer.from(JSON.stringify(data)).toString('base64'), key + '_END 0'
           ]
@@ -98,10 +104,7 @@ for (const fixture of cases) {
             ...alpha.questions[0], msg_id: 'msg_conflict',
             answers: [{ text: 'sí', origin: 'supervisor', label: null }, { text: 'no', origin: 'tab', label: null }]
           }] : [], vigia: { run: 'run_alpha', supervisor: 'term_sup' },
-          caidos: caido ? [{ run: 'run_lost', msg_id: 'msg_lost',
-            created_at: new Date(now - age * minute).toISOString(), session: 'bad/session',
-            profile: 'bad profile', worktree: '/alpha/lost', status: 'inactive',
-            intent: alpha.caidos[0].intent, questions: alpha.caidos[0].questions }] : [] }),
+          caidos: caido ? [lost] : [], suspendidos: 'suspended' in fixture ? [lost] : [] }),
           marker + '_END 0']
           return { terminalId: 'term_read' }
         },
@@ -152,6 +155,7 @@ for (const fixture of cases) {
         line.includes(caido ? 'run_lost' : 'msg_reply') && line.includes(caido ? '"condition":"f"' : 'run_orq')), JSON.stringify(worker.logs))
       mock.timers.tick(13 * minute)
       const view = await worker.request('pendientes')
+      if ('suspended' in fixture) assert.deepEqual(view.projects[0].suspendidos.map(item => item.run), ['run_lost'])
       if (caido) {
         assert.deepEqual(view.projects[0].caidos.map(item => item.run), ['run_lost'])
         assert.equal(view.projects[0].caidos[0].questions.length, 1)
