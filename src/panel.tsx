@@ -1053,7 +1053,7 @@ export default function Panel() {
   const count = expanded.length
   const hidden = entries.length - expanded.length
   const failed = projects.filter(project => project.error)
-  // A provisional read is incomplete too, but Orca did not truncate anything.
+  // A provisional read is incomplete too; if Orca also truncated it, the recheck shows that.
   const truncated = Boolean(snapshot?.incomplete && !snapshot.checking)
   const partial = truncated || failed.length > 0
   const at = read(readAt)
@@ -1095,7 +1095,7 @@ export default function Panel() {
         {failed.map(project => <Text key={project.id}>{project.name} · {project.error}</Text>)}
       </Stack>
     </Callout>}
-    {snapshot?.checking && <Callout tone="neutral" title="Comprobando las pestañas">
+    {snapshot?.checking && !read(error) && <Callout tone="neutral" title="Comprobando las pestañas">
       <Text>El plugin recién arranca: antes de dar un trabajo por cerrado, vuelve a mirar en unos segundos.</Text>
     </Callout>}
     {channels && <ChannelWarning channels={channels} />}

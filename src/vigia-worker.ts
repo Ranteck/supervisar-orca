@@ -45,6 +45,8 @@ const readPrefix = '["leer",'
 const failedReadsBeforeNotice = 3
 // Log-only mode stores nothing, so what it already logged lives here.
 const loggedDryRuns = new WeakMap<OrcaWorkerApi, Set<string>>()
+// Unattended answers already logged as having no safe target: they stay pending, so every read finds them.
+const loggedUnsafe = new WeakMap<OrcaWorkerApi, Set<string>>()
 // Kept per worker: only a delivered or uncertain notice goes to storage.
 const watches = new WeakMap<OrcaWorkerApi, Map<string, Watch>>()
 const wakeMeasureDelayMs = 2 * 60_000
@@ -145,7 +147,8 @@ export function updateQuestionsStatus(orca: OrcaWorkerApi, view: Source['view'],
 /** When to read again while some failed read has no delivered or logged notice. */
 export function readRetryAt(orca: OrcaWorkerApi): number {
   const pending = [...watches.get(orca)?.values() ?? []]
-    .some(watch => [...watch.failures.values()].some(failure => !failure.told && !failure.logged))
+    // Without a known supervisor there is nobody to tell, so rereading changes nothing.
+    .some(watch => watch.supervisor && [...watch.failures.values()].some(failure => !failure.told && !failure.logged))
   return pending ? Date.now() + heartbeatRetryMs : Infinity
 }
 
@@ -237,6 +240,11 @@ export async function vigilar(
   let code: string | undefined
   const memory = countReads(orca, source)
   try {
+    // A provisional read hides live tabs: only the badge and the failure count move; the recheck is scheduled.
+    if (view.checking) {
+      await updateQuestionsStatus(orca, view, complete)
+      return retryHeartbeat()
+    }
     // Its own catch: a failed notice must not stop the other conditions.
     try {
       await notifyFailedReads(orca, source, own, current, dryRun, memory, notices)
@@ -323,6 +331,14 @@ export async function vigilar(
       logged.add(key + notice.phase)
       notices.push({ ...notice, outcome: 'dry_run' })
     }
+    const unsafeLogged = loggedUnsafe.get(orca) ?? new Set<string>()
+    loggedUnsafe.set(orca, unsafeLogged)
+    // Once per episode and phase.
+    const logUnsafe = (key: string, notice: Notice) => {
+      if (unsafeLogged.has(key + notice.phase)) return
+      unsafeLogged.add(key + notice.phase)
+      notices.push(notice)
+    }
     const saveUnattended = async (key: string, ep: EpisodeState) => {
       activeHeartbeats.add(orca)
       await orca.host.call('storage.set', { key: prefix + key, value: ep })
@@ -332,13 +348,14 @@ export async function vigilar(
     // Unlike `g`, a notice that cannot be delivered stays pending instead of closing the episode.
     const notifyUnattended = async (key: string, ep: EpisodeState) => {
       const project = projects.find(entry => entry.id === ep.project)
-      if (!project?.supervisor) return
+      const result = episodeResult(ep, mail)
+      const notice: Notice = { condition: 'h', phase: 'aviso', evidence: [ep.run, ...ep.evidence], result, outcome: 'no_safe_target' }
+      if (!project?.supervisor) return logUnsafe(key, notice)
       operation = 'comprobar estado antes de enviar'
       const workspaceId = await preflightTarget(orca, scanned, own, current, project.supervisor)
-      if (!workspaceId) return
-      const result = episodeResult(ep, mail)
-      const notice: Notice = { condition: 'h', phase: 'aviso', evidence: [ep.run, ...ep.evidence], result,
-        target: project.supervisor, run: project.run, outcome: 'no_safe_target' }
+      if (!workspaceId) return logUnsafe(key, notice)
+      notice.target = project.supervisor
+      notice.run = project.run
       if (dryRun) return logOnce(key, notice)
       notices.push(notice)
       operation = 'orca orchestration send'
@@ -519,7 +536,10 @@ export async function vigilar(
         if (finding.target) {
           operation = 'comprobar estado antes de enviar'
           const workspaceId = await preflightTarget(orca, scanned, own, current, finding.target)
-          if (!workspaceId) continue
+          if (!workspaceId) {
+            logUnsafe(finding.key, notice)
+            continue
+          }
           notice.target = finding.target
           if (dryRun) {
             logOnce(finding.key, notice)

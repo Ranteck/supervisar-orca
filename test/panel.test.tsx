@@ -3974,3 +3974,22 @@ test('a startup read says it is checking the tabs, without an empty state or a t
     ui.unmount()
   }
 })
+
+test('with a read error in sight, the panel does not also say it is checking the tabs', async () => {
+  let fail = false
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => {
+      if (fail) throw new Error('Orca no respondió.')
+      return { projects: [empty], incomplete: true, complete: false, checking: true }
+    }
+  } }) })
+  try {
+    assert.ok(ui.find({ type: 'Callout', text: /Comprobando las pestañas|antes de dar un trabajo por cerrado/ }))
+    fail = true
+    await ui.press({ type: 'IconButton', label: 'Actualizar' })
+    assert.ok(ui.find({ type: 'Callout', text: /Orca no respondió\./ }))
+    assert.equal(ui.find({ type: 'Callout', text: /antes de dar un trabajo por cerrado/ }), null)
+  } finally {
+    ui.unmount()
+  }
+})

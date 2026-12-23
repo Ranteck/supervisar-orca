@@ -29,6 +29,10 @@ function validate(input: unknown) {
 
 function findFallen(view: Snapshot, project: string, run: string) {
   const row = view.projects.find(item => item.id === project)
+  // Orca may not have attached the tabs yet: waking or reopening now could type into a live one.
+  if (view.checking) {
+    throw new SourceError('leer estado', 'startup_check', 'El plugin recién arranca y está comprobando las pestañas. Probá en unos segundos.')
+  }
   if (view.incomplete || !row || row.error) {
     throw new SourceError('leer estado', 'project_read_failed', 'No se pudo comprobar el estado del trabajo. Actualizá (⟳) y probá de nuevo.')
   }
@@ -90,17 +94,23 @@ const uncheckedTab = (code: string, cause?: unknown) => new SourceError('orca te
 const otherConversation = () => new SourceError('agents.list', 'session_changed',
   'La pestaña tiene otra conversación o ninguna: no se le escribió nada. Buscá este trabajo en Orca.')
 
-// The plugin API cannot wake a tab without going to it: this uses the CLI.
+// Dormant rows wake with the CLI: its Ctrl+U was measured to wake a tab without changing the view or leaving a draft.
 async function orcaCli(cliDirectory: string, args: string[], timeout?: number) {
   const { exitCode, stdout } = await runProcess(['orca', ...args, '--json'], cliDirectory, 'orca ' + args.slice(0, 2).join(' '), undefined, timeout)
   return { exitCode, payload: record(JSON.parse(stdout)) }
+}
+
+// Keeps only the code of an Orca error: its message and data may hold anything.
+function orcaError(payload: Record<string, unknown>) {
+  const code = (payload.error as { code?: unknown } | undefined)?.code
+  return Object.assign(new TypeError('orca'), typeof code === 'string' && /^\w{1,64}$/.test(code) ? { code } : {})
 }
 
 async function listTabs(cliDirectory: string, timeout?: number): Promise<Tab[]> {
   let result
   try {
     const { exitCode, payload } = await orcaCli(cliDirectory, ['terminal', 'list', '--limit', '10000'], timeout)
-    if (exitCode !== 0 || payload.ok !== true) throw new TypeError('terminal list')
+    if (exitCode !== 0 || payload.ok !== true) throw orcaError(payload)
     result = record(payload.result)
     if (!Array.isArray(result.terminals)) throw new TypeError('terminals')
   } catch (cause) {
@@ -115,7 +125,8 @@ async function sendWakeByte(cliDirectory: string, handle: string): Promise<{ acc
   try {
     // Ctrl+U without Enter: it wakes the tab and leaves no draft behind.
     const { payload } = await orcaCli(cliDirectory, ['terminal', 'send', '--terminal', handle, '--text', '\x15'])
-    return { accepted: payload.ok !== false && record(record(payload.result).send).accepted !== false }
+    if (payload.ok === false) return { accepted: false, cause: orcaError(payload) }
+    return { accepted: record(record(payload.result).send).accepted !== false }
   } catch (cause) {
     const notStarted = cause instanceof SourceError && cause.beforeTerminal
     return { accepted: !notStarted, cause }

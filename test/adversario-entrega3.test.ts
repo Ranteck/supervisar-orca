@@ -118,7 +118,7 @@ test('the orchestrator that attaches after the startup read is woken for its una
   assert.equal(h.sent[0], 'run_orq', 'first watcher mail went to ' + (h.sent[0] ?? 'nobody') + ', all: ' + h.sent.join(', '))
 }))
 
-test('a sleeping row shown by the startup read can be tapped', () => started(async h => {
+test('a sleeping row tapped during the startup read is told to try again in a few seconds', () => started(async h => {
   // Another job is closed, so the read is held; the sleeping row stays on the panel.
   h.state.dormant = true
   h.state.otherClosed = true
@@ -126,6 +126,5 @@ test('a sleeping row shown by the startup read can be tapped', () => started(asy
   const view = await h.request('pendientes') as { checking?: boolean; projects: { dormidas: unknown[] }[] }
   assert.equal(view.checking, true)
   assert.equal(view.projects[0].dormidas.length, 1)
-  // No Orca CLI here: a tap that gets past reading the state stops there.
-  await assert.rejects(h.request('reabrir', { project: 'alpha', run: 'run_orq' }), /CLI de Orca/)
+  await assert.rejects(h.request('reabrir', { project: 'alpha', run: 'run_orq' }), /El plugin recién arranca y está comprobando las pestañas\. Probá en unos segundos\./)
 }))

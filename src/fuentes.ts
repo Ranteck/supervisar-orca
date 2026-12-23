@@ -634,8 +634,8 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
       const parsed = question(row)
       if (data.vigia && row.run != null) {
         const run = identifier(row.run, /^run_/)
-        const open = parsed.free_text === undefined ? pending : libres
-        open.push({ id: parsed.msg_id, run })
+        if (parsed.free_text === undefined) pending.push({ id: parsed.msg_id, run })
+        else libres.push({ id: parsed.msg_id, run, ...(parsed.terminal && { terminal: parsed.terminal }) })
       }
       return parsed
     }),

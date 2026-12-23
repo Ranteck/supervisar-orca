@@ -723,12 +723,19 @@ state = json.loads((here / "state.json").read_text())
 args = sys.argv[1:]
 with (here / "calls.jsonl").open("a") as calls:
     calls.write(json.dumps(args) + "\\n")
+def fail(code):
+    print(json.dumps({"ok": False, "error": {"code": code, "message": "private detail"}}))
+    sys.exit(1)
 if args[:2] == ["terminal", "list"]:
+    if state.get("listError"):
+        fail(state["listError"])
     print(json.dumps({"ok": True, "result": {"terminals": state["tabs"], "truncated": state["truncated"]}}))
 elif args[:2] == ["terminal", "send"]:
     if state["after"] is not None:
         state["tabs"] = state["after"]
         (here / "state.json").write_text(json.dumps(state))
+    if state["send"] == "stale":
+        fail("terminal_handle_stale")
     if state["send"] == "garbage":
         print("not json")
     else:
@@ -757,7 +764,8 @@ function setupDormant(advance: (ms: number) => void) {
   mkdirSync(conversations, { recursive: true })
   writeFileSync(join(conversations, 'session-wake.jsonl'), '')
   writeFileSync(join(root, 'orca'), fakeCli, { mode: 0o755 })
-  const cli = { tabs: [sleepingTab('term_twin', 'twin'), sleepingTab()], truncated: false, send: 'ok', after: null as null | object[] }
+  const cli = { tabs: [sleepingTab('term_twin', 'twin'), sleepingTab()], truncated: false, send: 'ok', after: null as null | object[],
+    listError: '' }
   cli.after = [cli.tabs[0], awakeTab()]
   const save = () => writeFileSync(join(root, 'state.json'), JSON.stringify(cli))
   save()
@@ -780,6 +788,7 @@ function setupDormant(advance: (ms: number) => void) {
   let accepted = true
   let onWait = () => {}
   let onFocus = () => {}
+  let onRefresh = () => {}
   const orca = { log: (line: string) => logs.push(line), host: { call: async (method: string, args: any) => {
     switch (method) {
       case 'project.list': return { projects: [{ id: 'alpha', hostId: 'local', kind: 'git', path: root, name: 'alpha' }], truncated: false }
@@ -799,7 +808,8 @@ function setupDormant(advance: (ms: number) => void) {
     withoutCli: () => { directory = null },
     reject: () => { accepted = false },
     onWait: (fn: () => void) => { onWait = fn }, onFocus: (fn: () => void) => { onFocus = fn },
-    reopen: (run = 'run_lost') => (reopen ??= reopener(orca, async () => snapshot, async () => snapshot,
+    onRefresh: (fn: () => void) => { onRefresh = fn },
+    reopen: (run = 'run_lost') => (reopen ??= reopener(orca, async () => snapshot, async () => { onRefresh(); return snapshot },
       async ms => { advance(ms); onWait() }, directory))({ project: 'alpha', run }) }
 }
 
@@ -961,6 +971,37 @@ test('an unaccepted resume message is not sent again', () => dormant(async env =
   assert.equal(env.bytes().length, 1)
 }))
 
+test('a row that the fresh read brings as blocked is not woken', () => dormant(async env => {
+  env.onRefresh(() => { env.row.blocked = 'segundo_plano' })
+  await assert.rejects(env.reopen(), /segundo plano/)
+  assert.equal(env.bytes().length, 0)
+  assert.equal(env.sent.length, 0)
+}))
+
+test('a row that estado no longer lists is not woken while its tab sleeps', () => dormant(async env => {
+  env.onRefresh(() => { env.project.dormidas.length = 0 })
+  await assert.rejects(env.reopen(), /cambió desde la última lectura/)
+  assert.equal(env.bytes().length, 0)
+  assert.equal(env.sent.length, 0)
+}))
+
+test('a failed tab list logs the code Orca returned and nothing else', () => dormant(async env => {
+  env.cli.listError = 'runtime_unavailable'
+  env.save()
+  await assert.rejects(env.reopen(), /comprobar la pestaña/)
+  assert.ok(env.logs.at(-1)!.includes('"cause_code":"runtime_unavailable"'), env.logs.at(-1))
+  assert.ok(env.logs.every(line => !line.includes('private detail')))
+}))
+
+test('a rejected wake byte logs the code Orca returned', () => dormant(async env => {
+  env.cli.send = 'stale'
+  env.cli.after = null
+  env.save()
+  await assert.rejects(env.reopen(), /no aceptó/)
+  assert.ok(env.logs.at(-1)!.includes('"cause_code":"terminal_handle_stale"'), env.logs.at(-1))
+  assert.ok(env.logs.every(line => !line.includes('private detail')))
+}))
+
 // The fake clock starts before the worker activates: 30 s of startup are measured from there.
 async function startup(action: (env: Awaited<ReturnType<typeof setup>>, advance: (ms: number) => void,
   nextRead: () => Promise<void>) => Promise<void>) {
@@ -1040,7 +1081,7 @@ test('a paused job without a tab also makes the startup read provisional', () =>
 test('reabrir during the startup recheck creates nothing', () => startup(async (env, _advance, nextRead) => {
   await env.worker.request('pendientes')
   await nextRead()
-  await assert.rejects(env.reopen(), /No se pudo comprobar el estado del trabajo/)
+  await assert.rejects(env.reopen(), /El plugin recién arranca y está comprobando las pestañas\. Probá en unos segundos\./)
   assert.deepEqual(env.created, [])
 }))
 

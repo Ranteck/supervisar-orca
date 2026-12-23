@@ -1213,12 +1213,15 @@ function mountFreeHarness(options: { dryRun?: boolean } = {}) {
     open: true,
     mail: [alta, answer('msg_r1')] as Record<string, unknown>[],
     supervisor: 'waiting' as 'waiting' | 'working' | 'absent',
-    orq: 'done' as 'done' | 'working',
+    orq: 'done' as 'done' | 'working' | 'waiting',
     orqTerminal: 'term_orq' as string | null,
     dormidas: [] as { terminal: string; worktree: string }[],
     unsafe: false,
     estadoFails: false,
-    wake: 'ok' as 'ok' | 'rejected' | 'lost'
+    wake: 'ok' as 'ok' | 'rejected' | 'lost',
+    notice: 'ok' as 'ok' | 'lost',
+    questionTerminal: undefined as string | undefined,
+    permission: false
   }
   const sent: { to: string; subject: string; body: string }[] = []
   let lines: string[] = []
@@ -1228,8 +1231,8 @@ function mountFreeHarness(options: { dryRun?: boolean } = {}) {
     results: {
       'settings.get': { settings: options.dryRun ? {} : { dryRun: false } },
       'project.list': { projects: [{ id: 'alpha', name: 'alpha', kind: 'git', path: '/alpha', hostId: 'local' }], truncated: false },
-      'workspace.list': { workspaces: [{ id: 'ws', projectId: 'alpha', path: '/alpha', name: 'alpha', hostId: 'local',
-        kind: 'worktree', branch: 'main', status: { state: 'active', unread: false, terminalCount: 2, lastActivityAt: now } }], truncated: false },
+      'workspace.list': () => ({ workspaces: [{ id: 'ws', projectId: 'alpha', path: '/alpha', name: 'alpha', hostId: 'local',
+        kind: 'worktree', branch: 'main', status: { state: state.permission ? 'permission' : 'active', unread: false, terminalCount: 2, lastActivityAt: now } }], truncated: false }),
       'agents.list': () => ({ agents: tabs().map(terminalId => ({ terminalId, title: terminalId === 'term_sup' ? 'sup-alpha' : 'orq',
         agent: 'claude', state: terminalId === 'term_sup' ? state.supervisor : state.orq, stateStartedAt: now - 20 * minute })) }),
       'terminal.list': () => ({ terminals: tabs().map(id => ({ id })), truncated: false }),
@@ -1238,7 +1241,7 @@ function mountFreeHarness(options: { dryRun?: boolean } = {}) {
         if (wake) {
           const to = command.match(/run:(run_[a-z]+)/)?.[1] ?? ''
           sent.push({ to, subject: command.match(/vigía: [^\x27"]+/)?.[0] ?? '', body: command.match(/--body[\x27"\s]+([^\x27"]+)/)?.[1] ?? '' })
-          const outcome = to === 'run_orq' ? state.wake : 'ok'
+          const outcome = to === 'run_orq' ? state.wake : state.notice
           lines = outcome === 'rejected' ? [wake + '_END 1'] : outcome === 'lost' ? []
             : [...frameMarker(wake + '_0', { ok: true, result: { message: { id: 'msg_wake_' + sent.length } } }), wake + '_END 0']
           return { terminalId: 'term_wake' }
@@ -1251,7 +1254,8 @@ function mountFreeHarness(options: { dryRun?: boolean } = {}) {
         const marker = command.match(/SUPERVISAR_[0-9a-f]{32}/)?.[0]
         assert.ok(marker)
         lines = state.estadoFails ? [marker + '_0_END 126', marker + '_END 0'] : [...frameMarker(marker + '_0', {
-          questions: state.open ? [{ ...alpha.questions[0], msg_id: 'msg_question', run: 'run_orq', free_text: 'private answer' }] : [],
+          questions: state.open ? [{ ...alpha.questions[0], msg_id: 'msg_question', run: 'run_orq', free_text: 'private answer',
+            ...(state.questionTerminal && { terminal: state.questionTerminal }) }] : [],
           conflicts: [], caidos: [], vigia: { run: 'run_alpha', supervisor: 'term_sup' },
           ...(state.unsafe && { nivel: 'segundo-plano' }),
           dormidas: state.dormidas.map(row => ({ ...row, run: 'run_orq', msg_id: 'msg_alta', created_at: iso(now), session: 'session-1',
@@ -1528,6 +1532,134 @@ test('a startup read does not report a fallen orchestrator until the window is o
     for (let turn = 0; notices === 0 && turn < 100_000; turn++) await new Promise<void>(resolve => setImmediate(resolve))
     assert.equal(notices, 1)
     assert.equal(view.projects[0].caidos.length, 1)
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    clock.mock.restore()
+  }
+})
+
+freeTest('an orchestrator that woke with a new handle and sent no alta is still woken', async h => {
+  h.state.orqTerminal = 'term_new'
+  h.state.questionTerminal = 'term_new'
+  await h.pass(12)
+  assert.deepEqual(h.routes(), ['run_orq'])
+})
+
+const unsafeLines = (logs: string[], phase: string) =>
+  logs.filter(line => line.includes('"condition":"h","phase":"' + phase + '"') && line.includes('no_safe_target'))
+
+freeTest('a notice without a safe target is logged once', async h => {
+  h.state.orqTerminal = null
+  h.state.supervisor = 'working'
+  await h.pass(40)
+  assert.equal(unsafeLines(h.logs(), 'aviso').length, 1, JSON.stringify(h.logs()))
+  assert.deepEqual(h.sent, [])
+})
+
+freeTest('a wake without a safe target is logged once', async h => {
+  h.state.permission = true
+  await h.pass(40)
+  assert.equal(unsafeLines(h.logs(), 'despertar').length, 1, JSON.stringify(h.logs()))
+  assert.deepEqual(h.sent, [])
+})
+
+freeTest('an uncertain notice to the supervisor is not repeated', async h => {
+  h.state.orqTerminal = null
+  h.state.notice = 'lost'
+  await h.pass(10)
+  await advanceAndFlush(24_000)
+  await delay(250)
+  assert.deepEqual(h.routes(), ['run_alpha'])
+  await h.pass(30)
+  assert.deepEqual(h.routes(), ['run_alpha'])
+})
+
+test('free text: an expired wait and an unattended answer of one run wake it once in the same read', async () => {
+  const h = mountFreeHarness()
+  try {
+    const at = Date.now()
+    h.state.orq = 'waiting'
+    h.state.mail = [h.state.mail[0], h.answer('msg_r1', at - 30 * minute),
+      { ...h.answer('msg_r9', at - 10 * minute, false), thread: 'msg_other' }]
+    await h.mount()
+    for (let turn = 0; h.sent.length === 0 && turn < 20; turn += 1) await advanceAndFlush(1_000)
+    assert.deepEqual(h.sent.map(msg => msg.subject), ['vigía: espera vencida'])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('read failures with no known supervisor ask for no rereading', async () => {
+  const { readRetryAt, vigilar } = await import('../src/vigia-worker.ts')
+  const orca = { log: () => {}, host: { async call(method: string) {
+    return method === 'storage.keys' ? { keys: [] } : {}
+  } } } as unknown as OrcaWorkerApi
+  const source = (reads: object[]) => ({ view: { projects: [] }, settings: {}, watched: [], projects: [], mail: [],
+    complete: false, known: ['alpha'], reads }) as unknown as Parameters<typeof vigilar>[1]
+  await vigilar(orca, source([{ project: 'alpha', read: 'estado', failure: { operation: 'estado', code: 'x' } }]),
+    new Set(), () => true, 'id')
+  assert.equal(readRetryAt(orca), Infinity)
+})
+
+test('a provisional read keeps a stored fallen mark and the notice is not repeated', async () => {
+  let now = 0
+  const clock = mock.method(performance, 'now', () => now)
+  mock.timers.enable({ apis: ['setTimeout'] })
+  let lines: string[] = []
+  let notices = 0
+  const lost = { run: 'run_lost', msg_id: 'msg_lost', created_at: '2026-12-22T00:00:00Z', session: 'session-1',
+    profile: 'claude', worktree: '/alpha/lost', status: 'inactive', intent: alpha.caidos[0].intent, questions: [] }
+  const frame = (key: string, data: unknown) => [...frameMarker(key, data)]
+  const host = mockHost({
+    capabilities: ['workspace:read', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own'],
+    results: {
+      'settings.get': { settings: { dryRun: false } },
+      'project.list': { projects: [{ id: 'alpha', name: 'alpha', kind: 'git', path: '/alpha', hostId: 'local' }], truncated: false },
+      'workspace.list': { workspaces: [{ id: 'ws', projectId: 'alpha', path: '/alpha', name: 'alpha',
+        hostId: 'local', kind: 'worktree', branch: 'main', status: { state: 'active', unread: false, terminalCount: 1, lastActivityAt: 0 } }], truncated: false },
+      'agents.list': { agents: [{ terminalId: 'term_sup', title: 'sup-alpha', agent: 'claude', state: 'waiting', stateStartedAt: 0 }] },
+      'terminal.create': ({ command }: { command: string }) => {
+        const wake = command.match(/VIGIA_[0-9a-f]{32}/)?.[0]
+        const inbox = command.match(/SUPERVISAR_MAIL_[0-9a-f]{32}/)?.[0]
+        if (wake) {
+          notices++
+          lines = [wake + '_END 0']
+        } else if (inbox) {
+          lines = [...frameMarker(inbox + '_0', []), inbox + '_END 0']
+        } else {
+          const marker = command.match(/SUPERVISAR_[0-9a-f]{32}/)![0]
+          lines = [...frame(marker + '_0', { questions: [], conflicts: [], vigia: { run: 'run_alpha', supervisor: 'term_sup' },
+            caidos: [lost] }), marker + '_END 0']
+        }
+        return { terminalId: 'term_read' }
+      },
+      'terminal.read': () => ({ lines, truncated: false }),
+      'terminal.close': { closed: true },
+      'workspace.readContext': { workspaceId: 'other', branch: 'main', displayName: 'other', terminals: [] },
+      'terminal.list': { terminals: [{ id: 'term_sup' }], truncated: false }
+    }
+  })
+  let worker = await mountWorker(main, { host })
+  const marks = () => Object.keys(host.data().storage).filter(key => key.startsWith('vigia:["f"')).length
+  const recheck = async () => {
+    now += 31_000
+    mock.timers.tick(15_000)
+    await worker.request('pendientes')
+    for (let turn = 0; turn < 2_000; turn++) await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  try {
+    await worker.request('pendientes')
+    await recheck()
+    assert.equal(notices, 1)
+    assert.equal(marks(), 1)
+    await worker.deactivate()
+    worker = await mountWorker(main, { host })
+    const view = await worker.request('pendientes') as { checking?: boolean }
+    assert.equal(view.checking, true)
+    assert.equal(marks(), 1)
+    await recheck()
+    assert.equal(notices, 1)
   } finally {
     await worker.deactivate()
     mock.timers.reset()

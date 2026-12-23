@@ -33,7 +33,7 @@ export type Project = {
   questions: readonly { id: string; run: string }[]
   caidos: readonly Fallen[]
   /** Open questions answered with free text; kept apart so `a` never counts them. */
-  libres?: readonly { id: string; run: string }[]
+  libres?: readonly { id: string; run: string; terminal?: string }[]
   dormidas?: readonly Pick<Dormant, 'run' | 'terminal' | 'blocked'>[]
 }
 
@@ -135,7 +135,8 @@ export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[
         row.at > last.at || (row.at === last.at && row.id > last.id) ? row : last)
       const answeredAt = newest.createdAt ?? newest.at
       const dormant = project.dormidas?.find(row => row.run === question.run)
-      const handle = [altas.find(row => row.run === question.run)?.from, dormant?.terminal]
+      // The question's tab covers a woken orchestrator that has not registered its new handle.
+      const handle = [altas.find(row => row.run === question.run)?.from, dormant?.terminal, question.terminal]
         .find(terminal => terminal !== undefined && agents.has(terminal))
       const agent = handle === undefined ? undefined : agents.get(handle)!
       const due = !agent ? answeredAt + thresholdMs

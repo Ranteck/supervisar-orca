@@ -178,3 +178,9 @@ test('condition h follows a dormant tab to its new handle and has no target with
   const blocked = [{ run: 'run_orq', terminal: 'term_orq', blocked: 'segundo_plano' as const }]
   assert.equal(onlyH(freeSnapshot({ dormidas: blocked }))[0].target, '')
 })
+
+test('condition h finds the orchestrator by the tab estado reports on the question', () => {
+  const libres = [{ id: 'msg_q', run: 'run_orq', terminal: 'term_new' }]
+  const awake: Agent = { terminalId: 'term_new', title: 'orq', state: 'done', stateStartedAt: 0 }
+  assert.equal(onlyH(freeSnapshot({ agents: [sup, awake], libres }))[0].target, 'term_new')
+})
