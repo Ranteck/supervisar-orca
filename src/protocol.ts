@@ -118,7 +118,7 @@ declare module 'orca' {
     pendientes: { input: { refresh?: boolean }; output: Snapshot }
     responder: { input: ReplyInput; output: { ok: true } | { ok: false; uncertain: true; message: string } | { ok: false; answered: true; message: string } }
     'ir-a-pestana': { input: { terminal: string }; output: { focused: boolean } }
-    reabrir: { input: { project: string; run: string }; output: { opened: boolean; focused: boolean } }
+    reabrir: { input: { project: string; run: string }; output: { opened: boolean; focused: boolean; notified?: false } }
   }
   interface PluginPanelEvents {
     'pendientes.changed': { ok: boolean }

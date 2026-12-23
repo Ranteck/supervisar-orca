@@ -3,7 +3,8 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { directoryExists, identifier, quote, record, reopenBlocked, SourceError, unsafeReopen } from './fuentes'
 import type { Fallen, Snapshot } from './protocol'
 
-type Result = { opened: boolean; focused: boolean }
+type Result = { opened: boolean; focused: boolean; notified?: false }
+type Wait = (ms: number) => Promise<void>
 
 const blockedMessages = {
   segundo_plano: 'El proyecto está en segundo plano y este trabajo tiene que correr aislado. Pedile al supervisor que lo retome.',
@@ -40,7 +41,63 @@ function hostCode(cause: unknown) {
   return cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined
 }
 
-export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, refresh: () => Promise<Snapshot>) {
+// Reading a sleeping tab wakes it, and Orca gives it a new terminal id. Undefined means: create the tab.
+async function wake(orca: OrcaWorkerApi, wait: Wait, workspaceId: string, title: string, session: string, step: (operation: string) => void) {
+  step('terminal.list')
+  const listed = await orca.host.call('terminal.list', { workspaceId })
+  if (listed.truncated) throw new SourceError('terminal.list', 'truncated', 'No se pudieron listar todas las pestañas del workspace.')
+  step('agents.list')
+  const before = (await orca.host.call('agents.list', { workspaceId })).agents
+  const candidates = listed.terminals.filter(terminal => terminal.title === title &&
+    !before.some(agent => agent.terminalId === terminal.id && agent.sessionId && agent.sessionId !== session))
+  if (!candidates.length) return undefined
+  if (candidates.length > 1) throw new SourceError('buscar pestaña', 'several_tabs', 'Hay varias pestañas de este trabajo en Orca. Cerrá las que sobran y tocá de nuevo.')
+  const notReturned = (operation: string, code: string, cause?: unknown) => new SourceError(operation, code,
+    'La pestaña de este trabajo sigue en Orca, pero no volvió. Cerrala en Orca y tocá de nuevo.', cause)
+  step('terminal.read')
+  try {
+    await orca.host.call('terminal.read', { terminalId: candidates[0].id })
+  } catch (cause) {
+    throw notReturned('terminal.read', 'wake_failed', cause)
+  }
+  step('agents.list')
+  for (let second = 0; second < 30; second++) {
+    await wait(1000)
+    const { agents } = await orca.host.call('agents.list', { workspaceId })
+    const woken = agents.find(agent => agent.sessionId === session && agent.terminalId)?.terminalId
+    if (woken) return woken
+    // The tab came back running something else: leave it alone.
+    if (agents.some(agent => agent.title === title && agent.sessionId && agent.sessionId !== session &&
+        !before.some(old => old.sessionId === agent.sessionId))) return undefined
+  }
+  throw notReturned('agents.list', 'wake_timeout')
+}
+
+// Types the message once, and only into a tab Orca shows as active: sendText refuses any other.
+async function resume(orca: OrcaWorkerApi, wait: Wait, terminalId: string, message: string):
+    Promise<{ focused: boolean; failure?: { operation: string; code: string } }> {
+  let operation = 'terminal.focus'
+  let focused = false
+  const failed = (code: string) => ({ focused, failure: { operation, code } })
+  try {
+    ;({ focused } = await orca.host.call('terminal.focus', { terminalId }))
+    if (!focused) return failed('not_focused')
+    operation = 'workspace.readContext'
+    for (let attempt = 0; ; attempt++) {
+      const context = await orca.host.call('workspace.readContext', {})
+      if (context?.terminals.some(terminal => terminal.id === terminalId)) break
+      if (attempt === 50) return failed('workspace_not_active')
+      await wait(100)
+    }
+    operation = 'terminal.sendText'
+    const { accepted } = await orca.host.call('terminal.sendText', { terminalId, text: message, enter: true })
+    return accepted ? { focused } : failed('not_accepted')
+  } catch (cause) {
+    return failed(hostCode(cause) ?? 'host_call_failed')
+  }
+}
+
+export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, refresh: () => Promise<Snapshot>, wait: Wait) {
   const pending = new Map<string, Promise<Result>>()
   const sessions = new Map<string, Promise<Result>>()
   const remembered = new Map<string, { workspaceId: string; terminalId: string; createdAt: number }>()
@@ -55,6 +112,8 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
     let opened = false
     let focused = false
     let fallback_directory = false
+    let woke = false
+    let notified = false
     try {
       const fallen = findFallen(await current(), project, run) ?? rows.get(key)
       if (!fallen) throw noLongerFallen()
@@ -115,6 +174,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
         }
 
         let terminalId = await liveTerminal()
+        let message = ''
         if (!terminalId) {
           operation = 'leer estado'
           const fresh = findFallen(await refresh(), project, run)
@@ -132,33 +192,45 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
             if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'Orca no tiene la carpeta del trabajo entre sus workspaces. Pedile al supervisor que lo retome.')
             const slug = fresh.intent === 'intent/intent.md' ? local.name
               : fresh.intent.replace(/^intent\//, '').replace(/\/intent\.md$/, '').replaceAll('/', '-')
-            let message = 'El usuario reabrió tu pestaña desde el panel. Corré `orca orchestration run-use --id ' + run +
+            message = 'El usuario reabrió tu pestaña desde el panel. Corré `orca orchestration run-use --id ' + run +
               '`, cargá `supervisar`, leé los mensajes sin leer, mandá el alta de nuevo y seguí con lo pendiente.'
             if (fallback_directory) message += ' Tu carpeta ' + fresh.worktree + ' ya no está disponible: estás en la principal del proyecto.'
-            const command = [profile, '--resume', session, '--effort', fresh.effort, '--autocompact', '500k', '--', message].map(quote).join(' ')
-            operation = 'terminal.create'
-            try {
-              ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId: workspace.id, title: 'orq-' + slug, command }))
-            } catch (cause) {
-              const error = new SourceError(operation, 'creation_unconfirmed', 'Orca no confirmó la apertura. Mirá si se abrió antes de reintentar.', cause)
-              unconfirmed.set(session, { at: Date.now(), error })
-              throw error
+            const title = 'orq-' + slug
+            terminalId = await wake(orca, wait, workspace.id, title, session, step => { operation = step })
+            woke = Boolean(terminalId)
+            if (!terminalId) {
+              const command = [profile, '--resume', session, '--effort', fresh.effort, '--autocompact', '500k', '--', message].map(quote).join(' ')
+              operation = 'terminal.create'
+              try {
+                ;({ terminalId } = await orca.host.call('terminal.create', { workspaceId: workspace.id, title, command }))
+              } catch (cause) {
+                const error = new SourceError(operation, 'creation_unconfirmed', 'Orca no confirmó la apertura. Mirá si se abrió antes de reintentar.', cause)
+                unconfirmed.set(session, { at: Date.now(), error })
+                throw error
+              }
+              opened = true
+              remembered.set(session, { workspaceId: workspace.id, terminalId, createdAt: Date.now() })
             }
-            opened = true
-            remembered.set(session, { workspaceId: workspace.id, terminalId, createdAt: Date.now() })
           }
         }
-        operation = 'terminal.focus'
-        let focusCode = 'not_focused'
-        try {
-          ;({ focused } = await orca.host.call('terminal.focus', { terminalId }))
-        } catch (cause) {
-          if (!opened) throw cause
-          focusCode = hostCode(cause) ?? 'host_call_failed'
+        let failure: { operation: string; code: string } | undefined
+        if (woke) {
+          ;({ focused, failure } = await resume(orca, wait, terminalId, message))
+          notified = !failure
+        } else {
+          operation = 'terminal.focus'
+          let focusCode = 'not_focused'
+          try {
+            ;({ focused } = await orca.host.call('terminal.focus', { terminalId }))
+          } catch (cause) {
+            if (!opened) throw cause
+            focusCode = hostCode(cause) ?? 'host_call_failed'
+          }
+          if (!focused) failure = { operation, code: focusCode }
         }
-        orca.log(JSON.stringify({ event: 'panel.reopen', id, run, outcome: focused ? 'success' : 'degraded', opened, focused, fallback_directory,
-          ...(!focused && { operation, code: focusCode }) }))
-        return { opened, focused }
+        orca.log(JSON.stringify({ event: 'panel.reopen', id, run, outcome: failure ? 'degraded' : 'success', opened, focused, woke, notified,
+          fallback_directory, ...failure }))
+        return { opened, focused, ...(woke && !notified && { notified: false as const }) }
       })
       sessions.set(session, work)
       queue = work.catch(() => undefined) // The caller reports the error below.
@@ -171,9 +243,9 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
       const error = cause instanceof SourceError ? cause : new SourceError(operation,
         hostCode(cause) ?? 'host_call_failed',
         operation.endsWith('.list') ? 'No se pudo listar el estado de Orca.' : operation === 'terminal.focus' ? 'No se pudo ir a la pestaña.' : 'No se pudo reabrir la pestaña.', cause)
-      orca.log(JSON.stringify({ event: 'panel.reopen', id, run, outcome: 'error', opened, focused, fallback_directory,
-        operation: error.operation, code: error.code,
-        ...(error.code === 'creation_unconfirmed' && hostCode(error.cause) && { cause_code: hostCode(error.cause) }) }))
+      orca.log(JSON.stringify({ event: 'panel.reopen', id, run, outcome: 'error', opened, focused, woke, notified,
+        fallback_directory, operation: error.operation, code: error.code,
+        ...((error.code === 'creation_unconfirmed' || error.code === 'wake_failed') && hostCode(error.cause) && { cause_code: hostCode(error.cause) }) }))
       throw error
     }
   }

@@ -3703,3 +3703,32 @@ test('a blocked suspended job cannot be pressed and keeps its state when the gro
     assert.equal(ui.find({ type: 'Text', text: suspendedHint }), null)
   } finally { ui.unmount() }
 })
+
+for (const [focused, text] of [
+  [true, 'La pestaña volvió, pero no se confirmó el mensaje para que retome. Fijate si lo recibió; si no, escribile «seguí».'],
+  [false, 'La pestaña volvió, pero no se pudo ir a ella ni pedirle que retome. Buscala en Orca y escribile «seguí».']
+] as const) {
+  for (const group of ['caidos', 'suspendidos'] as const) {
+    test('an unconfirmed resume message stays above the list once the ' + group + ' row is gone, focused ' + focused, async () => {
+      let gone = false
+      const host = mockHost({ requests: {
+        pendientes: () => ({ incomplete: false, complete: true, projects: [{
+          ...empty, id: 'alpha', name: 'alpha', [group]: gone ? [] : [makeFallen('run_nap')]
+        }] }),
+        reabrir: () => { gone = focused; return { opened: false, focused, notified: false } }
+      } })
+      const ui = await mount(panel, { host })
+      try {
+        await ui.toggle({ type: 'Collapsible', label: (group === 'caidos' ? 'Pestaña cerrada' : 'Suspendido') + ' · 1' })
+        await ui.press({ type: 'ListItem', text: /run_nap/ })
+        await ui.post('pendientes.changed', { ok: true })
+        const callout = ui.find({ type: 'Callout', text: /La pestaña volvió/ })
+        assert.ok(callout?.text.includes(text))
+        assert.equal(callout.props.tone, 'warning')
+        assert.ok(!ui.find({ type: 'Text', text: /pero no se pudo ir a ella\. Tocá de nuevo/ }))
+        const request = host.callsOf('plugin.request').find((call: any) => call.name === 'reabrir') as { timeoutMs?: number }
+        assert.equal(request.timeoutMs, 90_000)
+      } finally { ui.unmount() }
+    })
+  }
+}

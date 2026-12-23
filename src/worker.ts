@@ -133,7 +133,8 @@ function validateChannelsInput(input: unknown): ChannelsInput {
 export default function activate(
   orca: OrcaWorkerApi,
   estadoPath = fileURLToPath(new URL('../scripts/estado', import.meta.url)),
-  stateDir = defaultStateDir()
+  stateDir = defaultStateDir(),
+  wait = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms) })
 ) {
   let started = -Infinity
   let stopped = false
@@ -628,7 +629,7 @@ export default function activate(
     () => {
       clearTimeout(timer)
       return inflight ?? read()
-    })
+    }, wait)
   orca.panels.handle('reabrir', async input => {
     try {
       const result = await reopen(input)
@@ -648,7 +649,7 @@ export default function activate(
     } catch (cause) {
       if (cause instanceof SourceError && cause.code === 'invalid_input') {
         orca.log(JSON.stringify({ event: 'panel.reopen', id: randomUUID(), run: null, outcome: 'rejected',
-          opened: false, focused: false, fallback_directory: false, operation: cause.operation, code: cause.code }))
+          opened: false, focused: false, woke: false, notified: false, fallback_directory: false, operation: cause.operation, code: cause.code }))
         throw new PanelError('invalid_params', cause.message, cause.code, cause.operation, cause)
       }
       throw toPanelError(cause, 'reabrir trabajo', 'No se pudo reabrir la pestaña.')

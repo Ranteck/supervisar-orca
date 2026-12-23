@@ -659,9 +659,16 @@ async function reopenFallen(project: ProjectView, item: PanelFallen) {
   openingFallen.add(key)
   update(fallenStates, previous => ({ ...previous, [key]: { opening: true } }))
   try {
-    const result = await plugin.request('reabrir', { project: project.id, run: item.run })
+    // Waking a sleeping tab can take longer than the default request timeout.
+    const result = await plugin.request('reabrir', { project: project.id, run: item.run }, { timeoutMs: 90_000 })
+    // Above the list, not on the row: the row leaves once the session is back.
+    if (result.notified === false) {
+      set(notice, { title: 'Falta pedirle que retome', tone: 'warning', text: result.focused
+        ? 'La pestaña volvió, pero no se confirmó el mensaje para que retome. Fijate si lo recibió; si no, escribile «seguí».'
+        : 'La pestaña volvió, pero no se pudo ir a ella ni pedirle que retome. Buscala en Orca y escribile «seguí».' })
+    }
     if (!(key in read(fallenStates))) return
-    if (!result.focused) {
+    if (!result.focused && result.notified !== false) {
       const info = result.opened
         ? 'Se abrió la pestaña, pero no se pudo ir a ella. Tocá de nuevo para ir.'
         : 'La pestaña ya estaba abierta, pero no se pudo ir a ella. Tocá de nuevo para ir.'
