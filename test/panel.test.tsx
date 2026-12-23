@@ -3819,3 +3819,120 @@ test('a suspended row keeps Abriendo… through a refresh and then shows its fai
     ui.unmount()
   }
 })
+
+const goNew = { type: 'Button', text: 'Ir a la nueva' }
+const oldKey = JSON.stringify(['alpha', first.msg_id])
+const newKey = JSON.stringify(['alpha', 'msg_new'])
+const replacedCallout = { type: 'Callout', text: /La reemplazó otra pregunta/ }
+const replacement = { ...first, msg_id: 'msg_new', question: '¿Importamos todo?', replaces: [first.msg_id] }
+const answerBox = { type: 'Input', label: 'Respuesta' }
+
+async function replacing(persisted?: { plugin: Record<string, unknown> }) {
+  const calls: ReplyInput[] = []
+  const state: { questions: (typeof first)[]; other: (typeof first)[]; answered: boolean } =
+    { questions: [first], other: [], answered: false }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [
+      { ...alpha, questions: state.questions, conflicts: [], caidos: [] }, { ...beta, questions: state.other }
+    ] }),
+    responder: (input: ReplyInput) => {
+      calls.push(input)
+      return state.answered ? { ok: false, answered: true, message: 'Ya estaba cerrada.' } : { ok: true }
+    }
+  } }), persisted })
+  const read = async (questions: (typeof first)[], other: (typeof first)[] = []) => {
+    state.questions = questions
+    state.other = other
+    await ui.post('pendientes.changed', { ok: true })
+  }
+  const drafts = () => (ui.persisted.plugin.drafts ?? {}) as Record<string, string>
+  return { ui, calls, state, read, drafts }
+}
+
+for (const draft of ['Mi borrador', '']) {
+  test('a replaced question offers the new one, draft: ' + Boolean(draft), async () => {
+    const { ui, calls, read, drafts } = await replacing()
+    try {
+      await ui.press(firstRow)
+      if (draft) await ui.type(answerBox, draft)
+      await read([replacement])
+      assert.ok(ui.find(replacedCallout))
+      await ui.press(goNew)
+      assert.ok(ui.find({ type: 'Heading', text: replacement.question }))
+      assert.equal(ui.valueOf(answerBox), draft)
+      assert.equal(ui.find(replacedCallout), null)
+      assert.equal(ui.find(goNew), null)
+      assert.equal(drafts()[oldKey], undefined)
+      assert.deepEqual(calls, [])
+    } finally { ui.unmount() }
+  })
+}
+
+test('going to a replacement with its own draft keeps it and leaves the old text in sight', async () => {
+  const { ui, calls, read, drafts } = await replacing({ plugin: { drafts: { [newKey]: 'Lo nuevo' } } })
+  try {
+    await ui.press(firstRow)
+    await ui.type(answerBox, 'Mi borrador')
+    await read([replacement])
+    await ui.press(goNew)
+    assert.equal(ui.valueOf(answerBox), 'Lo nuevo')
+    assert.ok(ui.find({ type: 'Callout', text: /La reemplazó otra pregunta.*Mi borrador/ }))
+    assert.equal(drafts()[newKey], 'Lo nuevo')
+    assert.equal(drafts()[oldKey], 'Mi borrador')
+    assert.deepEqual(calls, [])
+  } finally { ui.unmount() }
+})
+
+test('a rejected send gets the button once the read brings the replacement', async () => {
+  const { ui, calls, state, read } = await replacing()
+  try {
+    await ui.press(firstRow)
+    await ui.type(answerBox, 'Mi borrador')
+    state.answered = true
+    await ui.press({ type: 'Button', text: 'Enviar' })
+    assert.ok(ui.find({ type: 'Callout', text: /Se cerró en otro lado.*Mi borrador/ }))
+    assert.equal(ui.find(goNew), null)
+    await read([replacement])
+    assert.ok(ui.find(replacedCallout))
+    await ui.press(goNew)
+    assert.equal(ui.valueOf(answerBox), 'Mi borrador')
+    assert.equal(calls.length, 1)
+  } finally { ui.unmount() }
+})
+
+test('the button follows a chain of replacements and goes away with the last one', async () => {
+  const { ui, calls, read } = await replacing()
+  const last = { ...first, msg_id: 'msg_last', question: '¿Importamos o no?', replaces: [first.msg_id, 'msg_new'] }
+  try {
+    await ui.press(firstRow)
+    await ui.type(answerBox, 'Mi borrador')
+    await read([replacement])
+    await read([last])
+    await ui.press(goNew)
+    assert.ok(ui.find({ type: 'Heading', text: last.question }))
+    assert.equal(ui.valueOf(answerBox), 'Mi borrador')
+    assert.deepEqual(calls, [])
+  } finally { ui.unmount() }
+})
+
+for (const gone of ['closed', 'other project', 'old estado']) {
+  test('no button to a replacement: ' + gone, async () => {
+    const { ui, calls, read } = await replacing()
+    try {
+      await ui.press(firstRow)
+      await ui.type(answerBox, 'Mi borrador')
+      if (gone === 'closed') {
+        await read([replacement])
+        await read([])
+      } else if (gone === 'other project') await read([], [replacement])
+      else {
+        // An older estado omits the field; the host rejects an explicit undefined.
+        const { replaces: _, ...bare } = replacement
+        await read([bare as typeof first])
+      }
+      assert.ok(ui.find({ type: 'Callout', text: /Se cerró en otro lado.*Mi borrador/ }))
+      assert.equal(ui.find(goNew), null)
+      assert.deepEqual(calls, [])
+    } finally { ui.unmount() }
+  })
+}

@@ -86,7 +86,8 @@ def read_project(root, marker):
         if not code:
             report = json.loads(result.stdout)
             question_fields = ("msg_id", "orchestrator", "created_at", "question", "options",
-                               "options_text", "recommended", "context", "terminal", "run", "summary", "free_text")
+                               "options_text", "recommended", "context", "terminal", "run", "summary", "free_text",
+                               "replaces")
 
             def project_questions(rows, extra=()):
                 if not isinstance(rows, list):
@@ -506,6 +507,8 @@ function question(row: Record<string, unknown>): Question {
     question: string(row.question),
     summary: row.summary === undefined ? '' : string(row.summary),
     ...(row.free_text !== undefined && { free_text: string(row.free_text) }),
+    // Installed estado versions predating replacements omit the field.
+    ...(row.replaces !== undefined && { replaces: list(row.replaces).map(id => identifier(id, /^msg_/)) }),
     options,
     options_text: string(row.options_text),
     recommended,

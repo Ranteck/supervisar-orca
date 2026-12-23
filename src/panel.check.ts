@@ -130,6 +130,24 @@ export default defineCheck({
   'caido-bloqueado': { requests: { pendientes: snapshot(project('alpha', { caidos: [caidoBloqueado] })) } },
   'suspendido-reabrir': { requests: { pendientes: snapshot(project('alpha', { suspendidos: [caido] })) } },
   'suspendido-bloqueado': { requests: { pendientes: snapshot(project('alpha', { suspendidos: [caidoBloqueado] })) } },
+  'reemplazada': {
+    requests: {
+      pendientes: snapshot(project('alpha', {
+        questions: [question('msg_nueva', { replaces: ['msg_cerrada'] })]
+      }))
+    },
+    persisted: {
+      plugin: {
+        closedNotices: [{
+          id: entryId('alpha', 'msg_cerrada'),
+          text: 'La pregunta de orq-deploy ya no está en la cola. Tu borrador no se envió: «Esperemos a que termine el build»'
+        }],
+        drafts: {
+          [entryId('alpha', 'msg_cerrada')]: 'Esperemos a que termine el build'
+        }
+      }
+    }
+  },
   'cerrada-afuera': {
     requests: { pendientes: lista },
     persisted: {

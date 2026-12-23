@@ -59,6 +59,7 @@ const unresumed = atom<Unresumed[]>('unresumed', [], { persist: 'plugin' })
 function dropUnresumed(id: string) {
   update(unresumed, previous => previous.filter(item => item.id !== id))
 }
+// `id` is the gone question's entry id and `drafts[id]` its unsent text.
 type ClosedNotice = { id: string; text: string }
 // Persisted so closed-elsewhere warnings keep their drafts across panel remounts; panel.check.ts seeds it.
 const closedNotices = atom<ClosedNotice[]>('closedNotices', [], { persist: 'plugin' })
@@ -122,8 +123,9 @@ async function refresh(signal: AbortSignal, requested = false) {
           const subject = prevEntry
             ? `La pregunta de ${prevEntry.item.orchestrator}`
             : 'La pregunta que tenías abierta'
-          if (draft.trim()) {
-            const text = `${subject} ya no está en la cola. Tu borrador no se envió: «${draft}»`
+          // A replaced question keeps its notice even without a draft, to offer the new one.
+          if (draft.trim() || replacementOf(selectedId, entries)) {
+            const text = `${subject} ya no está en la cola.` + (draft.trim() ? ` Tu borrador no se envió: «${draft}»` : '')
             update(closedNotices, previous => [...previous.filter(item => item.id !== selectedId), { id: selectedId, text }])
           } else {
             // Clear any stale warning from an earlier disappearance and any whitespace-only draft.
@@ -235,6 +237,23 @@ function dismissClosedNotice(id: string) {
     delete next[id]
     return next
   })
+}
+
+// Looked up on every draw: the replacement can arrive late, close or be replaced itself.
+function replacementOf(id: string, entries: Entry[]) {
+  return entries.find(entry => entry.item.replaces?.some(old => JSON.stringify([entry.project.id, old]) === id))
+}
+
+// Carries the unsent text over without sending it; a draft already on the new question wins and the notice stays.
+function goToReplacement(id: string) {
+  const next = replacementOf(id, openEntries())
+  if (!next) return
+  const text = read(drafts)[id] ?? ''
+  if (!text.trim() || !(read(drafts)[next.id] ?? '').trim()) {
+    if (text.trim()) update(drafts, previous => ({ ...previous, [next.id]: text }))
+    dismissClosedNotice(id)
+  }
+  go(next.id)
 }
 
 function changeForm(id: string, patch: ReplyForm) {
@@ -460,16 +479,19 @@ function UnresumedNotices() {
 }
 
 function ClosedNotices() {
-  return <>{read(closedNotices).map(item =>
-    <Callout key={item.id} tone="warning" title="Se cerró en otro lado">
+  const entries = openEntries()
+  return <>{read(closedNotices).map(item => {
+    const replaced = Boolean(replacementOf(item.id, entries))
+    return <Callout key={item.id} tone="warning" title={replaced ? 'La reemplazó otra pregunta' : 'Se cerró en otro lado'}>
       <Stack gap="xs">
         <Text>{item.text}</Text>
-        <Row justify="end">
+        <Row justify="end" gap="xs" wrap>
           <Button size="sm" variant="ghost" onPress={() => dismissClosedNotice(item.id)}>Cerrar</Button>
+          {replaced && <Button size="sm" onPress={() => goToReplacement(item.id)}>Ir a la nueva</Button>}
         </Row>
       </Stack>
     </Callout>
-  )}</>
+  })}</>
 }
 
 const botStates: Record<BotStatus['pending'][number]['state'], { label: string; detail: string }> = {

@@ -10,6 +10,7 @@ export type Question = {
   context: string
   terminal: string | null
   free_text?: string
+  replaces?: string[]
 }
 
 export type ReplyInput = { project: string; msg_id: string; action: 'reply' | 'resuelta'; body?: string }

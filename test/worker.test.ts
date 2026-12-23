@@ -798,6 +798,27 @@ test('rejects a non-string free-text reply at the report boundary', async () => 
   }
 })
 
+test('passes the replaced ids through and rejects malformed ones', async () => {
+  const env = setupPanelEnv()
+  const [question] = fixture.alpha.questions
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+    ...fixture.alpha, questions: [
+      { ...question, msg_id: 'msg_new', replaces: ['msg_old', 'msg_older'] },
+      { ...question, msg_id: 'msg_bad', replaces: ['not an id'] }
+    ]
+  }))
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await worker.request('pendientes')
+    assert.deepEqual(view.projects[0].questions.map(item => [item.msg_id, item.replaces]),
+      [['msg_new', ['msg_old', 'msg_older']]])
+    assert.ok(worker.logs.some(line => line.includes('invalid_question')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
 test('discards malformed question and conflict rows and reports their codes', async () => {
   const env = setupPanelEnv()
   const hiddenText = 'private invalid row text'
