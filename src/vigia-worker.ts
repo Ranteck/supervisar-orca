@@ -140,10 +140,10 @@ export function updateQuestionsStatus(orca: OrcaWorkerApi, view: Source['view'],
   })
 }
 
-/** When to read again while some failed read has no delivered notice. */
+/** When to read again while some failed read has no delivered or logged notice. */
 export function readRetryAt(orca: OrcaWorkerApi): number {
   const pending = [...watches.get(orca)?.values() ?? []]
-    .some(watch => [...watch.failures.values()].some(failure => !failure.told))
+    .some(watch => [...watch.failures.values()].some(failure => !failure.told && !failure.logged))
   return pending ? Date.now() + heartbeatRetryMs : Infinity
 }
 
@@ -181,6 +181,8 @@ async function notifyFailedReads(
   let scanned: Scanned | undefined
   for (const [project, { supervisor, failures }] of memory) {
     for (const [read, failure] of failures) {
+      // Once log-only is off the logged notice is owed again, rereads included.
+      if (!dryRun) failure.logged = false
       if (failure.count < failedReadsBeforeNotice || failure.told) continue
       const key = keyOf(project, read)
       if (stored.has(key)) {

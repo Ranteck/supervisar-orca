@@ -1292,12 +1292,11 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
   view.incomplete = truncated || workspaceTruncated
   const watched = workspaces.filter(w => w.hostId === 'local' && local.some(p => p.id === w.projectId))
   const unreadable = new Set<string>()
-  const known = local.map(project => project.id)
   const reads: ProjectRead[] = []
   if (!local.length) {
     const complete = !view.incomplete
     view.complete = complete
-    return { view, settings, watched, workspaceId: workspace?.id, unreadable, projects: [], mail: [], complete, known, reads }
+    return { view, settings, watched, workspaceId: workspace?.id, unreadable, projects: [], mail: [], complete, known: [], reads }
   }
   const watch = watched.length > 0
 
@@ -1311,6 +1310,8 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
     }
   })()
   const projects: Omit<Project, 'agents'>[] = []
+  // Projects that can still be read; the watcher forgets the failures of the rest.
+  const known: string[] = []
   view.projects = local.flatMap((project, index): ProjectView[] => {
     const result = batch.results.get(index)
     if (result === 'missing-directory') {
@@ -1318,6 +1319,7 @@ export async function snapshot(orca: OrcaWorkerApi, failures: SourceIssue[], ski
       return []
     }
     if (result === null) return []
+    known.push(project.id)
     const row = { id: project.id, name: project.name, questions: [], conflicts: [], caidos: [], suspendidos: [] }
     const outcome = result ?? batch.missing
     if (outcome instanceof SourceError) {

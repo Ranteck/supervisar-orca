@@ -893,7 +893,7 @@ else:
 // --- REQ-19: the watcher cannot read ---
 
 const notReadable = 'vigía: no puedo leer'
-type Failure = 'ok' | 'fail' | 'missing'
+type Failure = 'ok' | 'fail' | 'missing' | 'skip' | 'missing-directory'
 
 async function withReads(run: (h: ReturnType<typeof mountReadHarness>) => Promise<void>, options: { dryRun?: boolean } = {}) {
   const h = mountReadHarness(options)
@@ -916,6 +916,7 @@ function mountReadHarness({ dryRun = false }) {
     estado: {} as Record<string, Failure | 126 | 125>,
     estadoBatch: false,
     mail: false,
+    dryRun,
     listFails: false,
     projects: names,
     supervisor: 'waiting' as 'waiting' | 'working' | 'absent',
@@ -926,7 +927,7 @@ function mountReadHarness({ dryRun = false }) {
   const host = mockHost({
     capabilities: ['workspace:read', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own'],
     results: {
-      'settings.get': { settings: dryRun ? {} : { dryRun: false } },
+      'settings.get': () => ({ settings: state.dryRun ? {} : { dryRun: false } }),
       'project.list': () => {
         if (state.listFails) throw new Error('fixture: projects unavailable')
         return { projects: state.projects.map(name => ({ id: name, name, kind: 'git', path: '/' + name, hostId: 'local' })), truncated: false }
@@ -962,7 +963,7 @@ function mountReadHarness({ dryRun = false }) {
           const failure = state.estado[name] ?? 'ok'
           const key = marker + '_' + index
           if (failure === 'missing') return [key + '_END 127']
-          if (typeof failure === 'number') return [key + '_END ' + failure]
+          if (typeof failure === 'number' || failure === 'skip' || failure === 'missing-directory') return [key + '_END ' + failure]
           return frameMarker(key, { questions: [], conflicts: [], caidos: [],
             vigia: { run: 'run_' + name, supervisor: 'term_' + name } })
         }), marker + '_END 0']
@@ -1162,3 +1163,31 @@ test('a refresh that ends in an exception still rereads a pending failure', () =
   await advanceAndFlush(minute)
   assert.equal(h.refreshes(), before + 2)
 }))
+
+test('a logged failure asks for no rereading, and is notified once log-only is turned off', () => withReads(async h => {
+  await h.read()
+  h.state.mail = true
+  await h.read(3)
+  const before = h.refreshes()
+  await advanceAndFlush(5 * minute)
+  assert.equal(h.refreshes(), before)
+  h.state.dryRun = false
+  h.state.supervisor = 'working'
+  await h.read()
+  h.state.supervisor = 'waiting'
+  await advanceAndFlush(minute)
+  assert.equal(h.sent.length, 2)
+}, { dryRun: true }))
+
+for (const gone of ['missing-directory', 'skip'] as const) {
+  test('a project whose estado answers ' + gone + ' leaves no failure and no rereading', () => withReads(async h => {
+    h.state.supervisor = 'absent'
+    h.state.estado = { beta: 126 }
+    await h.read(3)
+    h.state.estado = { beta: gone }
+    await h.read()
+    const before = h.refreshes()
+    await advanceAndFlush(5 * minute)
+    assert.equal(h.refreshes(), before)
+  }))
+}
