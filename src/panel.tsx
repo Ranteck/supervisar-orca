@@ -483,13 +483,15 @@ function UnresumedNotices() {
 function ClosedNotices() {
   const entries = openEntries()
   return <>{read(closedNotices).map(item => {
-    const replaced = Boolean(replacementOf(item.id, entries))
+    const replacement = replacementOf(item.id, entries)
+    const replaced = Boolean(replacement)
+    const alreadyEditing = replacement && replacement.id === currentSelectedId() && (read(drafts)[replacement.id] ?? '').trim()
     return <Callout key={item.id} tone="warning" title={replaced ? 'La reemplazó otra pregunta' : 'Se cerró en otro lado'}>
       <Stack gap="xs">
         <Text>{item.text}</Text>
         <Row justify="end" gap="xs" wrap>
           <Button size="sm" variant="ghost" onPress={() => dismissClosedNotice(item.id)}>Cerrar</Button>
-          {replaced && <Button size="sm" onPress={() => goToReplacement(item.id)}>Ir a la nueva</Button>}
+          {replaced && !alreadyEditing && <Button size="sm" onPress={() => goToReplacement(item.id)}>Ir a la nueva</Button>}
         </Row>
       </Stack>
     </Callout>
@@ -762,7 +764,7 @@ function FallenRow({ project, item, hint }: { project: ProjectView; item: PanelF
     <Box gap="xs" grow minWidth={0}>
       <Text weight="medium">{name}</Text>
       {blocked ? <Text>{blocked}</Text>
-        : state?.opening ? <Spinner label="Abriendo…" />
+        : state?.opening ? <Spinner label={hint === DORMANT_HINT ? "Despertando…" : "Abriendo…"} />
           : state?.info ? <Text size="sm" tone="warning">{state.info}</Text>
             : state?.error ? <Stack gap="xs">
               <Text size="sm" tone={state.errorTone ?? 'danger'}>
@@ -1096,7 +1098,7 @@ export default function Panel() {
       </Stack>
     </Callout>}
     {snapshot?.checking && !read(error) && <Callout tone="neutral" title="Comprobando las pestañas">
-      <Text>El plugin recién arranca: antes de dar un trabajo por cerrado, vuelve a mirar en unos segundos.</Text>
+      <Text>El plugin recién arranca. En unos segundos vuelve a mirar, antes de dar una pestaña por cerrada.</Text>
     </Callout>}
     {channels && <ChannelWarning channels={channels} />}
     {isBotChannel && read(botError)?.place === 'top' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{read(botError)!.message}</Text></Callout>}

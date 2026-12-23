@@ -270,7 +270,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
           const listedBlocked = listed && reopenBlocked(listed.session, listed.profile, unsafeReopen(listed))
           if (listedBlocked) throw new SourceError('verificar conversación', listedBlocked, blockedMessages[listedBlocked])
           if (!cliDirectory) {
-            throw new SourceError('buscar CLI de Orca', 'no_cli', 'Para despertar esta pestaña hace falta el CLI de Orca y no se encontró. Abrila en Orca.')
+            throw new SourceError('buscar CLI de Orca', 'no_cli', 'Para despertar esta pestaña hace falta el CLI de Orca y no se encontró. Abrila en Orca y escribile «seguí».')
           }
           const known = panes.get(session)
           let handle = (listed ?? seen).terminal
@@ -310,7 +310,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
           operation = 'orca terminal send'
           const owed = unsent.has(session)
           const sent = await sendWakeByte(cliDirectory, handle)
-          const sendFailed = () => new SourceError('orca terminal send', 'send_failed', 'Orca no aceptó despertar la pestaña. Abrila en Orca.', sent.cause)
+          const sendFailed = () => new SourceError('orca terminal send', 'send_failed', 'Orca no aceptó despertar la pestaña. Abrila en Orca y escribile «seguí».', sent.cause)
           if (!sent.accepted) {
             if (!owed) panes.delete(session)
             throw sendFailed()
@@ -338,7 +338,7 @@ export function reopener(orca: OrcaWorkerApi, current: () => Promise<Snapshot>, 
             }
             if (Date.now() >= deadline) {
               throw new SourceError('orca terminal list', 'wake_timeout',
-                'La pestaña no volvió en 30 segundos: no se le escribió nada. Abrila en Orca.', listFailure ?? sent.cause)
+                'La pestaña no volvió en 30 segundos: no se le escribió nada. Abrila en Orca y escribile «seguí».', listFailure ?? sent.cause)
             }
             await wait(500)
           }
