@@ -798,8 +798,10 @@ for (const fault of ['setMailFailed', 'setAgentsFailed'] as const) {
   })
 }
 
-for (const [size, transport, count] of [[33700, 'process', 2], [50000, 'process', 1], [25000, 'terminal', 1], [0, 'terminal', 2], [0, 'process', 1]] as const) {
-  test('snapshot reads vigía mail of ' + size + ' bytes with ' + transport, async () => {
+for (const [size, transport, count] of [[33700, 'process', 2], [50000, 'process', 1], [25000, 'terminal', 1], [0, 'terminal', 2], [0, 'process', 1], [0, 'terminal', 1]] as const) {
+  test(size === 0 && transport === 'terminal' && count === 1
+    ? 'terminal readMail exiting 126 reports operation "leer bandeja del vigía" instead of "leer estado"'
+    : 'snapshot reads vigía mail of ' + size + ' bytes with ' + transport, async () => {
     const { snapshot } = await import('../src/fuentes.ts')
     const root = mkdtempSync(join(tmpdir(), 'supervisar-mail-frame-'))
     const bin = join(root, 'bin')
@@ -817,7 +819,7 @@ import sys
 if sys.argv[1:3] == ["terminal", "list"]:
     print('{"ok":true,"result":{"terminals":[]}}')
 elif sys.argv[1:3] == ["orchestration", "inbox"]:
-    ${size === 0 && transport === 'process' ? 'sys.exit(99)' : 'print(' + JSON.stringify(JSON.stringify({ ok: true, result: { messages: [mail] } })) + ')'}
+    ${size === 0 && count === 1 ? 'sys.exit(99)' : 'print(' + JSON.stringify(JSON.stringify({ ok: true, result: { messages: [mail] } })) + ')'}
 else:
     sys.exit(99)
 `, { mode: 0o755 })
@@ -858,6 +860,11 @@ else:
         return
       }
       assert.equal(result.view.projects[0].error, undefined)
+      if (size === 0 && transport === 'terminal') {
+        assert.deepEqual(result.mail, [])
+        assert.deepEqual(failures, [{ operation: 'leer bandeja del vigía', code: 'invalid_output' }])
+        return
+      }
       if (transport === 'process') {
         assert.ok(!calls.includes('terminal.create'))
         assert.deepEqual(timeouts, [23000 * count, 23000])

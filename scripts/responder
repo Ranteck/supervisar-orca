@@ -271,7 +271,7 @@ def _responder_tanda(solicitud: _SolicitudTanda, unit_id: str) -> int:
         batch = question.get("batch")
         if not isinstance(batch, dict) or batch.get("id") != solicitud.tanda_id:
             continue
-        if _es_pregunta_freno_o_aprobacion(question):
+        if "free_text" in question or _es_pregunta_freno_o_aprobacion(question):
             continue
         rec = question.get("recommended")
         options = question.get("options")

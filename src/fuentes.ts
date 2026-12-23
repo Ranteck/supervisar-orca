@@ -92,7 +92,8 @@ def read_project(root, marker):
                 if not isinstance(rows, list):
                     raise TypeError("question rows")
                 return [
-                    {field: item[field] for field in question_fields + extra if field in item}
+                    {field: item[field][:500] if field == "free_text" and isinstance(item[field], str) else item[field]
+                     for field in question_fields + extra if field in item}
                     if isinstance(item, dict) else None
                     for item in rows
                 ]
@@ -819,7 +820,7 @@ async function readMail(orca: OrcaWorkerApi, workspaceId: string, own: Set<strin
   })()
   const frame = batch.results.get(0) ?? batch.missing
   if (frame instanceof SourceError) {
-    if (cliDirectory && frame.operation !== operation) {
+    if (frame.operation !== operation) {
       throw new SourceError(operation, frame.code, frame.message, frame)
     }
     throw frame

@@ -4797,3 +4797,61 @@ test('passes --pregunta only when verifying a single reply, not on periodic read
     assert.deepEqual(readArgs(), [['--json'], ['--json', '--pregunta', 'msg_alpha']])
   } finally { await worker.deactivate(); env.cleanup() }
 })
+
+test('reinicio del plugin: texto libre no debe confirmar como respondida una respuesta respondiendo del bot', async () => {
+  const env = setupPanelEnv(undefined, false, true, {
+    storage: {
+      'bot:sent:msg_alpha': markFor(alphaQuestion, { item: 9, answer: 'respondiendo', choiceEventId: 'e3' })
+    }
+  })
+  sourceState(env, {
+    ...fixture.alpha,
+    questions: [{ ...alphaQuestion, free_text: 'no sé todavía' }],
+    conflicts: []
+  })
+  const item = mockItem(alphaQuestion, 'home', 9, 'b) JSON', 'needs_you')
+  env.botResponses({ 'item:9': { result: item }, send: { result: {} } })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    const saved = env.host.data().storage['bot:sent:msg_alpha'] as Record<string, unknown> | undefined
+    assert.equal(
+      saved?.answer,
+      'respuesta_sin_confirmar',
+      'bot-worker marcó como respondida una elección en tránsito del bot solo porque llegó un texto libre'
+    )
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('texto libre largo desde chat/CLI no debe romper el frame PTY de todo el proyecto', async () => {
+  const openOther = { ...alphaQuestion, msg_id: 'msg_other', question: '¿Seguimos con deploy?' }
+  const env = setupPanelEnv()
+  sourceState(env, {
+    ...fixture.alpha,
+    questions: [
+      { ...alphaQuestion, free_text: 'x'.repeat(25_000) },
+      openOther
+    ],
+    conflicts: []
+  })
+  const worker = await mountWorker(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await worker.request('pendientes')
+    assert.equal(
+      view.projects[0].error,
+      undefined,
+      `un texto libre largo dejó ilegible todo el proyecto: ${view.projects[0].error}`
+    )
+    assert.deepEqual(
+      view.projects[0].questions.map(q => q.msg_id),
+      ['msg_other'],
+      'la otra pregunta abierta del proyecto debería seguir visible'
+    )
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})

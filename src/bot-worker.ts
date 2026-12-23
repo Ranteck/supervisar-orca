@@ -505,7 +505,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           if (current && current.free_text === undefined) continue
           const closure = current?.free_text !== undefined ? 'answered' : latest.report.conflicts.some(question => question.msg_id === mark.msgId)
             ? 'conflict' : latest.closedQuestion?.reason
-          if (answer === 'respondiendo') answer = closure === 'answered' ? 'respondida' : 'respuesta_sin_confirmar'
+          if (answer === 'respondiendo') answer = closure === 'answered' && current?.free_text === undefined ? 'respondida' : 'respuesta_sin_confirmar'
           reason = statusReason(closure)
           if (closedAt === undefined || !mark.reason || provisionalReason) closedAt = now
         } else if (!closed) {
