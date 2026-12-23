@@ -3733,6 +3733,36 @@ for (const [focused, text] of [
   }
 }
 
+test('an unconfirmed resume warning survives remount until dismissed', async () => {
+  let gone = false
+  const host = mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha',
+      caidos: gone ? [] : [makeFallen('run_remount')] }] }),
+    reabrir: () => { gone = true; return { opened: false, focused: true, notified: false } }
+  } })
+  const warning = { type: 'Callout', text: /run_remount: la pestaña volvió/ }
+  const ui = await mount(panel, { host })
+  let persisted
+  try {
+    await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })
+    await ui.press({ type: 'ListItem', text: /run_remount/ })
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find(warning))
+    persisted = ui.persisted
+  } finally { ui.unmount() }
+  const reopened = await mount(panel, { host, persisted })
+  try {
+    assert.ok(reopened.find(warning), 'the unconfirmed resume warning disappeared on remount')
+    await reopened.press({ type: 'Button', text: 'Cerrar aviso' })
+    assert.equal(reopened.find(warning), null)
+    persisted = reopened.persisted
+  } finally { reopened.unmount() }
+  const dismissed = await mount(panel, { host, persisted })
+  try {
+    assert.equal(dismissed.find(warning), null)
+  } finally { dismissed.unmount() }
+})
+
 test('the resume warning appears when the row left before the answer, and closes on its own button', async () => {
   let gone = false
   let answer!: (value: { opened: boolean; focused: boolean; notified: false }) => void

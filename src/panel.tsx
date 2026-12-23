@@ -54,7 +54,8 @@ function dropFailedSend(id: string) {
 }
 // One per job, so a second unconfirmed resume does not overwrite the first.
 type Unresumed = { id: string; text: string }
-const unresumed = atom<Unresumed[]>('unresumed', [])
+// Persisted so unconfirmed resume warnings survive a workspace change and panel remount.
+const unresumed = atom<Unresumed[]>('unresumed', [], { persist: 'plugin' })
 function dropUnresumed(id: string) {
   update(unresumed, previous => previous.filter(item => item.id !== id))
 }
@@ -447,7 +448,7 @@ function FailedSends() {
 
 function UnresumedNotices() {
   return <>{read(unresumed).map(item =>
-    <Callout key={item.id} tone="warning" title="Falta pedirle que retome">
+    <Callout key={item.id} tone="warning" title="Sin confirmar que retome">
       <Stack gap="xs">
         <Text>{item.text}</Text>
         <Row justify="end">
