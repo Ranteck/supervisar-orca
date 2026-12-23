@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import type { HostErrorCode, OrcaWorkerApi } from 'orca/worker'
 import { changeChannels, identifier, orcaCliDirectory, record, readProjectState, sendPanelResponse, snapshot, SourceError } from './fuentes'
-import { updateQuestionsStatus, vigilar } from './vigia-worker'
+import { updateQuestionsStatus, vigilar, readRetryAt } from './vigia-worker'
 import { botRelay, defaultStateDir, readChannelStatus, readChannels, readTelegramDelivery, telegramPublished, type AnswerQuestion, type AnswerResult } from './bot-worker'
 import { replyBodyError } from './bot'
 import { reopener } from './reabrir'
@@ -196,6 +196,7 @@ export default function activate(
           failures, skipped }))
         watchDeadline = stopped ? undefined : await vigilar(orca, { ...source, view, projects }, own,
           terminal => !stopped && !unsafe.get(terminal), id)
+        if (!stopped) watchDeadline = Math.min(watchDeadline ?? Infinity, readRetryAt(orca))
         const updated = { ...visible(view), bot: bot.status() }
         recent = { view: updated, complete: source.complete }
         if (!stopped) {
@@ -211,7 +212,8 @@ export default function activate(
         const known = cause instanceof Error && 'operation' in cause && 'code' in cause
         const error = new Error(known ? cause.message : 'No se pudieron leer los proyectos de Orca.', { cause })
         recent = { error }
-        watchDeadline = undefined
+        // Without a view there is nothing to count, but a pending read failure still needs the next read.
+        watchDeadline = stopped ? undefined : readRetryAt(orca)
         botDeadline = bot.needsPoll() ? Date.now() + minute : undefined
         orca.log(JSON.stringify({ event: 'panel.refresh', id, outcome: 'error',
           operation: known ? cause.operation : 'leer proyectos de Orca', code: known ? cause.code : 'snapshot_failed' }))

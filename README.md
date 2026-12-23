@@ -44,6 +44,12 @@ llegar a workspaces en segundo plano. El host de Orca restringe
 [`terminal.sendText`](https://github.com/stablyai/orca/blob/9f7eeea4f87e80640d5db17f23b96cc337fdb648/src/main/plugins/workers/host-api/plugin-host-method-bindings.ts#L199)
 al workspace enfocado.
 
+Si una lectura de un proyecto (`estado` o la bandeja) falla tres veces seguidas, el vigía envía al
+supervisor `vigía: no puedo leer` con la operación y el código, una vez por falla, también si el plugin
+se reinicia; la falla termina cuando esa lectura sale bien. Mientras haya una falla sin avisar, relee cada
+60 segundos. Si el supervisor no está o está ocupado, el aviso queda pendiente. Con `estado` fallando desde
+que arrancó el plugin no se sabe quién es el supervisor: queda solo en el log.
+
 En la condición g, el vigía envía el despertar exclusivamente al run del orquestador quieto con
 correo pendiente. A los dos minutos envía al supervisor un aviso `vigía: orquestador quieto`
 con el run y el resultado. Si falla el despertar, registra el fallo y avisa enseguida.

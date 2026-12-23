@@ -889,3 +889,276 @@ else:
     }
   })
 }
+
+// --- REQ-19: the watcher cannot read ---
+
+const notReadable = 'vigía: no puedo leer'
+type Failure = 'ok' | 'fail' | 'missing'
+
+async function withReads(run: (h: ReturnType<typeof mountReadHarness>) => Promise<void>, options: { dryRun?: boolean } = {}) {
+  const h = mountReadHarness(options)
+  try {
+    await h.mount()
+    await run(h)
+  } finally {
+    await h.cleanup()
+  }
+}
+
+/** Two supervised projects, each with its own supervisor tab; every `read` is exactly one refresh. */
+function mountReadHarness({ dryRun = false }) {
+  const now = 3_000_000
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const elapsed = mock.method(performance, 'now', () => Date.now() - now)
+  const names = ['alpha', 'beta']
+  const state = {
+    // Per project: a frame exit code that breaks only its estado read.
+    estado: {} as Record<string, Failure | 126 | 125>,
+    estadoBatch: false,
+    mail: false,
+    listFails: false,
+    projects: names,
+    supervisor: 'waiting' as 'waiting' | 'working' | 'absent',
+    wake: 'ok' as 'ok' | 'rejected' | 'lost'
+  }
+  const sent: { to: string; subject: string; body: string }[] = []
+  let lines: string[] = []
+  const host = mockHost({
+    capabilities: ['workspace:read', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own'],
+    results: {
+      'settings.get': { settings: dryRun ? {} : { dryRun: false } },
+      'project.list': () => {
+        if (state.listFails) throw new Error('fixture: projects unavailable')
+        return { projects: state.projects.map(name => ({ id: name, name, kind: 'git', path: '/' + name, hostId: 'local' })), truncated: false }
+      },
+      'workspace.list': () => ({ workspaces: state.projects.map(name => ({ id: 'ws_' + name, projectId: name, path: '/' + name,
+        name, hostId: 'local', kind: 'worktree', branch: 'main',
+        status: { state: 'active', unread: false, terminalCount: 1, lastActivityAt: now } })), truncated: false }),
+      'agents.list': ({ workspaceId }: { workspaceId: string }) => ({ agents: state.supervisor === 'absent' ? [] : [
+        { terminalId: 'term_' + workspaceId.slice(3), title: 'sup', agent: 'claude', state: state.supervisor, stateStartedAt: now }
+      ] }),
+      'terminal.list': ({ workspaceId }: { workspaceId: string }) => ({
+        terminals: state.supervisor === 'absent' ? [] : [{ id: 'term_' + workspaceId.slice(3) }], truncated: false
+      }),
+      'terminal.create': ({ command }: { command: string }) => {
+        const wake = command.match(/VIGIA_[0-9a-f]{32}/)?.[0]
+        if (wake) {
+          sent.push({
+            to: command.match(/run:(run_[a-z]+)/)?.[1] ?? '',
+            subject: command.match(/vigía: [^\x27"]+/)?.[0] ?? '',
+            body: command.match(/--body[\x27"\s]+([^\x27"]+)/)?.[1] ?? ''
+          })
+          lines = state.wake === 'rejected' ? [wake + '_END 1'] : state.wake === 'lost' ? [] : [wake + '_END 0']
+          return { terminalId: 'term_wake' }
+        }
+        const inbox = command.match(/SUPERVISAR_MAIL_[0-9a-f]{32}/)?.[0]
+        if (inbox) {
+          lines = [...(state.mail ? [inbox + '_0_END 126'] : frameMarker(inbox + '_0', [])), inbox + '_END 0']
+          return { terminalId: 'term_inbox' }
+        }
+        const marker = command.match(/SUPERVISAR_[0-9a-f]{32}/)?.[0]
+        assert.ok(marker)
+        lines = state.estadoBatch ? [marker + '_END 1'] : [...state.projects.flatMap((name, index) => {
+          const failure = state.estado[name] ?? 'ok'
+          const key = marker + '_' + index
+          if (failure === 'missing') return [key + '_END 127']
+          if (typeof failure === 'number') return [key + '_END ' + failure]
+          return frameMarker(key, { questions: [], conflicts: [], caidos: [],
+            vigia: { run: 'run_' + name, supervisor: 'term_' + name } })
+        }), marker + '_END 0']
+        return { terminalId: 'term_read' }
+      },
+      'terminal.read': () => ({ lines, truncated: false }),
+      'terminal.close': { closed: true },
+      'workspace.readContext': { workspaceId: 'other', branch: 'main', displayName: 'other', terminals: [] }
+    }
+  })
+  let worker: Awaited<ReturnType<typeof mountWorker>>
+  const logs: string[] = []
+  const unmount = async () => {
+    logs.push(...worker.logs)
+    await worker.deactivate()
+  }
+  return {
+    host, sent, state,
+    mount: async () => { worker = await mountWorker(main, { host }) },
+    restart: async () => {
+      await unmount()
+      worker = await mountWorker(main, { host })
+    },
+    read: async (times = 1) => {
+      for (let i = 0; i < times; i += 1) {
+        await advanceAndFlush(minute)
+        await worker.request('pendientes').catch(() => undefined)
+      }
+    },
+    refreshes: () => host.callsOf('project.list').length,
+    logs: () => [...logs, ...worker.logs],
+    cleanup: async () => {
+      await worker.deactivate()
+      mock.timers.reset()
+      elapsed.mock.restore()
+    }
+  }
+}
+
+test('two failed reads and a good one notify nobody and restart the count', () => withReads(async h => {
+  h.state.mail = true
+  await h.read(2)
+  h.state.mail = false
+  await h.read()
+  h.state.mail = true
+  await h.read(2)
+  assert.deepEqual(h.sent, [])
+}))
+
+test('the third failed read notifies each supervisor once per failure, across restarts', () => withReads(async h => {
+  await h.read()
+  h.state.mail = true
+  await h.read(3)
+  assert.deepEqual(h.sent.map(msg => [msg.to, msg.subject, msg.body]), ['run_alpha', 'run_beta'].map(
+    run => [run, notReadable, 'leer bandeja del vigía invalid_output']))
+  await h.read()
+  assert.equal(h.sent.length, 2)
+  await h.restart()
+  await h.read(4)
+  assert.equal(h.sent.length, 2)
+  h.state.mail = false
+  await h.read()
+  assert.deepEqual(h.host.data().storage, {})
+  h.state.mail = true
+  await h.read(3)
+  assert.equal(h.sent.length, 4)
+  assert.ok(h.logs().some(line => line.includes('"event":"vigia.refresh"') && line.includes('"condition":"lectura"') &&
+    line.includes('leer bandeja del vigía') && line.includes('invalid_output') && line.includes('"outcome":"sent"')))
+}))
+
+test('a read that was not attempted does not move the count of the inbox', () => withReads(async h => {
+  h.state.mail = true
+  await h.read(2)
+  h.state.estadoBatch = true
+  await h.read()
+  h.state.estadoBatch = false
+  assert.deepEqual(h.sent, [])
+  await h.read()
+  assert.deepEqual(h.sent.map(msg => msg.body), Array(2).fill('leer bandeja del vigía invalid_output'))
+}))
+
+test('when every estado fails it notifies the last known supervisors and keeps rereading on its own', () => withReads(async h => {
+  await h.read()
+  h.state.estadoBatch = true
+  await h.read()
+  await advanceAndFlush(minute)
+  await advanceAndFlush(minute)
+  assert.equal(h.refreshes(), 4)
+  assert.deepEqual(h.sent.map(msg => [msg.to, msg.body]),
+    ['run_alpha', 'run_beta'].map(run => [run, 'leer estado terminal_command_failed']))
+}))
+
+test('estado failing since startup has no supervisor to notify', () => withReads(async h => {
+  h.state.estadoBatch = true
+  await h.read(4)
+  assert.deepEqual(h.sent, [])
+}))
+
+test('each project reports its own code, and a new code is not a new failure', () => withReads(async h => {
+  await h.read()
+  h.state.estado = { alpha: 126, beta: 125 }
+  await h.read(3)
+  assert.deepEqual(h.sent.map(msg => [msg.to, msg.body]),
+    [['run_alpha', 'leer estado invalid_output'], ['run_beta', 'leer estado output_too_large']])
+  h.state.estado = { alpha: 125, beta: 126 }
+  await h.read(3)
+  assert.equal(h.sent.length, 2)
+}))
+
+for (const supervisor of ['working', 'absent'] as const) {
+  test('a notice waits while the supervisor is ' + supervisor + ' and arrives later', () => withReads(async h => {
+    await h.read()
+    h.state.supervisor = supervisor
+    h.state.mail = true
+    await h.read(4)
+    assert.deepEqual(h.sent, [])
+    assert.deepEqual(h.host.data().storage, {})
+    h.state.supervisor = 'waiting'
+    await advanceAndFlush(minute)
+    assert.equal(h.sent.length, 2)
+  }))
+}
+
+test('a rejected notice is retried and an uncertain one is not repeated', async () => {
+  await withReads(async h => {
+    await h.read()
+    h.state.wake = 'rejected'
+    h.state.mail = true
+    await h.read(3)
+    assert.equal(h.sent.length, 2)
+    assert.deepEqual(h.host.data().storage, {})
+    h.state.wake = 'ok'
+    await h.read()
+    assert.equal(h.sent.length, 4)
+    await h.read()
+    assert.equal(h.sent.length, 4)
+  })
+  await withReads(async h => {
+    h.state.projects = ['alpha']
+    await h.read()
+    h.state.wake = 'lost'
+    h.state.mail = true
+    await h.read(2)
+    // The third read hangs on the send until the fake clock passes its deadline: do not await it.
+    await advanceAndFlush(minute)
+    await advanceAndFlush(24_000)
+    await delay(250)
+    h.state.wake = 'ok'
+    await h.read(2)
+    assert.equal(h.sent.length, 1)
+    assert.equal(Object.keys(h.host.data().storage).length, 1)
+  })
+})
+
+test('log-only mode sends and stores nothing and logs each failure once', () => withReads(async h => {
+  await h.read()
+  h.state.mail = true
+  await h.read(6)
+  assert.deepEqual(h.sent, [])
+  assert.deepEqual(h.host.data().storage, {})
+  const lines = h.logs().filter(line => line.includes('"condition":"lectura"'))
+  assert.equal(lines.length, 1, JSON.stringify(lines))
+  assert.ok(lines[0].includes('dry_run') && lines[0].includes('invalid_output'))
+}, { dryRun: true }))
+
+test('a delivered notice survives the cleanup of a complete refresh that did not attempt that read', () => withReads(async h => {
+  await h.read()
+  h.state.estado = { beta: 126 }
+  await h.read(3)
+  h.state.estado = { beta: 'missing' }
+  await h.read()
+  assert.equal(Object.keys(h.host.data().storage).length, 1)
+  h.state.estado = { beta: 126 }
+  await h.read(3)
+  assert.equal(h.sent.length, 1)
+}))
+
+test('a project removed from Orca leaves no failure and no rereading', () => withReads(async h => {
+  h.state.supervisor = 'absent'
+  h.state.estado = { beta: 126 }
+  await h.read(3)
+  h.state.projects = ['alpha']
+  h.state.estado = {}
+  await h.read()
+  const before = h.refreshes()
+  await advanceAndFlush(5 * minute)
+  assert.equal(h.refreshes(), before)
+}))
+
+test('a refresh that ends in an exception still rereads a pending failure', () => withReads(async h => {
+  await h.read()
+  h.state.mail = true
+  await h.read()
+  h.state.listFails = true
+  const before = h.refreshes()
+  await advanceAndFlush(minute)
+  await advanceAndFlush(minute)
+  assert.equal(h.refreshes(), before + 2)
+}))

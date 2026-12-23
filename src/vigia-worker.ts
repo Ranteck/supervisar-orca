@@ -7,6 +7,7 @@ type Scanned = { workspace: Source['watched'][number]; agents: Source['projects'
 type Issue = { operation: string; code: string }
 type Notice = {
   condition: string
+  project?: string
   phase?: 'despertar' | 'aviso'
   evidence: string[]
   target?: string
@@ -32,7 +33,18 @@ type EpisodeState = {
   evidence: string[]
 }
 
+type ReadFailure = Issue & { count: number; told?: boolean; logged?: boolean }
+type Watch = {
+  supervisor?: { run: string; terminal: string }
+  failures: Map<'estado' | 'mail', ReadFailure>
+}
+
 const prefix = 'vigia:'
+// Stored notices of failed reads; the cleanup of the other conditions must not see them.
+const readPrefix = '["leer",'
+const failedReadsBeforeNotice = 3
+// Kept per worker: only a delivered or uncertain notice goes to storage.
+const watches = new WeakMap<OrcaWorkerApi, Map<string, Watch>>()
 const wakeMeasureDelayMs = 2 * 60_000
 const heartbeatRetryMs = 60_000
 const activeHeartbeats = new WeakSet<OrcaWorkerApi>()
@@ -128,6 +140,86 @@ export function updateQuestionsStatus(orca: OrcaWorkerApi, view: Source['view'],
   })
 }
 
+/** When to read again while some failed read has no delivered notice. */
+export function readRetryAt(orca: OrcaWorkerApi): number {
+  const pending = [...watches.get(orca)?.values() ?? []]
+    .some(watch => [...watch.failures.values()].some(failure => !failure.told))
+  return pending ? Date.now() + heartbeatRetryMs : Infinity
+}
+
+/** Counts consecutive failures per project and read; synchronous so no later error can skip it. */
+function countReads(orca: OrcaWorkerApi, { view, projects, known, reads }: Source) {
+  const memory = watches.get(orca) ?? new Map<string, Watch>()
+  watches.set(orca, memory)
+  // A truncated list cannot tell that a project is gone.
+  if (!view.incomplete) for (const id of memory.keys()) if (!known.includes(id)) memory.delete(id)
+  for (const { project, read, failure } of reads) {
+    const watch: Watch = memory.get(project) ?? { failures: new Map() }
+    memory.set(project, watch)
+    const previous = watch.failures.get(read)
+    if (failure) watch.failures.set(read, { ...previous, ...failure, count: (previous?.count ?? 0) + 1 })
+    else watch.failures.delete(read)
+  }
+  for (const { id, supervisor, run } of projects) {
+    const watch = memory.get(id)
+    if (watch) watch.supervisor = supervisor ? { run, terminal: supervisor } : undefined
+  }
+  return memory
+}
+
+async function notifyFailedReads(
+  orca: OrcaWorkerApi, source: Source, own: Set<string>, current: (terminal: string) => boolean,
+  dryRun: boolean, memory: Map<string, Watch>, notices: Notice[]
+) {
+  const { keys } = await orca.host.call('storage.keys', {})
+  const stored = new Set(keys.filter(key => key.startsWith(prefix + readPrefix)))
+  const keyOf = (project: string, read: string) => prefix + JSON.stringify(['leer', project, read])
+  for (const { project, read, failure } of source.reads) {
+    const key = keyOf(project, read)
+    if (!failure && stored.has(key) && current('')) await orca.host.call('storage.delete', { key })
+  }
+  let scanned: Scanned | undefined
+  for (const [project, { supervisor, failures }] of memory) {
+    for (const [read, failure] of failures) {
+      if (failure.count < failedReadsBeforeNotice || failure.told) continue
+      const key = keyOf(project, read)
+      if (stored.has(key)) {
+        failure.told = true
+        continue
+      }
+      if (!supervisor || (dryRun && failure.logged)) continue
+      const notice: Notice = {
+        condition: 'lectura', project, evidence: [failure.operation, failure.code], outcome: 'no_safe_target'
+      }
+      notices.push(notice)
+      if (dryRun) {
+        failure.logged = true
+        notice.outcome = 'dry_run'
+        continue
+      }
+      // Any watched workspace: with estado down, the last good read is all that names the supervisor.
+      scanned ??= await Promise.all(source.watched.map(async workspace => ({
+        workspace, agents: (await orca.host.call('agents.list', { workspaceId: workspace.id })).agents
+      })))
+      const workspaceId = await preflightTarget(orca, scanned, own, current, supervisor.terminal)
+      if (!workspaceId) continue
+      notice.target = supervisor.terminal
+      notice.run = supervisor.run
+      const delivered = async () => {
+        failure.told = true
+        await orca.host.call('storage.set', { key, value: true })
+      }
+      try {
+        const receipt = await sendWake(orca, workspaceId, own, supervisor.run, 'vigía: no puedo leer', notice.evidence, delivered)
+        notice.outcome = receipt.exitCode === 0 ? 'sent' : 'send_failed'
+        if (receipt.exitCode !== 0) notice.exitCode = receipt.exitCode
+      } catch (cause) {
+        if (wakeError(notice, cause).uncertainDelivery) await delivered()
+      }
+    }
+  }
+}
+
 export async function vigilar(
   orca: OrcaWorkerApi, source: Source, own: Set<string>,
   current: (terminal: string) => boolean, id: string
@@ -139,13 +231,23 @@ export async function vigilar(
   const issues: Issue[] = []
   const retryHeartbeat = () => activeHeartbeats.has(orca) ? Date.now() + heartbeatRetryMs : undefined
   let code: string | undefined
+  const memory = countReads(orca, source)
   try {
+    // Its own catch: a failed notice must not stop the other conditions.
+    try {
+      await notifyFailedReads(orca, source, own, current, dryRun, memory, notices)
+    } catch (cause) {
+      issues.push(cause instanceof SourceError
+        ? { operation: cause.operation, code: cause.code }
+        : { operation: 'avisar lecturas fallidas', code: 'host_call_failed' })
+    }
     operation = 'statusBar.update'
     await updateQuestionsStatus(orca, view, complete)
     if (!projects.length && !complete) return retryHeartbeat()
     operation = 'storage.keys'
     const { keys } = await orca.host.call('storage.keys', {})
-    const marked = new Set(keys.filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length)))
+    const marked = new Set(keys.filter(key => key.startsWith(prefix) && !key.startsWith(prefix + readPrefix))
+      .map(key => key.slice(prefix.length)))
     const episodes = new Map<string, EpisodeState>()
     for (const key of marked) {
       if (!key.startsWith('["g",')) continue
