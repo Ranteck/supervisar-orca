@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { evaluar, hasQuietOrchestrator } from '../src/vigia'
+import { evaluar, hasQuietOrchestrator, type Mail } from '../src/vigia'
 
 const now = 3_000_000
 const past = now - 17 * 60_000
@@ -132,4 +132,49 @@ test('ignores vigía notices, own worker status, and working or blocked orchestr
     assert.equal(hasQuietOrchestrator({ projects: [{ ...project, agents: [sup, { ...orq, state }] }], mail: [alta] }), false)
   }
   assert.equal(hasQuietOrchestrator({ projects: [{ ...project, agents: [sup, doneOrq] }], mail: [alta] }), true)
+})
+
+// --- REQ-20: free text read and left unattended ---
+
+const freeAlta = { ...message, id: 'msg_alta', kind: 'alta' as const, run: 'run_orq', intent: 'intent/feature/intent.md' }
+const freeReply = { id: 'msg_r1', kind: 'reply' as const, from: 'term_sup', to: 'run:run_orq', thread: 'msg_q',
+  at: past, createdAt: past, read: true }
+const free = { ...project, libres: [{ id: 'msg_q', run: 'run_orq' }] }
+const freeSnapshot = (over: object = {}, mail: Mail[] = [freeAlta, freeReply]) =>
+  ({ projects: [{ ...free, ...over }], mail, thresholdMs: 900_000 })
+const onlyH = (snapshot: ReturnType<typeof freeSnapshot>, at = now) =>
+  evaluar(snapshot, at, new Set()).filter(finding => finding.condition === 'h')
+
+test('condition h names the question, its newest answer and the orchestrator tab', () => {
+  const later = { ...freeReply, id: 'msg_r2', at: past + 1, createdAt: past + 1 }
+  const [finding] = onlyH(freeSnapshot({}, [freeAlta, later, freeReply]))
+  assert.deepEqual([finding.key, finding.evidence, finding.target, finding.targetRun],
+    [JSON.stringify(['h', 'msg_q', 'msg_r2']), ['msg_q', 'msg_r2'], 'term_orq', 'run_orq'])
+})
+
+test('condition h counts from the later of the answer and the start of the quiet', () => {
+  const agents = [sup, { ...orq, state: 'done' as const, stateStartedAt: now - 5 * 60_000 }]
+  assert.deepEqual(onlyH(freeSnapshot({ agents })), [])
+  assert.equal(onlyH(freeSnapshot({ agents }), now + 10 * 60_000).length, 1)
+})
+
+test('condition h needs every answer read, an answer in sight and a quiet orchestrator', () => {
+  const unread = { ...freeReply, id: 'msg_r2', read: false }
+  const vigia = { ...freeReply, subject: 'vigía: respuesta sin atender' }
+  for (const mail of [[freeAlta], [freeAlta, freeReply, unread], [freeAlta, vigia],
+    [freeAlta, { ...freeReply, thread: 'msg_other' }], [freeAlta, { ...freeReply, to: 'run:run_other' }]]) {
+    assert.deepEqual(onlyH(freeSnapshot({}, mail)), [])
+  }
+  for (const state of ['working', 'blocked'] as const) {
+    assert.deepEqual(onlyH(freeSnapshot({ agents: [sup, { ...orq, state }] })), [])
+  }
+})
+
+test('condition h follows a dormant tab to its new handle and has no target without a tab', () => {
+  const awake = { ...orq, terminalId: 'term_new', state: 'done' as const }
+  const dormidas = [{ run: 'run_orq', terminal: 'term_new', blocked: null }]
+  assert.equal(onlyH(freeSnapshot({ agents: [sup, awake], dormidas }))[0].target, 'term_new')
+  assert.equal(onlyH(freeSnapshot({ agents: [sup], dormidas: [] }))[0].target, '')
+  const blocked = [{ run: 'run_orq', terminal: 'term_orq', blocked: 'segundo_plano' as const }]
+  assert.equal(onlyH(freeSnapshot({ dormidas: blocked }))[0].target, '')
 })

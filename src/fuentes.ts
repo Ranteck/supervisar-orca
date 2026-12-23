@@ -144,7 +144,7 @@ print(batch + "_END 0", flush=True)`
 const readVigiaMail = pythonFrame + `from datetime import datetime, timezone
 import re, subprocess, sys
 
-batch, handles = sys.argv[1:]
+batch, handles, free = sys.argv[1:]
 registered = set(json.loads(handles))
 
 def mail_rows(command, key):
@@ -193,6 +193,8 @@ def read_mail(marker):
                 altas[row["id"]] = dict(kind="alta", run=run_id, intent=intent)
                 if sender in live:
                     live_runs.add(run_id)
+        # A free text answer is still unattended when its orchestrator tab is gone.
+        live_runs |= set(json.loads(free))
         altas = {msg: alta for msg, alta in altas.items() if alta["run"] in live_runs}
         routes = {(row["from_handle"], row["to_handle"]) for row in rows if row["id"] in altas}
         orchestrators = {"run:" + run for run in live_runs}
@@ -622,6 +624,7 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
   if (data.control_ilegible !== undefined && typeof data.control_ilegible !== 'boolean') throw new TypeError('control_ilegible')
   const unsafe = data.control_ilegible ? 'control_ilegible' : data.nivel === 'segundo-plano' ? 'segundo_plano' : null
   const pending: Project['questions'] = []
+  const libres: Project['questions'] = []
   const report: Report = {
     caidos: list(data.caidos === undefined ? [] : data.caidos).map(row => fallen(row, unsafe)),
     suspendidos: list(data.suspendidos === undefined ? [] : data.suspendidos).map(row => fallen(row, unsafe)),
@@ -631,7 +634,8 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
       const parsed = question(row)
       if (data.vigia && row.run != null) {
         const run = identifier(row.run, /^run_/)
-        if (parsed.free_text === undefined) pending.push({ id: parsed.msg_id, run })
+        const open = parsed.free_text === undefined ? pending : libres
+        open.push({ id: parsed.msg_id, run })
       }
       return parsed
     }),
@@ -649,7 +653,9 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
       run: identifier(meta.run, /^run_/),
       supervisor: meta.supervisor === '' ? '' : identifier(meta.supervisor, /^term_/),
       caidos: report.caidos,
-      questions: pending
+      questions: pending,
+      libres,
+      dormidas: report.dormidas
     }
     report.run ??= report.vigia.run
   }
@@ -803,7 +809,8 @@ async function readMail(orca: OrcaWorkerApi, workspaceId: string, own: Set<strin
   const marker = 'SUPERVISAR_MAIL_' + randomUUID().replaceAll('-', '')
   const operation = 'leer bandeja del vigía'
   const handles = projects.flatMap(({ run, supervisor }) => supervisor ? ['run:' + run, supervisor] : ['run:' + run])
-  const args = [marker, JSON.stringify(handles)]
+  const free = projects.flatMap(({ libres }) => libres?.map(question => question.run) ?? [])
+  const args = [marker, JSON.stringify(handles), JSON.stringify(free)]
   const batch = await (async () => {
     if (cliDirectory) {
       const result = await runProcess(['python3', '-u', '-c', readVigiaMail, ...args], cliDirectory, operation)

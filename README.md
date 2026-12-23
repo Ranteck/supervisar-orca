@@ -47,12 +47,19 @@ al workspace enfocado.
 Si una lectura de un proyecto (`estado` o la bandeja) falla tres veces seguidas, el vigía envía al
 supervisor `vigía: no puedo leer` con la operación y el código, una vez por falla, también si el plugin
 se reinicia; la falla termina cuando esa lectura sale bien. Mientras haya una falla sin avisar, relee cada
-60 segundos. Si el supervisor no está o está ocupado, el aviso queda pendiente. Con `estado` fallando desde
+60 segundos; con **Solo registrar despertares** deja de releer por ella después de anotarla en el log. Si el supervisor no está o está ocupado, el aviso queda pendiente. Con `estado` fallando desde
 que arrancó el plugin no se sabe quién es el supervisor: queda solo en el log.
 
 En la condición g, el vigía envía el despertar exclusivamente al run del orquestador quieto con
 correo pendiente. A los dos minutos envía al supervisor un aviso `vigía: orquestador quieto`
 con el run y el resultado. Si falla el despertar, registra el fallo y avisa enseguida.
+
+En la condición h, una pregunta contestada con texto libre sigue abierta, el orquestador leyó todas las
+respuestas y está quieto. Al pasar el umbral desde lo último entre la respuesta más nueva y el comienzo de
+su quietud, el vigía envía `vigía: respuesta sin atender` al run del orquestador, una vez por respuesta,
+también si está dormido. Si pasa otro umbral y la pregunta sigue abierta, avisa al supervisor. Va directo
+al supervisor cuando el orquestador no tiene pestaña, está dormido y bloqueado (por ejemplo, en segundo
+plano) o rechazó el despertar. Sin supervisor, o con él ocupado, el aviso queda pendiente.
 
 ## Permisos
 

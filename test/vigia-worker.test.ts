@@ -1191,3 +1191,288 @@ for (const gone of ['missing-directory', 'skip'] as const) {
     assert.equal(h.refreshes(), before)
   }))
 }
+
+// --- REQ-20, REQ-21, REQ-23: a free text answer read and left unattended ---
+
+const unattended = 'vigía: respuesta sin atender'
+
+function mountFreeHarness(options: { dryRun?: boolean } = {}) {
+  const conversations = join(process.env.HOME!, '.claude/projects/alpha')
+  mkdirSync(conversations, { recursive: true })
+  writeFileSync(join(conversations, 'session-1.jsonl'), '')
+  const now = 3_000_000
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const elapsed = mock.method(performance, 'now', () => Date.now() - now)
+  const iso = (at: number) => new Date(at).toISOString()
+  const answer = (id: string, at = now - 5 * minute, read = true): Record<string, unknown> =>
+    ({ id, kind: 'reply', from: 'term_sup', to: 'run:run_orq', thread: 'msg_question', date: iso(at), created_at: iso(at), read })
+  const alta = { id: 'msg_alta', kind: 'alta', from: 'term_orq', to: 'run:run_alpha', run: 'run_orq',
+    intent: 'intent/feature/intent.md', date: iso(now - 45 * minute), read: true }
+  const state = {
+    open: true,
+    mail: [alta, answer('msg_r1')] as Record<string, unknown>[],
+    supervisor: 'waiting' as 'waiting' | 'working' | 'absent',
+    orq: 'done' as 'done' | 'working',
+    orqTerminal: 'term_orq' as string | null,
+    dormidas: [] as { terminal: string; worktree: string }[],
+    unsafe: false,
+    estadoFails: false,
+    wake: 'ok' as 'ok' | 'rejected' | 'lost'
+  }
+  const sent: { to: string; subject: string; body: string }[] = []
+  let lines: string[] = []
+  const tabs = () => [...(state.supervisor === 'absent' ? [] : ['term_sup']), ...(state.orqTerminal ? [state.orqTerminal] : [])]
+  const host = mockHost({
+    capabilities: ['workspace:read', 'agent:read', 'terminal:send', 'terminal:read', 'settings:own', 'storage:own'],
+    results: {
+      'settings.get': { settings: options.dryRun ? {} : { dryRun: false } },
+      'project.list': { projects: [{ id: 'alpha', name: 'alpha', kind: 'git', path: '/alpha', hostId: 'local' }], truncated: false },
+      'workspace.list': { workspaces: [{ id: 'ws', projectId: 'alpha', path: '/alpha', name: 'alpha', hostId: 'local',
+        kind: 'worktree', branch: 'main', status: { state: 'active', unread: false, terminalCount: 2, lastActivityAt: now } }], truncated: false },
+      'agents.list': () => ({ agents: tabs().map(terminalId => ({ terminalId, title: terminalId === 'term_sup' ? 'sup-alpha' : 'orq',
+        agent: 'claude', state: terminalId === 'term_sup' ? state.supervisor : state.orq, stateStartedAt: now - 20 * minute })) }),
+      'terminal.list': () => ({ terminals: tabs().map(id => ({ id })), truncated: false }),
+      'terminal.create': ({ command }: { command: string }) => {
+        const wake = command.match(/VIGIA_[0-9a-f]{32}/)?.[0]
+        if (wake) {
+          const to = command.match(/run:(run_[a-z]+)/)?.[1] ?? ''
+          sent.push({ to, subject: command.match(/vigía: [^\x27"]+/)?.[0] ?? '', body: command.match(/--body[\x27"\s]+([^\x27"]+)/)?.[1] ?? '' })
+          const outcome = to === 'run_orq' ? state.wake : 'ok'
+          lines = outcome === 'rejected' ? [wake + '_END 1'] : outcome === 'lost' ? []
+            : [...frameMarker(wake + '_0', { ok: true, result: { message: { id: 'msg_wake_' + sent.length } } }), wake + '_END 0']
+          return { terminalId: 'term_wake' }
+        }
+        const inbox = command.match(/SUPERVISAR_MAIL_[0-9a-f]{32}/)?.[0]
+        if (inbox) {
+          lines = [...frameMarker(inbox + '_0', state.mail), inbox + '_END 0']
+          return { terminalId: 'term_inbox' }
+        }
+        const marker = command.match(/SUPERVISAR_[0-9a-f]{32}/)?.[0]
+        assert.ok(marker)
+        lines = state.estadoFails ? [marker + '_0_END 126', marker + '_END 0'] : [...frameMarker(marker + '_0', {
+          questions: state.open ? [{ ...alpha.questions[0], msg_id: 'msg_question', run: 'run_orq', free_text: 'private answer' }] : [],
+          conflicts: [], caidos: [], vigia: { run: 'run_alpha', supervisor: 'term_sup' },
+          ...(state.unsafe && { nivel: 'segundo-plano' }),
+          dormidas: state.dormidas.map(row => ({ ...row, run: 'run_orq', msg_id: 'msg_alta', created_at: iso(now), session: 'session-1',
+            profile: 'claude', status: null, intent: 'intent/feature/intent.md', questions: [] }))
+        }), marker + '_END 0']
+        return { terminalId: 'term_read' }
+      },
+      'terminal.read': () => ({ lines, truncated: false }),
+      'terminal.close': { closed: true },
+      'workspace.readContext': { workspaceId: 'other', branch: 'main', displayName: 'other', terminals: [] }
+    }
+  })
+  let worker: Awaited<ReturnType<typeof mountWorker>>
+  const logs: string[] = []
+  return {
+    host, sent, state, answer,
+    routes: () => sent.map(msg => msg.to),
+    mount: async () => { worker = await mountWorker(main, { host }) },
+    restart: async () => {
+      logs.push(...worker.logs)
+      await worker.deactivate()
+      worker = await mountWorker(main, { host })
+    },
+    // Only the plugin's own timers: no events and no panel requests.
+    pass: async (minutes: number) => { for (let i = 0; i < minutes; i += 1) await advanceAndFlush(minute) },
+    logs: () => [...logs, ...worker.logs],
+    cleanup: async () => {
+      await worker.deactivate()
+      mock.timers.reset()
+      elapsed.mock.restore()
+    }
+  }
+}
+
+function freeTest(name: string, run: (h: ReturnType<typeof mountFreeHarness>) => Promise<void>, options: { dryRun?: boolean } = {}) {
+  test('free text: ' + name, async () => {
+    const h = mountFreeHarness(options)
+    try {
+      await h.mount()
+      await run(h)
+    } finally {
+      await h.cleanup()
+    }
+  })
+}
+
+freeTest('attended before the threshold, nothing is sent', async h => {
+  await h.pass(5)
+  h.state.open = false
+  await h.pass(40)
+  assert.deepEqual(h.sent, [])
+})
+
+freeTest('wakes once, then tells the supervisor once after another threshold', async h => {
+  await h.pass(12)
+  assert.deepEqual(h.sent, [{ to: 'run_orq', subject: unattended, body: 'run_orq msg_question msg_r1' }])
+  await h.pass(10)
+  assert.equal(h.sent.length, 1)
+  await h.pass(8)
+  assert.deepEqual(h.routes(), ['run_orq', 'run_alpha'])
+  assert.equal(h.sent[1].subject, unattended)
+  assert.match(h.sent[1].body, /^run_orq msg_question msg_r1 /)
+  await h.pass(40)
+  assert.equal(h.sent.length, 2)
+  assert.equal(h.logs().some(line => line.includes('private answer')), false)
+  h.state.open = false
+  await h.pass(20)
+  assert.deepEqual(h.host.data().storage, {})
+})
+
+freeTest('attended between the wake and the notice, no notice', async h => {
+  await h.pass(12)
+  h.state.open = false
+  await h.pass(40)
+  assert.deepEqual(h.routes(), ['run_orq'])
+  assert.deepEqual(h.host.data().storage, {})
+})
+
+freeTest('a working orchestrator is not woken', async h => {
+  h.state.orq = 'working'
+  await h.pass(40)
+  assert.deepEqual(h.sent, [])
+})
+
+freeTest('a newer unread answer says nothing, and once read it is another episode', async h => {
+  h.state.mail = [...h.state.mail, h.answer('msg_r2', Date.now(), false)]
+  await h.pass(12)
+  assert.equal(h.sent.some(msg => msg.subject === unattended), false)
+  h.state.mail = [h.state.mail[0], h.answer('msg_r1'), h.answer('msg_r2', Date.now())]
+  await h.pass(20)
+  assert.equal(h.sent.filter(msg => msg.subject === unattended && msg.body.includes('msg_r2')).length, 1)
+})
+
+freeTest('read after an expired-wait wake, it wakes again as unattended', async h => {
+  h.state.mail = [h.state.mail[0], h.answer('msg_r1', undefined, false)]
+  await h.pass(12)
+  const before = h.sent.length
+  assert.ok(before > 0)
+  assert.equal(h.sent.some(msg => msg.subject === unattended), false)
+  h.state.mail = [h.state.mail[0], h.answer('msg_r1')]
+  await h.pass(16)
+  assert.deepEqual(h.sent.slice(before).filter(msg => msg.to === 'run_orq').map(msg => msg.subject), [unattended])
+})
+
+freeTest('a quiet-mail wake in the same read leaves the unattended wake for the next one', async h => {
+  h.state.mail = [...h.state.mail, { id: 'msg_hand', from: 'term_sup', to: 'run:run_orq', type: 'handoff', subject: 'paso 2',
+    date: new Date(Date.now() - 5 * minute).toISOString(), read: false }]
+  await h.pass(10)
+  assert.deepEqual(h.sent.map(msg => msg.subject), ['vigía: orquestador quieto'])
+  assert.equal(Object.keys(h.host.data().storage).some(key => key.startsWith('vigia:["h"')), false)
+  await h.pass(1)
+  assert.deepEqual(h.sent.map(msg => msg.subject).slice(0, 2), ['vigía: orquestador quieto', unattended])
+})
+
+freeTest('a dormant orchestrator is woken by mail at its new handle', async h => {
+  h.state.orqTerminal = 'term_new'
+  h.state.dormidas = [{ terminal: 'term_new', worktree: '/alpha/orq' }]
+  await h.pass(12)
+  assert.deepEqual(h.routes(), ['run_orq'])
+})
+
+freeTest('a blocked dormant orchestrator goes straight to the supervisor', async h => {
+  h.state.unsafe = true
+  h.state.dormidas = [{ terminal: 'term_orq', worktree: '/alpha/orq' }]
+  await h.pass(12)
+  assert.deepEqual(h.routes(), ['run_alpha'])
+  await h.pass(30)
+  assert.equal(h.sent.length, 1)
+})
+
+freeTest('without a tab it goes straight to the supervisor', async h => {
+  h.state.orqTerminal = null
+  await h.pass(12)
+  assert.deepEqual(h.routes(), ['run_alpha'])
+  assert.match(h.sent[0].body, /no se pudo despertar/)
+})
+
+freeTest('a rejected wake goes straight to the supervisor', async h => {
+  h.state.wake = 'rejected'
+  await h.pass(12)
+  assert.deepEqual(h.routes(), ['run_orq', 'run_alpha'])
+  assert.match(h.sent[1].body, /no se pudo despertar/)
+  await h.pass(30)
+  assert.equal(h.sent.length, 2)
+})
+
+freeTest('an uncertain wake counts as woken and is not repeated', async h => {
+  h.state.wake = 'lost'
+  await h.pass(10)
+  await advanceAndFlush(24_000)
+  await delay(250)
+  assert.deepEqual(h.routes(), ['run_orq'])
+  await h.pass(30)
+  assert.deepEqual(h.routes(), ['run_orq', 'run_alpha'])
+  assert.match(h.sent[1].body, /desconocido/)
+})
+
+freeTest('an unreadable project neither closes nor deletes the episode', async h => {
+  await h.pass(12)
+  h.state.estadoFails = true
+  h.state.open = false
+  await h.pass(2)
+  assert.equal(Object.keys(h.host.data().storage).filter(key => key.startsWith('vigia:["h"')).length, 1)
+})
+
+for (const supervisor of ['working', 'absent'] as const) {
+  freeTest('the notice waits while the supervisor is ' + supervisor + ', also across a restart', async h => {
+    h.state.supervisor = supervisor
+    await h.pass(35)
+    assert.deepEqual(h.routes(), ['run_orq'])
+    await h.restart()
+    await h.pass(2)
+    h.state.supervisor = 'waiting'
+    await h.pass(2)
+    assert.deepEqual(h.routes(), ['run_orq', 'run_alpha'])
+    await h.restart()
+    await h.pass(20)
+    assert.equal(h.sent.length, 2)
+  })
+}
+
+freeTest('log-only mode sends and stores nothing and logs it once', async h => {
+  await h.pass(30)
+  assert.deepEqual(h.sent, [])
+  assert.deepEqual(h.host.data().storage, {})
+  const lines = h.logs().filter(line => line.includes('"condition":"h"'))
+  assert.equal(lines.length, 1, JSON.stringify(lines))
+  assert.ok(lines[0].includes('dry_run') && lines[0].includes('msg_r1'))
+}, { dryRun: true })
+
+test('free text: the real inbox read brings the answers of a run whose tab is gone', async () => {
+  const { snapshot } = await import('../src/fuentes.ts')
+  const root = mkdtempSync(join(tmpdir(), 'supervisar-mail-free-'))
+  const bin = join(root, 'bin')
+  mkdirSync(bin)
+  execFileSync('git', ['init', '-q', root])
+  mkdirSync(join(root, '.git/supervisar'))
+  writeFileSync(join(root, '.git/supervisar/run'), 'run_alpha')
+  const estado = join(root, 'estado')
+  writeFileSync(estado, 'print(' + JSON.stringify(JSON.stringify({ conflicts: [], caidos: [],
+    questions: [{ ...alpha.questions[0], msg_id: 'msg_question', run: 'run_orq', free_text: 'private answer' }] })) + ')')
+  const row = (id: string, from_handle: string, to_handle: string, subject: string) => ({ id, from_handle, to_handle,
+    subject, body: 'run: run_orq', type: 'status', thread_id: 'msg_question', read: 1, created_at: '2026-12-22T00:00:00Z' })
+  const messages = [row('msg_alta', 'term_gone', 'run:run_alpha', 'alta: intent/feature/intent.md'),
+    row('msg_r1', 'term_sup', 'run:run_orq', 'Re: question')]
+  writeFileSync(join(bin, 'orca'), `#!/usr/bin/env python3
+import sys
+if sys.argv[1:3] == ["terminal", "list"]:
+    print('{"ok":true,"result":{"terminals":[]}}')
+else:
+    print(${JSON.stringify(JSON.stringify({ ok: true, result: { messages } }))})
+`, { mode: 0o755 })
+  const orca = { host: { async call(method: string) {
+    if (method === 'project.list') return { projects: [{ id: 'alpha', name: 'alpha', path: root, kind: 'git', hostId: 'local' }] }
+    if (method === 'settings.get') return { settings: {} }
+    if (method === 'workspace.list') return { workspaces: [{ id: 'ws', projectId: 'alpha', hostId: 'local' }] }
+    throw new Error('unexpected host call: ' + method)
+  } } } as unknown as OrcaWorkerApi
+  try {
+    const { mail } = await snapshot(orca, [], [], new Set(), estado, bin)
+    assert.deepEqual(mail.map(item => [item.id, item.kind]), [['msg_alta', 'alta'], ['msg_r1', 'reply']])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

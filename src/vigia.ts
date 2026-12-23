@@ -1,4 +1,4 @@
-import type { Fallen } from './protocol'
+import type { Dormant, Fallen } from './protocol'
 
 export type Agent = {
   terminalId: string | null
@@ -32,6 +32,9 @@ export type Project = {
   agents: readonly Agent[]
   questions: readonly { id: string; run: string }[]
   caidos: readonly Fallen[]
+  /** Open questions answered with free text; kept apart so `a` never counts them. */
+  libres?: readonly { id: string; run: string }[]
+  dormidas?: readonly Pick<Dormant, 'run' | 'terminal' | 'blocked'>[]
 }
 
 export type VigiaSnapshot = {
@@ -40,7 +43,7 @@ export type VigiaSnapshot = {
   thresholdMs: number
 }
 
-type Condition = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g'
+type Condition = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g' | 'h'
 export type Finding = {
   condition: Condition
   key: string
@@ -122,6 +125,23 @@ export function causes({ projects, mail, thresholdMs }: VigiaSnapshot): Finding[
       const registration = perRun.get(question.run)
       const agent = registration && agents.get(registration.from)
       if (agent) add(project, 'a', [question.id], waiting(agent) ? agent.stateStartedAt + thresholdMs : Infinity)
+    }
+
+    for (const question of project.libres ?? []) {
+      const answers = mail.filter(row => row.kind === 'reply' && row.thread === question.id &&
+        row.to === runHandle(question.run) && !row.subject?.startsWith('vigía:'))
+      if (!answers.length || answers.some(row => !row.read)) continue
+      const newest = answers.reduce((last, row) =>
+        row.at > last.at || (row.at === last.at && row.id > last.id) ? row : last)
+      const answeredAt = newest.createdAt ?? newest.at
+      const dormant = project.dormidas?.find(row => row.run === question.run)
+      const handle = [altas.find(row => row.run === question.run)?.from, dormant?.terminal]
+        .find(terminal => terminal !== undefined && agents.has(terminal))
+      const agent = handle === undefined ? undefined : agents.get(handle)!
+      const due = !agent ? answeredAt + thresholdMs
+        : quietState(agent) ? Math.max(answeredAt, agent.stateStartedAt) + thresholdMs : Infinity
+      // No target means no wake: mail would resume a blocked dormant tab outside `aislado`.
+      add(project, 'h', [question.id, newest.id], due, dormant?.blocked ? '' : handle ?? '', question.run)
     }
 
     for (const [orqRun, registration] of perRun) {

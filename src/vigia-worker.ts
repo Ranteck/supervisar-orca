@@ -43,6 +43,8 @@ const prefix = 'vigia:'
 // Stored notices of failed reads; the cleanup of the other conditions must not see them.
 const readPrefix = '["leer",'
 const failedReadsBeforeNotice = 3
+// Log-only mode stores nothing, so what it already logged lives here.
+const loggedDryRuns = new WeakMap<OrcaWorkerApi, Set<string>>()
 // Kept per worker: only a delivered or uncertain notice goes to storage.
 const watches = new WeakMap<OrcaWorkerApi, Map<string, Watch>>()
 const wakeMeasureDelayMs = 2 * 60_000
@@ -51,7 +53,7 @@ const activeHeartbeats = new WeakSet<OrcaWorkerApi>()
 const labels = {
   a: 'espera vencida', b: 'supervisores duplicados', c: 'orquestador huérfano',
   d: 'traspaso pendiente o duplicado', e: 'mensaje entre proyectos', f: 'orquestador caído',
-  g: 'orquestador quieto'
+  g: 'orquestador quieto', h: 'respuesta sin atender'
 }
 
 function parseEpisode(value: unknown): EpisodeState | undefined {
@@ -251,13 +253,15 @@ export async function vigilar(
     const marked = new Set(keys.filter(key => key.startsWith(prefix) && !key.startsWith(prefix + readPrefix))
       .map(key => key.slice(prefix.length)))
     const episodes = new Map<string, EpisodeState>()
+    const unattended = new Map<string, EpisodeState>()
     for (const key of marked) {
-      if (!key.startsWith('["g",')) continue
+      const into = key.startsWith('["g",') ? episodes : key.startsWith('["h",') ? unattended : undefined
+      if (!into) continue
       operation = 'storage.get'
       const { value } = await orca.host.call('storage.get', { key: prefix + key })
       const parsed = parseEpisode(value)
       if (parsed) {
-        episodes.set(key, parsed)
+        into.set(key, parsed)
         if (!parsed.notified) activeHeartbeats.add(orca)
       } else {
         marked.delete(key)
@@ -292,12 +296,66 @@ export async function vigilar(
       operation = 'storage.delete'
       for (const key of [...marked]) {
         const ep = episodes.get(key)
-        if (!present.has(key) && (!ep || ep.notified) && current('')) {
+        // An unattended answer outlives its finding: only its question closing it ends it.
+        if (!key.startsWith('["h",') && !present.has(key) && (!ep || ep.notified) && current('')) {
           await orca.host.call('storage.delete', { key: prefix + key })
           marked.delete(key)
           episodes.delete(key)
         }
       }
+    }
+
+    if (!dryRun && complete) {
+      operation = 'storage.delete'
+      for (const [key, ep] of [...unattended]) {
+        const project = projects.find(entry => entry.id === ep.project)
+        if (!project || project.libres?.some(question => question.id === ep.evidence[0]) || !current('')) continue
+        await orca.host.call('storage.delete', { key: prefix + key })
+        marked.delete(key)
+        unattended.delete(key)
+      }
+    }
+
+    const logged = dryRun ? loggedDryRuns.get(orca) ?? new Set<string>() : new Set<string>()
+    loggedDryRuns.set(orca, logged)
+    const logOnce = (key: string, notice: Notice) => {
+      if (logged.has(key + notice.phase)) return
+      logged.add(key + notice.phase)
+      notices.push({ ...notice, outcome: 'dry_run' })
+    }
+    const saveUnattended = async (key: string, ep: EpisodeState) => {
+      activeHeartbeats.add(orca)
+      await orca.host.call('storage.set', { key: prefix + key, value: ep })
+      unattended.set(key, ep)
+      marked.add(key)
+    }
+    // Unlike `g`, a notice that cannot be delivered stays pending instead of closing the episode.
+    const notifyUnattended = async (key: string, ep: EpisodeState) => {
+      const project = projects.find(entry => entry.id === ep.project)
+      if (!project?.supervisor) return
+      operation = 'comprobar estado antes de enviar'
+      const workspaceId = await preflightTarget(orca, scanned, own, current, project.supervisor)
+      if (!workspaceId) return
+      const result = episodeResult(ep, mail)
+      const notice: Notice = { condition: 'h', phase: 'aviso', evidence: [ep.run, ...ep.evidence], result,
+        target: project.supervisor, run: project.run, outcome: 'no_safe_target' }
+      if (dryRun) return logOnce(key, notice)
+      notices.push(notice)
+      operation = 'orca orchestration send'
+      const settle = () => saveUnattended(key, { ...ep, notified: true })
+      try {
+        const receipt = await sendWake(orca, workspaceId, own, project.run, 'vigía: ' + labels.h,
+          [ep.run, ...ep.evidence, result], settle)
+        notice.outcome = receipt.exitCode === 0 ? 'sent' : 'send_failed'
+        if (receipt.exitCode !== 0) notice.exitCode = receipt.exitCode
+      } catch (cause) {
+        if (wakeError(notice, cause).uncertainDelivery) await settle()
+      }
+    }
+
+    for (const [key, ep] of [...unattended]) {
+      // Still a finding means still unattended, with this same answer as the newest.
+      if (!ep.notified && now >= ep.dueAt && present.has(key)) await notifyUnattended(key, ep)
     }
 
     const settleEpisode = async (key: string, ep: EpisodeState) => {
@@ -357,11 +415,11 @@ export async function vigilar(
     }
 
     const dueFindings = evaluar(input, now, marked)
-    const orderedFindings = [
-      ...dueFindings.filter(finding => finding.condition === 'g'),
-      ...dueFindings.filter(finding => finding.condition !== 'g')
-    ]
+    const rank = (condition: string) => condition === 'g' ? 0 : condition === 'h' ? 2 : 1
+    const orderedFindings = [...dueFindings].sort((a, b) => rank(a.condition) - rank(b.condition))
     const wokenRuns = new Set<string>()
+    // Apart from wokenRuns, which would also silence a second `a` for the same run.
+    const answeredWakes = new Set<string>()
     for (const finding of orderedFindings) {
       if (finding.condition === 'g') {
         const notice: Notice = { condition: 'g', phase: 'despertar', evidence: finding.evidence, outcome: 'no_safe_target' }
@@ -448,6 +506,58 @@ export async function vigilar(
         continue
       }
 
+      if (finding.condition === 'h') {
+        const run = finding.targetRun!
+        if (wokenRuns.has(run) || answeredWakes.has(run)) continue
+        const episode: EpisodeState = {
+          wakeAt: now, dueAt: now + thresholdMs, notified: false,
+          run, project: finding.project, evidence: finding.evidence
+        }
+        const notice: Notice = { condition: 'h', phase: 'despertar', evidence: [run, ...finding.evidence],
+          run, outcome: 'no_safe_target' }
+        let failed: EpisodeState = { ...episode, dueAt: now, wakeFailed: true }
+        if (finding.target) {
+          operation = 'comprobar estado antes de enviar'
+          const workspaceId = await preflightTarget(orca, scanned, own, current, finding.target)
+          if (!workspaceId) continue
+          notice.target = finding.target
+          if (dryRun) {
+            logOnce(finding.key, notice)
+            continue
+          }
+          notices.push(notice)
+          operation = 'orca orchestration send'
+          try {
+            const receipt = await sendWake(orca, workspaceId, own, run, 'vigía: ' + labels.h, notice.evidence,
+              ({ messageId, held }) => saveUnattended(finding.key, {
+                ...episode, ...(messageId ? { messageId } : { receiptUnknown: true }), ...(held ? { held } : {})
+              }))
+            if (receipt.exitCode === 0) {
+              notice.outcome = 'sent'
+              if (receipt.held) notice.held = receipt.held
+              continue
+            }
+            notice.outcome = 'send_failed'
+            notice.exitCode = receipt.exitCode
+          } catch (cause) {
+            const error = wakeError(notice, cause)
+            const wakeIssue = { operation: error.operation, code: error.code }
+            if (error.uncertainDelivery) {
+              await saveUnattended(finding.key, { ...episode, receiptUnknown: true, wakeIssue })
+              continue
+            }
+            failed = { ...failed, wakeIssue }
+          }
+        } else if (dryRun) {
+          logOnce(finding.key, notice)
+          continue
+        }
+        operation = 'storage.set'
+        await saveUnattended(finding.key, failed)
+        await notifyUnattended(finding.key, failed)
+        continue
+      }
+
       if (finding.condition === 'a' && finding.targetRun && wokenRuns.has(finding.targetRun)) continue
       const evidence = finding.condition === 'f' ? finding.evidence.slice(0, 1) : finding.evidence
       const notice: Notice = { condition: finding.condition, evidence, outcome: 'no_safe_target' }
@@ -475,17 +585,24 @@ export async function vigilar(
               : true
           }))
         if (finding.condition === 'a' && receipt.held) notice.held = receipt.held
+        if (receipt.exitCode === 0 && run === finding.targetRun) answeredWakes.add(run)
         notice.outcome = receipt.exitCode === 0 ? 'sent' : 'send_failed'
         if (receipt.exitCode !== 0) notice.exitCode = receipt.exitCode
         break
       }
     }
     const pending = [...episodes.values()].filter(ep => !ep.notified)
+    const owed = [...unattended].filter(([key, ep]) => !ep.notified && present.has(key) && !logged.has(key + 'aviso'))
+    pending.push(...owed.map(([, ep]) => ep))
+    // A due wake left for later has no timer of its own: busy tab, or another wake of the run in this read.
+    const postponed = active.some(finding => finding.condition === 'h' && finding.due <= now &&
+      !marked.has(finding.key) && !logged.has(finding.key + 'despertar'))
     if (complete && !hasQuietRun && !pending.length) activeHeartbeats.delete(orca)
     const dueTimes = [
       ...active.filter(finding => finding.due > now && !marked.has(finding.key)).map(finding => finding.due),
       ...pending.map(ep => (ep.dueAt > now ? ep.dueAt : now + heartbeatRetryMs)),
       ...(hasQuietRun ? [now + thresholdMs] : []),
+      ...(postponed ? [now + heartbeatRetryMs] : []),
       ...(!complete ? [retryHeartbeat() ?? Infinity] : [])
     ]
     const deadline = Math.min(...dueTimes)
