@@ -327,7 +327,7 @@ def answer_label(answer: str, options: list[str]) -> str | None:
     return matching_separator
 
 
-def _replaced_ids(messages):
+def _replaced_ids(messages, *, ancestry=None):
     previous = {}
     replaced = set()
     for msg in messages:
@@ -335,14 +335,20 @@ def _replaced_ids(messages):
         if not subject.startswith("pregunta: "):
             continue
         msg_id = msg["id"].casefold()
+        ancestors = set()
         for group in re.findall(
             r"\breemplaza a\s+(msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*)", subject.casefold()
         ):
             for target in re.findall(r"msg_[\w-]+", group):
                 earlier = previous.get(target)
-                if earlier is not None and earlier < order(msg):
+                if earlier is not None and order(earlier) < order(msg):
                     replaced.add(target)
-        previous[msg_id] = order(msg)
+                    if ancestry is not None:
+                        ancestors.add(earlier["id"])
+                        ancestors.update(ancestry[earlier["id"]])
+        if ancestry is not None:
+            ancestry[msg["id"]] = sorted(ancestors, key=lambda target: order(previous[target.casefold()]))
+        previous[msg_id] = msg
     return replaced
 
 
@@ -364,7 +370,8 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
         if isinstance(thread, str) and reply["subject"].startswith("Re:"):
             answer_messages[thread].append((reply, False))
 
-    replaced = _replaced_ids(messages)
+    ancestry = {}
+    replaced = _replaced_ids(messages, ancestry=ancestry)
 
     opened, conflicts, closed_questions = [], [], {}
     number = 0
@@ -436,6 +443,7 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             "question": msg["subject"].removeprefix("pregunta: "),
             "options": options, "options_text": options_text, "recommended": recommended,
             "context": context, "summary": summary, "terminal": terminal,
+            "replaces": ancestry[msg_id],
         }
         batch_info = question_batch(msg["body"])
         if batch_info and batch_info.get("valid"):
@@ -979,6 +987,7 @@ def _snapshot(executor, pregunta=None):
     terminal_rows = orca_rows("terminal", "list", "--limit", "10000", key="terminals") if need_terminals else []
     live_handles, terminals, existing_terminals = set(), {}, {}
     temporary = Counter()
+    sleeping_handles = set()
     for row in terminal_rows:
         path = Path(row["worktreePath"]).resolve() if row.get("worktreePath") else None
         title = row.get("title")
@@ -990,6 +999,9 @@ def _snapshot(executor, pregunta=None):
         if path:
             existing_terminals[row["handle"]] = path
         if live_row:
+            if ("ptyId" in row and row["ptyId"] is None
+                    and row.get("connected") is True and row.get("verdict") == "exited"):
+                sleeping_handles.add(row["handle"])
             live_handles.add(row["handle"])
             if path:
                 terminals[row["handle"]] = path
@@ -1013,7 +1025,7 @@ def _snapshot(executor, pregunta=None):
         "nivel": nivel, "pausados": sorted(paused_slugs),
         # The panel only reads this JSON: without it, unreadable control files look like plain focus.
         "control_ilegible": bool(nivel_code or pausas_code),
-        "orchestrators": [], "sessions": [], "caidos": [], "suspendidos": [], "duplicates_and_blocks": [],
+        "orchestrators": [], "sessions": [], "caidos": [], "suspendidos": [], "dormidas": [], "duplicates_and_blocks": [],
         "notices": [], "undelivered_notices": undelivered_notices,
         "close_candidates": [], "unarchived_features": [],
     }
@@ -1052,8 +1064,16 @@ def _snapshot(executor, pregunta=None):
             excluded_runs.setdefault(run_id, "fallen")
         progress, status, blocks = task_status(tasks, closed.get(run_id), live, has_sessions)
         effort = "medium" if re.match(r"\d+/\d+", progress) else "high"
+        row = dict(run=run_id, intent=intent, msg_id=alta["id"], created_at=alta["created_at"],
+                   questions=[], session=session, profile=profile, worktree=str(path), effort=effort,
+                   status=tree.get("status") if tree else None)
+        if (run_id not in excluded_runs and live and terminal in sleeping_handles
+                and latest_alta[run_id] == alta
+                and not any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
+                            for other, (value, folder, _, msg) in global_registered.items())):
+            report["dormidas"].append(dict(row, terminal=terminal))
         # A paused job without its registered tab is suspended even if other terminals use its folder.
-        if (run_id not in excluded_runs and
+        elif (run_id not in excluded_runs and
                 (open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"
                  or paused and alta["from_handle"] not in live_handles)):
             # Legacy handoffs could close without registering the new handle.
@@ -1067,9 +1087,6 @@ def _snapshot(executor, pregunta=None):
             elif latest_alta[run_id] == alta and (paused or
                 datetime.fromisoformat(alta["created_at"].replace("Z", "+00:00")) > fall_cutoff
             ):
-                row = dict(run=run_id, intent=intent, msg_id=alta["id"], created_at=alta["created_at"],
-                           questions=[], session=session, profile=profile, worktree=str(path), effort=effort,
-                           status=tree.get("status") if tree else None)
                 # Un intent pausado no está caído: sus preguntas siguen abiertas en la lista común.
                 if paused:
                     replaced = any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
@@ -1214,6 +1231,12 @@ def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot
                       f" · en `{row['worktree']}` · {session}")
         fallen.extend(f"  - {question(item)}" for item in row["questions"])
     section("Orquestadores caídos", fallen)
+    section("Orquestadores dormidos", [
+        f"- `{row['run']}` ({row['intent']}) · pestaña `{row['terminal']}` dormida"
+        f" · en `{row['worktree']}` · "
+        + (f"{row['profile']} {row['session']}" if row["session"] and row["profile"] else "sin sesión")
+        for row in report["dormidas"]
+    ])
     section("Duplicados y bloqueos", [f"- {item}" for item in report["duplicates_and_blocks"]])
     section("Avisos", [f"- {item}" for item in report["notices"]])
     undelivered_rows = []
@@ -1296,7 +1319,7 @@ def main():
     event.update(outcome="degraded" if degraded else "success", nivel=report["nivel"],
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
                  conflicts=len(report["conflicts"]), caidos=len(report["caidos"]),
-                 suspendidos=len(report["suspendidos"]),
+                 suspendidos=len(report["suspendidos"]), dormidas=len(report["dormidas"]),
                  unreadable_notices=unreadable,
                  undelivered_notices=len(report["undelivered_notices"]))
     if unreadable:
