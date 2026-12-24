@@ -354,7 +354,7 @@ def _replaced_ids(messages, *, ancestry=None):
 
 
 def questions(messages, replies, registrations, excluded_runs, fallen, senders, live_handles, project, supervisor_handle="", pregunta=None,
-              unread=None):
+              unread=None, orphans=None):
     answer_messages = defaultdict(list)
     # Junta la marca "ya resuelta (panel)" y el "anulada:" del orquestador.
     resolved_in_panel = set()
@@ -414,8 +414,9 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             elif options and body:
                 # Not an option, so it authorizes nothing: stays open until the orchestrator follows up.
                 free_text = body
-        # Anuladas y reemplazadas ya no esperan que nadie lea la respuesta.
+        # Anuladas, reemplazadas, resueltas y ya decididas no esperan que nadie lea la respuesta.
         if (unread is not None and msg_id not in resolved_in_panel and msg_id.casefold() not in replaced
+                and not any(is_decision for _, is_decision in answer_messages.get(msg_id, ()))
                 and any(not is_decision and answer.get("read") == 0 and answer["body"].strip()
                         for answer, is_decision in answer_messages.get(msg_id, ()))):
             unread.add(msg_id)
@@ -438,6 +439,10 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             )
             if reason == "answered" and len(answers_by_label) == 1:
                 closed_questions[msg_id]["origin"] = next(iter(answers_by_label.values()))[1]
+            # Sin run solo la puede atar su pane: se guarda para la fila de un cerrado o dormido.
+            if orphans is not None and reason == "missing_tab":
+                orphans.append(dict(msg_id=msg_id, run=None, question=msg["subject"].removeprefix("pregunta: "),
+                                    **({} if free_text is None else {"free_text": free_text})))
             continue
         if len(answers_by_label) > 1 and msg_id in resolved_in_panel:
             closed_questions[msg_id] = dict(reason="resolved", answers=[])
@@ -698,6 +703,8 @@ def waiting_text(run_id, report, tasks, quiet_since, position, same_pane=(), unr
     """Qué espera un trabajo quieto: lo que depende de Denis gana sobre el motivo avisado.
 
     `unread` son las preguntas cuya respuesta nadie leyó, solo si el trabajo está cerrado o dormido.
+    `stale` es (motivo, hora) de `last_motive`, para un cerrado o un dormido sin hora de quietud o que
+    figura trabajando: estas filas listadas pueden decir qué esperan aunque no estén quietas.
     `marks` recibe `te_toca`, `waiting_msg` y `waiting_at`.
     """
     marks = {} if marks is None else marks
@@ -1284,10 +1291,10 @@ def _snapshot(executor, pregunta=None):
         dict(label=label, command=command) for command, label in close_candidates.items()
     ]
     report["unarchived_features"] = sorted(set(report["unarchived_features"]))
-    unread = set()
+    unread, orphans = set(), []
     report["questions"], report["conflicts"], report["closed_questions"] = questions(
         messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name, supervisor_handle, pregunta,
-        unread=unread,
+        unread=unread, orphans=orphans,
     )
     # An orchestrator that woke without a new alta keeps its pane: the watcher needs its current tab.
     for question in report["questions"]:
@@ -1298,13 +1305,13 @@ def _snapshot(executor, pregunta=None):
                 question["terminal"] = panes[pane]
     position = {msg["id"]: index for index, msg in enumerate(messages)}
     handle_panes = {handle: pane for pane, handle in panes.items()}
-    # Las preguntas de los caídos salen de las listas comunes, y las ya contestadas no guardan su texto.
+    # Se rearman acá: las de los caídos no están en las listas comunes, y `closed_questions` no guarda el texto.
     fallen_questions = [row for rows in fallen.values() for row in rows]
     pool = {
         "questions": report["questions"] + [row for row in fallen_questions if "answers" not in row],
         "conflicts": report["conflicts"] + [row for row in fallen_questions if "answers" in row],
     }
-    pending_ids = {row["msg_id"] for rows in pool.values() for row in rows}
+    pending_ids = {row["msg_id"] for rows in (*pool.values(), orphans) for row in rows}
     answered_unread = [
         dict(msg_id=msg["id"], run=senders.get(msg["id"]), question=msg["subject"].removeprefix("pregunta: "))
         for msg in messages if msg["id"] in unread - pending_ids
@@ -1327,14 +1334,14 @@ def _snapshot(executor, pregunta=None):
         if working:
             since = None
         stale = None
-        if listed is not None and since is None:
+        if listed is not None and since is None and not awake:
             handles = {msg["from_handle"] for msg in mail
                        if msg["subject"].startswith("alta: ") and fields(msg["body"]).get("run") == run_id}
             stale = last_motive(tasks, mail, handles, alta_pane)
         marks = {}
         closed_unread = () if awake else unread
         text = waiting_text(
-            run_id, pool if awake else dict(pool, questions=pool["questions"] + answered_unread),
+            run_id, pool if awake else dict(pool, questions=pool["questions"] + orphans + answered_unread),
             tasks, since, position, same_pane, closed_unread, stale, marks,
         )
         if listed is not None:

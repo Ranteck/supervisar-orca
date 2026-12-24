@@ -4910,7 +4910,7 @@ if sys.argv[1:3] == ["terminal", "list"]:
   }, { results })
 })
 
-test('en_espera goes from estado to the panel with its three fields, a bad row is dropped and an older estado gives none', async () => {
+test('en_espera goes from estado to the panel with its fields, a bad row is dropped and an older estado gives none', async () => {
   await withResponseTransport('process', async (env, worker) => {
     const older = (await worker.request('pendientes')).projects[0]
     assert.equal(older.error, undefined)

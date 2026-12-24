@@ -405,6 +405,11 @@ function withoutReplacement(question: string) {
   return question.replace(/\s*(?:[·—–-]\s*)?(?:\(\s*reemplaza a\s+msg_[\p{L}\p{N}_-]+(?:[\s,]+(?:y\s+)?msg_[\p{L}\p{N}_-]+)*\s*\)|\breemplaza a\s+msg_[\p{L}\p{N}_-]+(?:[\s,]+(?:y\s+)?msg_[\p{L}\p{N}_-]+)*)/giu, '')
 }
 
+// The waiting line hides a question only when it holds all of it: estado cuts long ones.
+function shownIn(waiting: string | undefined, question: string) {
+  return waiting?.includes(withoutReplacement(question).replace(/\s+/g, ' ').trim()) ?? false
+}
+
 function title(question: string, max = 90) {
   // Skip cutTitle here: a leading statement would hide the question (N2).
   return cutAtWord(withoutReplacement(question).replace(/\s+/g, ' ').trim(), max).heading
@@ -791,7 +796,7 @@ function FallenRow({ project, item, hint }: { project: ProjectView; item: PanelF
             </Stack>
               : <Text>{hint}</Text>}
       {Boolean(item.questions?.length) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
-      {(item.questions ?? []).filter(question => question.msg_id !== item.waiting_msg).map(question =>
+      {(item.questions ?? []).filter(question => question.msg_id !== item.waiting_msg || !shownIn(item.waiting, question.question)).map(question =>
         <Text key={question.msg_id}>{(question.free_text === undefined ? '' : 'Contestada: ') + withoutReplacement(question.question)}</Text>)}
       <Text muted size="sm">
         {project.name} · {item.run} · {item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}

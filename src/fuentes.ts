@@ -577,7 +577,7 @@ export function reopenBlocked(session: Fallen['session'], profile: Fallen['profi
   }
 }
 
-// Optional extras: an invalid one is dropped alone, never its row. Without the text, nothing may refer to it.
+// Optional extras: an invalid one is dropped alone, never its row. Without the text only `te_toca` stays: the rest refer to it.
 function waitingFor(row: Record<string, unknown>): WaitingFor {
   const { waiting, waiting_msg: msg, waiting_at: at } = row
   const turn: Turn = row.te_toca === true ? { te_toca: true } : {}

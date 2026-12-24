@@ -4151,7 +4151,8 @@ const marked = makeFallen('run_marked', {
   waiting: 'Espera tu respuesta: ¿Corriste el script? (y 1 más)', te_toca: true, waiting_msg: asked.msg_id,
   questions: [asked, answeredElsewhere]
 })
-const paused = makeFallen('run_reason', { waiting: 'Espera la revisión', waiting_at: first.created_at })
+const reasonAt = '2025-12-30T08:15:00Z'
+const paused = makeFallen('run_reason', { waiting: 'Espera la revisión', waiting_at: reasonAt })
 const groupsWith = (rows: unknown[], waitingRows: unknown[]) => mockHost({ requests: { pendientes: () => ({
   incomplete: false, complete: true, projects: [{
     ...empty, id: 'alpha', name: 'alpha', caidos: rows, suspendidos: rows,
@@ -4191,7 +4192,8 @@ test('REQ-1/REQ-2/REQ-3: a closed row says what it waits for, marks its turn and
     assert.equal(reasons.length, 3)
     for (const item of reasons) {
       assert.ok(item.text.includes('Espera la revisión'))
-      assert.equal(times.filter(node => node.path.startsWith(item.path)).length, 1)
+      assert.deepEqual(times.filter(node => node.path.startsWith(item.path)).map(node => node.props.at),
+        [Date.parse(reasonAt)])
     }
     assert.deepEqual(ui.warnings, [])
     assert.deepEqual(ui.errors, [])

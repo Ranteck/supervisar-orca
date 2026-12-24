@@ -1,7 +1,7 @@
 // Adversario (6.4) de observabilidad-panel: el `estado` real, con un Orca falso, hasta la fila del panel.
 import './isolated-orca.fixture.ts'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,10 +15,17 @@ import type { Snapshot } from '../src/protocol'
 const estado = fileURLToPath(new URL('../../supervisar/skills/supervisar/scripts/estado', import.meta.url))
 const scenarios = fileURLToPath(new URL('../../supervisar/tests/test_adversario_pestanas.py', import.meta.url))
 
+// The mirror of supervisar-orca ships without ../../supervisar.
+const skip = [estado, scenarios].every(path => existsSync(path)) ? false : 'falta ../../supervisar (espejo sin el monorepo)'
+
 async function endToEnd(scenario: string, check: (snapshot: Snapshot) => Promise<void>) {
   const { repo, env } = JSON.parse(execFileSync('/usr/bin/python3', ['-B', scenarios, '--e2e', scenario], { encoding: 'utf8' })) as
     { repo: string; env: Record<string, string> }
-  await withWorker(repo, env, estado, check)
+  try {
+    await withWorker(repo, env, estado, check)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
 }
 
 async function withWorker(repo: string, env: Record<string, string>, script: string, check: (snapshot: Snapshot) => Promise<void>) {
@@ -62,7 +69,7 @@ async function panelRows(snapshot: Snapshot, title: RegExp) {
   return { ui, title: String(group.props.title), rows: ui.findAll({ type: 'ListItem', text: /run_export/ }) }
 }
 
-test('REQ-1/REQ-5 e2e: a closed job shows its last motive and since when, without a mark', () => endToEnd('motivo', async snapshot => {
+test('REQ-1/REQ-5 e2e: a closed job shows its last motive and since when, without a mark', { skip }, () => endToEnd('motivo', async snapshot => {
   const { ui, title, rows } = await panelRows(snapshot, /^Pestaña cerrada/)
   try {
     assert.equal(title, 'Pestaña cerrada · 1')
@@ -74,7 +81,7 @@ test('REQ-1/REQ-5 e2e: a closed job shows its last motive and since when, withou
   }
 }))
 
-test('REQ-2/REQ-4 e2e: a dormant job with an unread answer is marked in its group title', () => endToEnd('sin_leer', async snapshot => {
+test('REQ-2/REQ-4 e2e: a dormant job with an unread answer is marked in its group title', { skip }, () => endToEnd('sin_leer', async snapshot => {
   const { ui, title, rows } = await panelRows(snapshot, /^Dormida/)
   try {
     assert.equal(title, 'Dormida · 1 · te toca 1')
@@ -84,7 +91,7 @@ test('REQ-2/REQ-4 e2e: a dormant job with an unread answer is marked in its grou
   }
 }))
 
-test('REQ-3/REQ-7 e2e: the command of a long request is still readable on its closed row', () => endToEnd('pedido_largo', async snapshot => {
+test('REQ-3/REQ-7 e2e: the command of a long request is still readable on its closed row', { skip }, () => endToEnd('pedido_largo', async snapshot => {
   const { ui, rows } = await panelRows(snapshot, /^Pestaña cerrada/)
   try {
     assert.ok(rows[0].text.includes('make verificar-despliegue-demo'),
