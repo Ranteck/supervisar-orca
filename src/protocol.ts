@@ -47,6 +47,9 @@ export type Dormant = Fallen & { terminal: string }
 // A quiet job and what it waits for, only to be read; `waiting` comes written by `estado`.
 export type Waiting = { run: string; intent: string; waiting: string }
 
+// A tab of the flow that needs Denis and left no question to answer; it never carries the tab's text.
+export type TabNotice = { terminal: string; name: string; kind: 'permiso' | 'auto_mode' | 'sin_mandar'; since: string }
+
 export type ProjectView = {
   id: string
   name: string
@@ -56,6 +59,7 @@ export type ProjectView = {
   suspendidos: Fallen[]
   dormidas?: Dormant[]
   en_espera?: Waiting[]
+  avisos_pestana?: TabNotice[]
   error?: string
 }
 

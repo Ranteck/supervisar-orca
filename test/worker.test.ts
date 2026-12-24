@@ -4941,3 +4941,41 @@ test('en_espera goes from estado to the panel with its three fields, a bad row i
     }
   })
 })
+
+const tabNotice = { terminal: 'term_perm', name: 'orq-importar', kind: 'permiso', since: '2026-12-24T19:00:00Z' }
+
+test('avisos_pestana reaches the panel with its four fields, bad rows are dropped without blocking a reply, and an older estado gives none', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    const older = (await worker.request('pendientes')).projects[0]
+    assert.equal('avisos_pestana' in older, false)
+    writeFileSync(join(env.root, 'alpha/estado.json'), JSON.stringify({ ...fixture.alpha, avisos_pestana: [
+      { ...tabNotice, command: 'rm secreto' }, { ...tabNotice, terminal: 'otra' }, { ...tabNotice, kind: 'otro' },
+      { ...tabNotice, since: 'ayer' }, { ...tabNotice, name: 'texto ajeno' }, 'suelta'
+    ] }))
+    const later = performance.now() + 61_000
+    const clock = mock.method(performance, 'now', () => later)
+    const view = await worker.request('pendientes', { refresh: true }).finally(() => clock.mock.restore())
+    assert.equal(view.projects[0].error, undefined)
+    assert.deepEqual(view.projects[0].avisos_pestana, [tabNotice])
+    assert.deepEqual(view.projects[0].questions.map(item => item.msg_id), ['msg_alpha'])
+    assert.ok(worker.logs.some(line => line.includes('invalid_notice')))
+    assert.equal(worker.logs.some(line => line.includes('rm secreto')), false)
+    assert.equal((await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'resuelta' })).ok, true)
+  })
+})
+
+test('the bot forwards the open question but no tab notice', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  sourceState(env, { ...fixture.alpha, questions: [alphaQuestion], conflicts: [], avisos_pestana: [tabNotice] })
+  env.botResponses(openHome)
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await readAfterBotRefresh(worker)
+    assert.deepEqual(view.projects[0].avisos_pestana, [tabNotice])
+    assert.equal(commands(env, 'handoff').length, 1)
+    assert.equal(JSON.stringify(env.botCalls()).includes(tabNotice.terminal), false)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})

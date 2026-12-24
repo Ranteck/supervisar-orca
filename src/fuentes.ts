@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AnswerOrigin, BotItem, Conflict, ConflictAnswer, Fallen, ProjectView, Question, Reason, Snapshot } from './protocol'
+import type { AnswerOrigin, BotItem, Conflict, ConflictAnswer, Fallen, ProjectView, Question, Reason, Snapshot, TabNotice } from './protocol'
 import type { Mail, Project } from './vigia'
 
 // Short ASCII lines survive PTY wrapping.
@@ -116,6 +116,11 @@ def read_project(root, marker):
                     if isinstance(item, dict) else None
                     for item in report["en_espera"]
                 ]} if "en_espera" in report else {}),
+                **({"avisos_pestana": [
+                    {field: item[field] for field in ("terminal", "name", "kind", "since") if field in item}
+                    if isinstance(item, dict) else None
+                    for item in report["avisos_pestana"]
+                ]} if "avisos_pestana" in report else {}),
                 **{field: report[field] for field in ("nivel", "control_ilegible") if field in report},
             )
             if reply_to:
@@ -525,7 +530,7 @@ function question(row: Record<string, unknown>): Question {
   }
 }
 
-type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos' | 'suspendidos' | 'dormidas' | 'en_espera'> &
+type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos' | 'suspendidos' | 'dormidas' | 'en_espera' | 'avisos_pestana'> &
   { run?: string; vigia?: Omit<Project, 'id' | 'name' | 'agents'> }
 
 function missingFile(cause: unknown): boolean {
@@ -610,15 +615,24 @@ function conflictAnswer(value: unknown): ConflictAnswer {
   return { text: string(row.text), origin: answerOrigin(row.origin), label }
 }
 
+function tabNotice(row: Record<string, unknown>): TabNotice {
+  const { kind } = row
+  const name = string(row.name)
+  const since = string(row.since)
+  if ((kind !== 'permiso' && kind !== 'auto_mode' && kind !== 'sin_mandar') ||
+      !/^(sup|orq)-[^\x00-\x1f\x7f]+$/.test(name) || !Number.isFinite(Date.parse(since))) throw new TypeError('avisos_pestana')
+  return { terminal: identifier(row.terminal, /^term_/), name, kind, since }
+}
+
 function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) => void): Report {
-  function parseRows<T>(value: unknown, code: string, parse: (row: Record<string, unknown>) => T): T[] {
+  function parseRows<T>(value: unknown, code: string, parse: (row: Record<string, unknown>) => T, discard = onDiscard): T[] {
     return list(value).flatMap(row => {
       try {
         return [parse(record(row))]
       } catch (cause) {
         // The send preflight requires a trustworthy report before taking action.
-        if (!onDiscard || !(cause instanceof TypeError)) throw cause
-        onDiscard(code)
+        if (!discard || !(cause instanceof TypeError)) throw cause
+        discard(code)
         return []
       }
     })
@@ -652,6 +666,10 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
     ...(data.en_espera !== undefined && { en_espera: parseRows(data.en_espera, 'invalid_waiting', row => ({
       run: identifier(row.run, /^run_/), intent: string(row.intent), waiting: string(row.waiting)
     })) })
+  }
+  if (data.avisos_pestana !== undefined) {
+    // A notice is only shown: a bad one must not block the send preflight, and the panel read logs it.
+    report.avisos_pestana = parseRows(data.avisos_pestana, 'invalid_notice', tabNotice, onDiscard ?? (() => {}))
   }
   if (data.run !== undefined) {
     report.run = identifier(data.run, /^run_/)
