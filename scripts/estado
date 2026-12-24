@@ -5,6 +5,7 @@ import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from functools import cache
 import hashlib
 import json
 import logging
@@ -628,10 +629,14 @@ def tab_agent(tree, pane):
     return next((row for row in agents if pane and row.get("paneKey") == pane), None)
 
 
+def main_agent(agent):
+    main = agent.get("mainAgent")
+    return main if isinstance(main, dict) else {}
+
+
 def agent_activity(agent):
     """Si está trabajando y desde cuándo está quieto (segundos, o None si Orca no lo dice)."""
-    main = agent.get("mainAgent")
-    main = main if isinstance(main, dict) else {}
+    main = main_agent(agent)
     working = (main.get("state") or agent.get("state")) == "working"
     # Las dos horas pueden diferir por horas; vale la más reciente. Sin ninguna no se puede
     # fechar un motivo y no se muestra.
@@ -682,8 +687,11 @@ def waiting_text(run_id, report, tasks, quiet_since, position, same_pane=()):
     return f"Espera {one_line(motive)}" if motive else "No avisó qué espera"
 
 
-def read_notice(handle):
-    screen = run(["orca", "terminal", "read", "--terminal", handle, "--screen", "--json"])
+def read_screen(handle):
+    return run(["orca", "terminal", "read", "--terminal", handle, "--screen", "--json"])
+
+
+def read_notice(screen):
     filtered = subprocess.run(
         [sys.executable, Path(__file__).resolve().with_name("avisos")],
         input=screen.stdout, capture_output=True, text=True, timeout=30,
@@ -694,6 +702,88 @@ def read_notice(handle):
         return "no se pudo leer", True
     notice = filtered.stdout.strip()
     return notice, notice == "no se pudo leer"
+
+
+AUTO_MODE_TITLE = "Teach auto mode about your environment?"
+TAB_NOTICE_LABELS = {
+    "permiso": "frenada por un cartel de permiso",
+    "auto_mode": "frenada por el cartel de auto mode",
+    "sin_mandar": "terminó con una pregunta sin mandar",
+}
+
+
+def permission_blocked(agent):
+    program = agent.get("programStatus")
+    return (isinstance(program, dict) and program.get("state") == "blocked" and program.get("kind") == "permission"
+            and any(state in ("waiting", "blocked") for state in (agent.get("state"), main_agent(agent).get("state"))))
+
+
+def auto_mode_blocked(screen):
+    """Si el cartel de auto mode está abierto; None si no se pudo leer la pantalla."""
+    if screen.returncode:
+        return None
+    try:
+        terminal = json.loads(screen.stdout)["result"]["terminal"]
+        if terminal["source"] != "screen":
+            return None
+        rows = [row for row in terminal["tail"] if row.strip()]
+        text = " ".join(" ".join(rows[-15:]).split())
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None
+    # Tiene que estar abajo de todo: una charla que lo cita tiene el prompt debajo.
+    return text.endswith("esc to cancel") and AUTO_MODE_TITLE in text
+
+
+def unsent_question(handle, agent):
+    """La hora del aviso de `sin-mandar` si sigue vigente, y el código si su archivo no sirve."""
+    path = Path.home() / ".local/state/supervisar/avisos-pestana" / f"{handle}.json"
+    text, code = _read_state_file(path, 4096, "invalid_aviso_pestana")
+    if code:
+        return None, None if code == "missing" else code
+    try:
+        data = json.loads(text)
+        at = data["at"]
+        if data["version"] != 1 or type(data["aviso"]) is not bool or type(at) not in (int, float):
+            return None, "invalid_aviso_pestana"
+        datetime.fromtimestamp(at, timezone.utc)  # rechaza NaN, infinito y fechas fuera de rango
+    except (ValueError, KeyError, TypeError, OverflowError, OSError, RecursionError):
+        return None, "invalid_aviso_pestana"
+    if not data["aviso"]:
+        return None, None
+    if agent:
+        started = main_agent(agent).get("stateStartedAt", agent.get("stateStartedAt"))
+        # Si volvió a quedar quieta bastante después del aviso, la pestaña siguió trabajando.
+        if agent_activity(agent)[0] or (isinstance(started, (int, float))
+                                        and started / 1000 > at + WAIT_MARGIN_SECONDS):
+            return None, None
+    return at, None
+
+
+def tab_notices(tabs, without_screen, screen):
+    """Las pestañas que esperan a Denis, las pantallas ilegibles y el código de un aviso ilegible."""
+    rows, unread, file_code = [], set(), None
+    for handle, (name, agent) in tabs.items():
+        kind = "permiso" if agent and permission_blocked(agent) else None
+        since = agent_activity(agent)[1] if agent else None
+        if not kind and handle not in without_screen:
+            try:
+                dialog = auto_mode_blocked(screen(handle))
+            except ReadError:
+                dialog = None  # Se cuenta como ilegible: este control no tira el resumen.
+            if dialog is None:
+                unread.add(handle)
+            elif dialog:
+                kind = "auto_mode"
+        if not kind:
+            since, code = unsent_question(handle, agent)
+            file_code = file_code or code
+            if since is None:
+                continue
+            kind = "sin_mandar"
+        # Orca no dice cuándo apareció un cartel: vale su última quietud o, sin ella, la lectura.
+        moment = _ahora_utc() if since is None else datetime.fromtimestamp(since, timezone.utc)
+        rows.append(dict(terminal=handle, name=name, kind=kind, since=moment.strftime("%Y-%m-%dT%H:%M:%SZ")))
+    return rows, unread, file_code
 
 
 def is_archived(intent, path, data, root):
@@ -1118,7 +1208,8 @@ def _snapshot(executor, pregunta=None):
     active = {latest[run_id] for run_id in registered.keys() - closed.keys()}
     active_paths = {registered[run_id][1] for run_id in registered.keys() - closed.keys()}
     intent_counts = Counter(value[0] for value in registered.values())
-    unreadable = 0
+    unreadable = set()
+    screen = cache(read_screen)
     run_items = ([(target_run, registered[target_run])] if need_run_state else []) if pregunta is not None else sorted(registered.items())
     task_lists = {
         run_id: executor.submit(orca_rows, "orchestration", "task-list", "--run", run_id,
@@ -1228,8 +1319,9 @@ def _snapshot(executor, pregunta=None):
         if len(runs) > 1:
             report["duplicates_and_blocks"].append(f"{', '.join(runs)} sobre {kind} `{value}`")
     for terminal, intents in sorted(notice_targets.items()):
-        notice, failed = read_notice(terminal)
-        unreadable += failed
+        notice, failed = read_notice(screen(terminal))
+        if failed:
+            unreadable.add(terminal)
         if notice:
             report["notices"].append(f"`{terminal}` ({', '.join(sorted(intents))}) · {notice}")
     if pilot_msg:
@@ -1267,12 +1359,29 @@ def _snapshot(executor, pregunta=None):
                             waiting=waiting_text(run_id, report, tasks, since, position, same_pane)))
     if waiting:
         report["en_espera"] = waiting
+    tab_code = None
+    if pregunta is None:
+        own = supervisor_handle
+        if own not in live_handles:
+            own = panes.get(next((msg["sender_pane_key"] for msg in reversed(mail)
+                                  if msg["from_handle"] == supervisor_handle
+                                  and isinstance(msg.get("sender_pane_key"), str)), None))
+        watched = [(own, f"sup-{root.name}", worktrees.get(terminals.get(own)))] if own in live_handles else []
+        watched += [(tab, f"orq-{intent_slug(intent, root.name)}", tree)
+                    for run_id, intent, tab, _, tree, _ in quiet if run_id not in excluded_runs]
+        tabs = {tab: (name, tab_agent(tree, handle_panes.get(tab))) for tab, name, tree in watched}
+        # Una dormida no tiene pantalla, y la pestaña que corre `estado` no está frenada en un cartel.
+        without_screen = sleeping_handles | {os.environ.get("ORCA_TERMINAL_HANDLE")}
+        rows, unread, tab_code = tab_notices(tabs, without_screen, screen)
+        unreadable |= unread
+        if rows:
+            report["avisos_pestana"] = rows
     # Con --pregunta no hay estado de los otros runs de la tanda: el agregado saldría mal.
     report["batch"] = {} if pregunta is not None else batches(
         messages, report["questions"], report["conflicts"], fallen, report["closed_questions"]
     )
     report["debt"] = None if pregunta is not None else debt(root)
-    return report, unreadable, invalid, nivel_code, pausas_code, guardia_code, pilot_code, pilot_notice_info
+    return report, len(unreadable), invalid, nivel_code, pausas_code, guardia_code, tab_code, pilot_code, pilot_notice_info
 
 
 def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot_code=None):
@@ -1324,6 +1433,10 @@ def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot
         + " · ".join(f"{origin_labels[answer['origin']]}: {answer['text']}" for answer in row["answers"])
         + ". ¿Cuál vale?"
         for row in report["conflicts"]
+    ])
+    section("Pestañas que te esperan", [
+        f"- `{row['terminal']}` ({row['name']}) · {TAB_NOTICE_LABELS[row['kind']]}"
+        for row in report.get("avisos_pestana", ())
     ])
     columns = ("run", "intent", "branch", "progress", "status")
     if report["orchestrators"]:
@@ -1397,7 +1510,8 @@ def main():
     logging.basicConfig(format="%(message)s", level=logging.INFO)
     event = {"event": "estado", "pid": os.getpid()}
     try:
-        report, unreadable, invalid, nivel_code, pausas_code, guardia_code, pilot_code, pilot_notice_info = snapshot(args.pregunta)
+        (report, unreadable, invalid, nivel_code, pausas_code, guardia_code, tab_code, pilot_code,
+         pilot_notice_info) = snapshot(args.pregunta)
     except (ReadError, OSError, UnicodeError, KeyError, TypeError, ValueError,
             subprocess.TimeoutExpired) as error:
         event.update(outcome="error")
@@ -1432,12 +1546,13 @@ def main():
     debt = report["debt"] or {}
     unreadable_debt = debt.get("invalid", [])
     degraded = bool(unreadable or invalid or unreadable_debt or debt.get("unreadable")
-                    or nivel_code or pausas_code or guardia_code or pilot_code)
+                    or nivel_code or pausas_code or guardia_code or tab_code or pilot_code)
     event.update(outcome="degraded" if degraded else "success", nivel=report["nivel"],
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
                  conflicts=len(report["conflicts"]), caidos=len(report["caidos"]),
                  suspendidos=len(report["suspendidos"]), dormidas=len(report["dormidas"]),
                  en_espera=len(report.get("en_espera", ())),
+                 avisos_pestana=len(report.get("avisos_pestana", ())),
                  unreadable_notices=unreadable,
                  undelivered_notices=len(report["undelivered_notices"]))
     if unreadable:
@@ -1456,6 +1571,10 @@ def main():
         event.setdefault("operation", "leer guardia")
         event.setdefault("code", guardia_code)
         event["guardia_code"] = guardia_code
+    if tab_code:
+        event.setdefault("operation", "leer aviso de pestaña")
+        event.setdefault("code", tab_code)
+        event["aviso_pestana_code"] = tab_code
     if pilot_code:
         event.setdefault("operation", "escribir piloto-aviso" if pilot_code == "unwritable_piloto_aviso" else "leer piloto")
         event.setdefault("code", pilot_code)
