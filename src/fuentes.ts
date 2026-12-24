@@ -648,7 +648,7 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
       ...question(row),
       answers: list(row.answers).map(conflictAnswer)
     })),
-    // Installed estado versions predating waiting reasons omit the field.
+    // estado omits the field when nobody is waiting, and older versions never send it.
     ...(data.en_espera !== undefined && { en_espera: parseRows(data.en_espera, 'invalid_waiting', row => ({
       run: identifier(row.run, /^run_/), intent: string(row.intent), waiting: string(row.waiting)
     })) })
