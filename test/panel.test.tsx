@@ -4029,3 +4029,118 @@ test('with a read error in sight, the panel does not also say it is checking the
     ui.unmount()
   }
 })
+
+const exporting = { run: 'run_wait', intent: 'intent/exportar/intent.md', waiting: 'Espera hasta que finalice la revisión' }
+const rootJob = { run: 'run_root', intent: 'intent/intent.md', waiting: 'No avisó qué espera' }
+const longWait = {
+  run: 'run_long', intent: 'intent/migrar/intent.md',
+  waiting: 'Espera tu respuesta: ¿Importamos el histórico completo de facturación de los últimos ocho años desde el sistema viejo de contabilidad hacia la base nueva o solamente los últimos doce meses activos? (y 2 más)'
+}
+const exportingRow = { type: 'ListItem', text: /hasta que finalice la revisión/ }
+type DrawnNode = { type?: string; props?: Record<string, unknown>; children?: unknown[] }
+const drawnNodes = (node: unknown): DrawnNode[] => !node || typeof node !== 'object' ? []
+  : [node as DrawnNode, ...((node as DrawnNode).children ?? []).flatMap(drawnNodes)]
+const drawnGroup = (tree: unknown, title: string) =>
+  drawnNodes(tree).find(node => node.type === 'Collapsible' && String(node.props?.title).startsWith(title))
+const groupTitles = (tree: unknown) =>
+  drawnNodes(tree).flatMap(node => node.type === 'Collapsible' ? [String(node.props?.title)] : [])
+
+test('REQ-1: waiting jobs sit in a folded group before the closed tabs, each a name and a text with nothing to tap', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
+    incomplete: false, complete: true, projects: [
+      { ...alpha, en_espera: [exporting, rootJob] },
+      { ...beta, en_espera: [longWait] }
+    ]
+  }) } }) })
+  try {
+    const group = { type: 'Collapsible', label: 'En espera · 3' }
+    assert.equal(ui.find(group)?.props.open, false)
+    assert.equal(ui.find(exportingRow), null)
+    const titles = groupTitles(ui.tree())
+    assert.equal(titles.indexOf('En espera · 3') + 1, titles.indexOf('Pestaña cerrada · 1'))
+
+    await ui.toggle(group)
+    const item = ui.find(exportingRow)
+    assert.ok(item)
+    assert.equal(item.props.onPress, undefined)
+    assert.equal(item.props.disabled, undefined)
+    await assert.rejects(() => ui.press(item))
+    assert.equal(ui.find({ type: 'Text', text: 'exportar' })?.props.weight, 'medium')
+    assert.equal(ui.find({ type: 'Text', text: exporting.waiting })?.props.truncate, undefined)
+    // The root intent has no folder of its own, so the project names it.
+    assert.ok(ui.find({ type: 'ListItem', text: /alpha.*No avisó qué espera/s }))
+    assert.equal(ui.find({ type: 'Text', text: longWait.waiting })?.props.truncate, undefined)
+
+    const drawn = drawnNodes(drawnGroup(ui.tree(), 'En espera'))
+    assert.equal(drawn.filter(node => node.type === 'ListItem').length, 3)
+    assert.deepEqual(drawn.map(node => node.type).filter(type => /Button|Link|Input|Switch/.test(type ?? '')), [])
+    assert.equal(drawn.filter(node => node.type !== 'Collapsible').some(node => node.props?.onPress), false)
+    assert.deepEqual(ui.warnings, [])
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-7: Dormida reads and wakes the same next to the waiting list, blocked or not', async () => {
+  const dormant = { ...alpha.caidos[0], intent: 'intent/exportar/intent.md', run: 'run_wait', terminal: 'term_sleep', questions: [] }
+  const blocked = { ...dormant, run: 'run_root', intent: 'intent/intent.md', blocked: 'segundo_plano' as const }
+  let extra: { en_espera?: typeof exporting[] } = {}
+  const woken: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({
+      incomplete: false, complete: true,
+      projects: [{ ...empty, id: 'alpha', name: 'alpha', dormidas: [dormant, blocked], ...extra }]
+    }),
+    reabrir: input => { woken.push(input); return { opened: false, focused: true } }
+  } }) })
+  try {
+    await ui.toggle({ type: 'Collapsible', label: 'Dormida · 2' })
+    const before = JSON.stringify(drawnGroup(ui.tree(), 'Dormida'))
+    extra = { en_espera: [exporting, rootJob] }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Collapsible', label: 'En espera · 2' }))
+    assert.equal(JSON.stringify(drawnGroup(ui.tree(), 'Dormida')), before)
+    assert.equal(ui.find({ type: 'ListItem', text: /segundo plano/ })?.props.disabled, true)
+    await ui.press({ type: 'ListItem', text: /run_wait/ })
+    assert.deepEqual(woken, [{ project: 'alpha', run: 'run_wait' }])
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-7: an estado without en_espera, or with none waiting, draws no group and no warning', async () => {
+  let extra: { en_espera?: typeof exporting[] } = {}
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
+    incomplete: false, complete: true, projects: [{ ...alpha, ...extra }]
+  }) } }) })
+  try {
+    const before = groupTitles(ui.tree())
+    assert.deepEqual(before, ['alpha · 2', 'Pestaña cerrada · 1'])
+    assert.equal(ui.find({ type: 'Callout' }), null)
+    extra = { en_espera: [] }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.deepEqual(groupTitles(ui.tree()), before)
+    assert.equal(ui.find({ type: 'Callout' }), null)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-9: waiting jobs add nothing to the counter and leave Nadie te necesita in place', async () => {
+  let project: typeof empty & { en_espera: typeof exporting[] } = { ...beta, en_espera: [exporting, rootJob] }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ projects: [project], incomplete: false, complete: true })
+  } }) })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+    project = { ...empty, en_espera: [exporting] }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    assert.equal(ui.find({ type: 'Heading', text: /Te necesita/ }), null)
+    assert.equal(ui.find({ type: 'EmptyState' })?.label, 'Nadie te necesita')
+    assert.ok(ui.find({ type: 'Collapsible', label: 'En espera · 1' }))
+  } finally {
+    ui.unmount()
+  }
+})
