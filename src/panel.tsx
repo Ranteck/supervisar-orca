@@ -755,6 +755,20 @@ function fallenName(project: ProjectView, item: { intent: string }) {
   return item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name
 }
 
+const marked = (title: string, rows: { item: { te_toca?: true } }[]) => {
+  const turns = rows.filter(row => row.item.te_toca).length
+  return `${title} · ${rows.length}` + (turns ? ` · te toca ${turns}` : '')
+}
+
+// The word carries the mark, so it does not depend on the badge color.
+function TurnLine({ turn, since }: { turn?: true; since?: string }) {
+  if (!turn && !since) return null
+  return <Row gap="xs" align="center" wrap>
+    {turn && <Badge tone="warning">Te toca</Badge>}
+    {since && <RelativeTime at={Date.parse(since)} format="long" muted />}
+  </Row>
+}
+
 function FallenRow({ project, item, hint }: { project: ProjectView; item: PanelFallen; hint: string }) {
   const blocked = item.blocked ? fallenBlockedText[item.blocked] : null
   const state = read(fallenStates)[fallenKey(project.id, item.run)]
@@ -764,6 +778,8 @@ function FallenRow({ project, item, hint }: { project: ProjectView; item: PanelF
     onPress={blocked ? undefined : () => void reopenFallen(project, item)}>
     <Box gap="xs" grow minWidth={0}>
       <Text weight="medium">{name}</Text>
+      <TurnLine turn={item.te_toca} since={item.waiting_at} />
+      {item.waiting && <Text>{item.waiting}</Text>}
       {blocked ? <Text>{blocked}</Text>
         : state?.opening ? <Spinner label={hint === DORMANT_HINT ? "Despertando…" : "Abriendo…"} />
           : state?.info ? <Text size="sm" tone="warning">{state.info}</Text>
@@ -775,7 +791,8 @@ function FallenRow({ project, item, hint }: { project: ProjectView; item: PanelF
             </Stack>
               : <Text>{hint}</Text>}
       {Boolean(item.questions?.length) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
-      {(item.questions ?? []).map(question => <Text key={question.msg_id}>{withoutReplacement(question.question)}</Text>)}
+      {(item.questions ?? []).filter(question => question.msg_id !== item.waiting_msg).map(question =>
+        <Text key={question.msg_id}>{(question.free_text === undefined ? '' : 'Contestada: ') + withoutReplacement(question.question)}</Text>)}
       <Text muted size="sm">
         {project.name} · {item.run} · {item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}
       </Text>
@@ -1115,20 +1132,21 @@ export default function Panel() {
         {open && <List label={project.name}>{entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}</List>}
       </Collapsible>
     })}
-    {waiting.length > 0 && <Collapsible title={'En espera · ' + waiting.length}
+    {waiting.length > 0 && <Collapsible title={marked('En espera', waiting)}
       open={read(waitingOpen)} onChange={open => { set(notice, null); set(waitingOpen, open) }}>
       {read(waitingOpen) && <List label="Trabajos en espera">
         {waiting.map(({ project, item }) =>
           <ListItem key={fallenKey(project.id, item.run)}>
             <Box gap="xs" grow minWidth={0}>
               <Text weight="medium">{fallenName(project, item)}</Text>
+              <TurnLine turn={item.te_toca} />
               <Text>{item.waiting}</Text>
             </Box>
           </ListItem>
         )}
       </List>}
     </Collapsible>}
-    {fallen.length > 0 && <Collapsible title={'Pestaña cerrada · ' + fallen.length}
+    {fallen.length > 0 && <Collapsible title={marked('Pestaña cerrada', fallen)}
       description="Sin pestaña y sin pausa registrada"
       open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>
       {read(fallenOpen) && <List label="Trabajos con pestaña cerrada">
@@ -1137,7 +1155,7 @@ export default function Panel() {
         )}
       </List>}
     </Collapsible>}
-    {suspended.length > 0 && <Collapsible title={'Suspendido · ' + suspended.length}
+    {suspended.length > 0 && <Collapsible title={marked('Suspendido', suspended)}
       open={read(suspendedOpen)} onChange={open => { set(notice, null); set(suspendedOpen, open) }}>
       {read(suspendedOpen) && <List label="Trabajos suspendidos">
         {suspended.map(({ project, item }) =>
@@ -1145,7 +1163,7 @@ export default function Panel() {
         )}
       </List>}
     </Collapsible>}
-    {dormant.length > 0 && <Collapsible title={'Dormida · ' + dormant.length}
+    {dormant.length > 0 && <Collapsible title={marked('Dormida', dormant)}
       open={read(dormantOpen)} onChange={open => { set(notice, null); set(dormantOpen, open) }}>
       {read(dormantOpen) && <List label="Trabajos con pestaña dormida">
         {dormant.map(({ project, item }) =>

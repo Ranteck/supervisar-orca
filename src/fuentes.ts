@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AnswerOrigin, BotItem, Conflict, ConflictAnswer, Fallen, ProjectView, Question, Reason, Snapshot } from './protocol'
+import type { AnswerOrigin, BotItem, Conflict, ConflictAnswer, Fallen, ProjectView, Question, Reason, Snapshot, Turn, WaitingFor } from './protocol'
 import type { Mail, Project } from './vigia'
 
 // Short ASCII lines survive PTY wrapping.
@@ -106,13 +106,14 @@ def read_project(root, marker):
                 conflicts=[with_labels(item) for item in project_questions(report["conflicts"], ("answers",))],
                 **{key: [
                     {**{field: item[field] for field in fields},
-                     **({"effort": item["effort"]} if "effort" in item else {}),
+                     **{field: item[field] for field in ("effort", "waiting", "te_toca", "waiting_msg", "waiting_at")
+                        if field in item},
                      "questions": project_questions(item["questions"])}
                     for item in report.get(key, [])
                 ] for key, fields in (("caidos", fallen_fields), ("suspendidos", fallen_fields),
                                       ("dormidas", fallen_fields + ("terminal",)))},
                 **({"en_espera": [
-                    {field: item[field] for field in ("run", "intent", "waiting") if field in item}
+                    {field: item[field] for field in ("run", "intent", "waiting", "te_toca") if field in item}
                     if isinstance(item, dict) else None
                     for item in report["en_espera"]
                 ]} if "en_espera" in report else {}),
@@ -576,6 +577,18 @@ export function reopenBlocked(session: Fallen['session'], profile: Fallen['profi
   }
 }
 
+// Optional extras: an invalid one is dropped alone, never its row. Without the text, nothing may refer to it.
+function waitingFor(row: Record<string, unknown>): WaitingFor {
+  const { waiting, waiting_msg: msg, waiting_at: at } = row
+  const turn: Turn = row.te_toca === true ? { te_toca: true } : {}
+  if (typeof waiting !== 'string' || !waiting) return turn
+  return {
+    ...turn, waiting,
+    ...(typeof msg === 'string' && /^msg_[A-Za-z0-9_-]{1,106}$/.test(msg) && { waiting_msg: msg }),
+    ...(typeof at === 'string' && Number.isFinite(Date.parse(at)) && { waiting_at: at })
+  }
+}
+
 function fallen(value: unknown, unsafe: Unsafe): Fallen {
   const row = record(value)
   const created_at = string(row.created_at)
@@ -594,7 +607,8 @@ function fallen(value: unknown, unsafe: Unsafe): Fallen {
     // Installed estado versions predating reopening omit effort.
     effort: row.effort ?? 'high',
     blocked: reopenBlocked(session, profile, unsafe),
-    questions: list(row.questions).map(item => question(record(item)))
+    questions: list(row.questions).map(item => question(record(item))),
+    ...waitingFor(row)
   }
 }
 
@@ -650,7 +664,8 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
     })),
     // estado omits the field when nobody is waiting, and older versions never send it.
     ...(data.en_espera !== undefined && { en_espera: parseRows(data.en_espera, 'invalid_waiting', row => ({
-      run: identifier(row.run, /^run_/), intent: string(row.intent), waiting: string(row.waiting)
+      run: identifier(row.run, /^run_/), intent: string(row.intent), waiting: string(row.waiting),
+      ...(row.te_toca === true && { te_toca: true as const })
     })) })
   }
   if (data.run !== undefined) {

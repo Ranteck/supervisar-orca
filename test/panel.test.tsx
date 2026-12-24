@@ -4144,3 +4144,72 @@ test('REQ-9: waiting jobs add nothing to the counter and leave Nadie te necesita
     ui.unmount()
   }
 })
+
+const asked = { ...first, msg_id: 'msg_asked', question: '¿Corriste el script?' }
+const answeredElsewhere = { ...first, msg_id: 'msg_free', question: '¿Cambiamos la fecha?', free_text: 'El lunes' }
+const marked = makeFallen('run_marked', {
+  waiting: 'Espera tu respuesta: ¿Corriste el script? (y 1 más)', te_toca: true, waiting_msg: asked.msg_id,
+  questions: [asked, answeredElsewhere]
+})
+const paused = makeFallen('run_reason', { waiting: 'Espera la revisión', waiting_at: first.created_at })
+const groupsWith = (rows: unknown[], waitingRows: unknown[]) => mockHost({ requests: { pendientes: () => ({
+  incomplete: false, complete: true, projects: [{
+    ...empty, id: 'alpha', name: 'alpha', caidos: rows, suspendidos: rows,
+    dormidas: rows.map(item => ({ ...(item as object), terminal: 'term_sleep' })), en_espera: waitingRows
+  }]
+}) } })
+
+test('REQ-4: each group title says how many marks it has, folded or open', async () => {
+  const ui = await mount(panel, { host: groupsWith([marked, paused], [{ ...exporting, te_toca: true }, rootJob]) })
+  try {
+    const titles = ['En espera · 2 · te toca 1', 'Pestaña cerrada · 2 · te toca 1', 'Suspendido · 2 · te toca 1', 'Dormida · 2 · te toca 1']
+    assert.deepEqual(groupTitles(ui.tree()), titles)
+    for (const label of titles) await ui.toggle({ type: 'Collapsible', label })
+    assert.deepEqual(groupTitles(ui.tree()), titles)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-1/REQ-2/REQ-3: a closed row says what it waits for, marks its turn and does not repeat the named question', async () => {
+  const ui = await mount(panel, { host: groupsWith([marked, paused], [{ ...exporting, te_toca: true }, rootJob]) })
+  try {
+    for (const name of ['En espera', 'Pestaña cerrada', 'Suspendido', 'Dormida']) {
+      await ui.toggle({ type: 'Collapsible', label: `${name} · 2 · te toca 1` })
+    }
+    // One badge per marked row: the word carries the mark, not only its color.
+    assert.equal(ui.findAll({ type: 'Badge', text: 'Te toca' }).length, 4)
+    const rows = ui.findAll({ type: 'ListItem', text: /run_marked/ })
+    assert.equal(rows.length, 3)
+    for (const item of rows) {
+      assert.ok(item.text.includes(marked.waiting as string))
+      assert.equal(item.text.split('¿Corriste el script?').length, 2)
+      assert.match(item.text, /Contestada: ¿Cambiamos la fecha\?/)
+    }
+    const times = ui.findAll({ type: 'RelativeTime' })
+    const reasons = ui.findAll({ type: 'ListItem', text: /run_reason/ })
+    assert.equal(reasons.length, 3)
+    for (const item of reasons) {
+      assert.ok(item.text.includes('Espera la revisión'))
+      assert.equal(times.filter(node => node.path.startsWith(item.path)).length, 1)
+    }
+    assert.deepEqual(ui.warnings, [])
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('REQ-10: rows without the new fields keep today\'s titles and content', async () => {
+  const ui = await mount(panel, { host: groupsWith([makeFallen('run_old', { questions: [asked] })], [exporting]) })
+  try {
+    const titles = ['En espera · 1', 'Pestaña cerrada · 1', 'Suspendido · 1', 'Dormida · 1']
+    assert.deepEqual(groupTitles(ui.tree()), titles)
+    for (const label of titles) await ui.toggle({ type: 'Collapsible', label })
+    assert.equal(ui.find({ type: 'Badge' }), null)
+    assert.equal(ui.findAll({ type: 'ListItem', text: /¿Corriste el script\?/ }).length, 3)
+    assert.equal(ui.find({ type: 'ListItem', text: /Contestada/ }), null)
+  } finally {
+    ui.unmount()
+  }
+})

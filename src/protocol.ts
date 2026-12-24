@@ -27,7 +27,11 @@ export type Conflict = Question & {
   answers: ConflictAnswer[]
 }
 
-export type Fallen = {
+// What a job waits for, written by `estado`; older versions send none of these.
+export type Turn = { te_toca?: true }
+export type WaitingFor = Turn & { waiting?: string; waiting_msg?: string; waiting_at?: string }
+
+export type Fallen = WaitingFor & {
   run: string
   msg_id: string
   created_at: string
@@ -45,7 +49,7 @@ export type Fallen = {
 export type Dormant = Fallen & { terminal: string }
 
 // A quiet job and what it waits for, only to be read; `waiting` comes written by `estado`.
-export type Waiting = { run: string; intent: string; waiting: string }
+export type Waiting = Turn & { run: string; intent: string; waiting: string }
 
 export type ProjectView = {
   id: string

@@ -4941,3 +4941,36 @@ test('en_espera goes from estado to the panel with its three fields, a bad row i
     }
   })
 })
+
+test('REQ-10: the waiting fields go from estado to the panel and an invalid one is dropped without losing its row', async () => {
+  const env = setupPanelEnv()
+  const row = {
+    run: 'run_closed', msg_id: 'msg_alta', created_at: '2026-01-02T10:00:00Z', session: null, profile: 'claude',
+    worktree: env.alpha, status: 'inactive', intent: 'intent/exportar/intent.md', questions: []
+  }
+  const good = { waiting: 'Espera tu respuesta: ¿Seguimos?', te_toca: true, waiting_msg: 'msg_ask', waiting_at: '2026-01-02T11:00:00Z' }
+  const bad = { waiting: 7, te_toca: 'sí', waiting_msg: 'otra cosa', waiting_at: 'ayer' }
+  const rows = [{ ...row, ...good }, { ...row, run: 'run_bad', ...bad },
+    { ...row, run: 'run_orphan', waiting: '', waiting_msg: 'msg_ask', waiting_at: good.waiting_at }]
+  writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
+    ...fixture.alpha, caidos: rows, suspendidos: rows, dormidas: rows.map(item => ({ ...item, terminal: 'term_sleep' })),
+    en_espera: [
+      { run: 'run_closed', intent: row.intent, waiting: good.waiting, te_toca: true },
+      { run: 'run_bad', intent: row.intent, waiting: good.waiting, te_toca: 1 }
+    ]
+  }))
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    const { projects: [project] } = await worker.request('pendientes')
+    const extras = (item: object) => Object.fromEntries(Object.entries(item)
+      .filter(([key]) => ['waiting', 'te_toca', 'waiting_msg', 'waiting_at'].includes(key)))
+    for (const list of [project.caidos, project.suspendidos, project.dormidas!]) {
+      assert.deepEqual(list.map(item => [item.run, extras(item)]),
+        [['run_closed', good], ['run_bad', {}], ['run_orphan', {}]])
+    }
+    assert.deepEqual(project.en_espera!.map(extras), [{ waiting: good.waiting, te_toca: true }, { waiting: good.waiting }])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
