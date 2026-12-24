@@ -6,10 +6,11 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import { mountStarted } from './started.fixture.ts'
 import * as main from '../src/worker.ts'
 import { botRelay, readChannels } from '../src/bot-worker.ts'
+import * as panel from '../src/panel'
 import { readAfterBotRefresh, waitForBotRefresh } from './bot-refresh.fixture.ts'
 import * as fuentes from '../src/fuentes.ts'
 import { botBrief } from '../src/bot.ts'
@@ -4907,4 +4908,36 @@ if sys.argv[1:3] == ["terminal", "list"]:
     assert.deepEqual(await worker.request('reabrir', { project: 'alpha', run: 'run_sleep' }), { opened: false, focused: true })
     assert.deepEqual((await worker.request('pendientes')).projects[0].dormidas, [])
   }, { results })
+})
+
+test('en_espera goes from estado to the panel with its three fields, a bad row is dropped and an older estado gives none', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    const older = (await worker.request('pendientes')).projects[0]
+    assert.equal(older.error, undefined)
+    assert.equal('en_espera' in older, false)
+    const row = { run: 'run_wait', intent: 'intent/exportar/intent.md', waiting: 'Espera hasta que finalice la revisión' }
+    writeFileSync(join(env.root, 'alpha/estado.json'), JSON.stringify({ ...fixture.alpha, en_espera: [
+      { ...row, body: 'mensaje ajeno' }, { ...row, waiting: 7 }, { ...row, run: 'otro' },
+      { run: 'run_short', intent: row.intent }, 'suelta'
+    ] }))
+    const later = performance.now() + 61_000
+    const clock = mock.method(performance, 'now', () => later)
+    const view = await worker.request('pendientes', { refresh: true }).finally(() => clock.mock.restore())
+    assert.equal(view.projects[0].error, undefined)
+    assert.deepEqual(view.projects[0].en_espera, [row])
+    assert.deepEqual(view.projects[0].questions.map(item => item.msg_id), ['msg_alpha'])
+    assert.ok(worker.logs.some(line => line.includes('invalid_waiting')))
+    assert.equal(worker.logs.some(line => line.includes(row.waiting)), false)
+
+    const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => view } }) })
+    try {
+      await ui.toggle({ type: 'Collapsible', label: 'En espera · 1' })
+      const item = ui.find({ type: 'ListItem', text: /hasta que finalice la revisión/ })
+      assert.ok(item)
+      assert.ok(ui.find({ type: 'Text', text: 'exportar' }))
+      assert.equal(item.props.onPress, undefined)
+    } finally {
+      ui.unmount()
+    }
+  })
 })
