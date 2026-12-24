@@ -353,7 +353,8 @@ def _replaced_ids(messages, *, ancestry=None):
     return replaced
 
 
-def questions(messages, replies, registrations, excluded_runs, fallen, senders, live_handles, project, supervisor_handle="", pregunta=None):
+def questions(messages, replies, registrations, excluded_runs, fallen, senders, live_handles, project, supervisor_handle="", pregunta=None,
+              unread=None):
     answer_messages = defaultdict(list)
     # Junta la marca "ya resuelta (panel)" y el "anulada:" del orquestador.
     resolved_in_panel = set()
@@ -413,6 +414,11 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
             elif options and body:
                 # Not an option, so it authorizes nothing: stays open until the orchestrator follows up.
                 free_text = body
+        # Anuladas y reemplazadas ya no esperan que nadie lea la respuesta.
+        if (unread is not None and msg_id not in resolved_in_panel and msg_id.casefold() not in replaced
+                and any(not is_decision and answer.get("read") == 0 and answer["body"].strip()
+                        for answer, is_decision in answer_messages.get(msg_id, ()))):
+            unread.add(msg_id)
         if final_answer is not None:
             closed_questions[msg_id] = dict(reason="answered", answers=[final_answer[0]], origin=final_answer[1])
             continue
@@ -462,7 +468,7 @@ def questions(messages, replies, registrations, excluded_runs, fallen, senders, 
                 for body, origin in answers_by_label.values()
             ]
         if run_id in fallen:
-            fallen[run_id].append(question)
+            fallen[run_id].append(question if conflicting or free_text is None else dict(question, free_text=free_text))
         elif conflicting:
             conflicts.append(question)
         elif free_text is not None:
@@ -640,10 +646,8 @@ def agent_activity(agent):
     return working, max(since, default=None)
 
 
-def wait_motive(tasks, quiet_since):
-    """El motivo de la tarea `espera:` más nueva sin completar, si es de esta quietud."""
-    if quiet_since is None:
-        return None
+def newest_wait(tasks):
+    """La tarea `espera:` más nueva sin completar, como (hora, orden, motivo), o None."""
     pending = []
     for index, task in enumerate(tasks or ()):
         created = _parse_utc(task.get("created_at"))
@@ -651,10 +655,37 @@ def wait_motive(tasks, quiet_since):
         if (is_wait_task(task) and task.get("status") != "completed" and created
                 and isinstance(motive, str) and motive.strip()):
             pending.append((created.timestamp(), index, motive))
-    if not pending:
+    return max(pending, default=None)
+
+
+def wait_motive(tasks, quiet_since):
+    """El motivo de la última `espera:`, si es de esta quietud."""
+    newest = newest_wait(tasks) if quiet_since is not None else None
+    return newest[2] if newest and newest[0] >= quiet_since - WAIT_MARGIN_SECONDS else None
+
+
+def last_motive(tasks, mail, handles, pane):
+    """Sin hora de quietud: (motivo, hora) de la última `espera:`, si el orquestador no siguió después."""
+    newest = newest_wait(tasks)
+    if newest is None:
         return None
-    created, _, motive = max(pending)
-    return motive if created >= quiet_since - WAIT_MARGIN_SECONDS else None
+    created, _, motive = newest
+
+    def later(row):
+        at = _parse_utc(row.get("created_at"))
+        return at is not None and at.timestamp() > created
+
+    def by_orchestrator(handle, row_pane):
+        return handle in handles or bool(pane) and row_pane == pane
+
+    if any(by_orchestrator(msg["from_handle"], msg.get("sender_pane_key")) and later(msg) for msg in mail):
+        return None
+    for task in tasks:
+        author = task.get("created_by_terminal_handle"), task.get("created_by_pane_key")
+        # Sin autor no se puede atribuir a un worker: cuenta como del orquestador.
+        if later(task) and (not any(author) or by_orchestrator(*author)):
+            return None
+    return motive, datetime.fromtimestamp(created, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def question_line(question):
@@ -663,22 +694,33 @@ def question_line(question):
     return one_line(re.sub(mark, "", question, flags=re.IGNORECASE))
 
 
-def waiting_text(run_id, report, tasks, quiet_since, position, same_pane=()):
-    """Qué espera un trabajo quieto: lo que depende de Denis gana sobre el motivo avisado."""
+def waiting_text(run_id, report, tasks, quiet_since, position, same_pane=(), unread=(), stale=None, marks=None):
+    """Qué espera un trabajo quieto: lo que depende de Denis gana sobre el motivo avisado.
+
+    `unread` son las preguntas cuya respuesta nadie leyó, solo si el trabajo está cerrado o dormido.
+    `marks` recibe `te_toca`, `waiting_msg` y `waiting_at`.
+    """
+    marks = {} if marks is None else marks
     conflicts = {row["msg_id"] for row in report["conflicts"]}
     asked = sorted((row for row in (*report["questions"], *report["conflicts"])
                     if row["run"] == run_id or row["run"] is None and row["msg_id"] in same_pane),
                    key=lambda row: position[row["msg_id"]])
-    pending = [row for row in asked if "free_text" not in row]
+    pending = [row for row in asked
+               if row["msg_id"] in conflicts or row["msg_id"] in unread or "free_text" not in row]
     if pending:
         oldest = pending[0]
         lead = ("Espera que elijas cuál de tus respuestas vale" if oldest["msg_id"] in conflicts
+                else "Nadie leyó tu respuesta, hay que reabrirla" if oldest["msg_id"] in unread
                 else "Espera tu respuesta")
         more = f" (y {len(pending) - 1} más)" if len(pending) > 1 else ""
+        marks.update(te_toca=True, waiting_msg=oldest["msg_id"])
         return f"{lead}: {question_line(oldest['question'])}{more}"
     if asked:
+        marks.update(waiting_msg=asked[0]["msg_id"])
         return f"Espera que el orquestador lea tu respuesta a: {question_line(asked[0]['question'])}"
     motive = wait_motive(tasks, quiet_since)
+    if not motive and stale:
+        motive, marks["waiting_at"] = stale
     return f"Espera {one_line(motive)}" if motive else "No avisó qué espera"
 
 
@@ -1113,7 +1155,7 @@ def _snapshot(executor, pregunta=None):
     notice_targets = defaultdict(set)
     close_candidates = {}
     fallen = {}
-    quiet = []
+    seen = {}
     fall_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
     active = {latest[run_id] for run_id in registered.keys() - closed.keys()}
     active_paths = {registered[run_id][1] for run_id in registered.keys() - closed.keys()}
@@ -1156,10 +1198,10 @@ def _snapshot(executor, pregunta=None):
                    and latest_alta[run_id] == alta
                    and not any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
                                for other, (value, folder, _, msg) in global_registered.items()))
-        if current and pregunta is None:
-            quiet.append((run_id, intent, tab, pane, tree, tasks))
+        listed = None
         if current and tab in sleeping_handles:
-            report["dormidas"].append(dict(row, terminal=tab))
+            listed = dict(row, terminal=tab)
+            report["dormidas"].append(listed)
         # A paused job without its registered tab is suspended even if other terminals use its folder.
         elif (run_id not in excluded_runs and
                 (open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"
@@ -1180,14 +1222,18 @@ def _snapshot(executor, pregunta=None):
                     replaced = any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
                                    for other, (value, folder, _, msg) in global_registered.items())
                     if tasks is not None and not replaced:
+                        listed = row
                         report["suspendidos"].append(row)
                 else:
                     fallen[run_id] = row["questions"]
+                    listed = row
                     report["caidos"].append(row)
             elif not paused:
                 excluded_runs[run_id] = "fallen"
         if pregunta is not None:
             continue
+        if current or listed is not None:
+            seen[run_id] = (intent, listed, current, tab, pane, tree, tasks)
         report["duplicates_and_blocks"].extend(f"{run_id} · {title}" for title in blocks)
         mixed_intents = mixed[run_id]
         if len(mixed_intents) > 1:
@@ -1238,8 +1284,10 @@ def _snapshot(executor, pregunta=None):
         dict(label=label, command=command) for command, label in close_candidates.items()
     ]
     report["unarchived_features"] = sorted(set(report["unarchived_features"]))
+    unread = set()
     report["questions"], report["conflicts"], report["closed_questions"] = questions(
-        messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name, supervisor_handle, pregunta
+        messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name, supervisor_handle, pregunta,
+        unread=unread,
     )
     # An orchestrator that woke without a new alta keeps its pane: the watcher needs its current tab.
     for question in report["questions"]:
@@ -1250,21 +1298,50 @@ def _snapshot(executor, pregunta=None):
                 question["terminal"] = panes[pane]
     position = {msg["id"]: index for index, msg in enumerate(messages)}
     handle_panes = {handle: pane for pane, handle in panes.items()}
+    # Las preguntas de los caídos salen de las listas comunes, y las ya contestadas no guardan su texto.
+    fallen_questions = [row for rows in fallen.values() for row in rows]
+    pool = {
+        "questions": report["questions"] + [row for row in fallen_questions if "answers" not in row],
+        "conflicts": report["conflicts"] + [row for row in fallen_questions if "answers" in row],
+    }
+    pending_ids = {row["msg_id"] for rows in pool.values() for row in rows}
+    answered_unread = [
+        dict(msg_id=msg["id"], run=senders.get(msg["id"]), question=msg["subject"].removeprefix("pregunta: "))
+        for msg in messages if msg["id"] in unread - pending_ids
+    ]
     waiting = []
-    for run_id, intent, tab, alta_pane, tree, tasks in quiet:
+    for run_id, (intent, listed, current, tab, alta_pane, tree, tasks) in seen.items():
         # El cierre verificado de un traspaso viejo excluye el run después de anotarlo.
         if run_id in excluded_runs:
             continue
-        agent = tab_agent(tree, handle_panes.get(tab))
+        agent = tab_agent(tree, handle_panes.get(tab)) if current else None
         working, since = agent_activity(agent) if agent else (False, None)
+        awake = current and tab not in sleeping_handles
         # Sin agente a la vista, solo una dormida está quieta con seguridad.
-        if working or not agent and tab not in sleeping_handles:
+        quiet = current and not working and bool(agent or not awake)
+        if not quiet and listed is None:
             continue
         # Despertada y sin otra alta, su handle es nuevo y la pregunta queda sin run: la ata el pane.
         same_pane = {msg["id"] for msg in messages
                      if alta_pane and msg.get("sender_pane_key") == alta_pane}
-        waiting.append(dict(run=run_id, intent=intent,
-                            waiting=waiting_text(run_id, report, tasks, since, position, same_pane)))
+        if working:
+            since = None
+        stale = None
+        if listed is not None and since is None:
+            handles = {msg["from_handle"] for msg in mail
+                       if msg["subject"].startswith("alta: ") and fields(msg["body"]).get("run") == run_id}
+            stale = last_motive(tasks, mail, handles, alta_pane)
+        marks = {}
+        closed_unread = () if awake else unread
+        text = waiting_text(
+            run_id, pool if awake else dict(pool, questions=pool["questions"] + answered_unread),
+            tasks, since, position, same_pane, closed_unread, stale, marks,
+        )
+        if listed is not None:
+            listed.update(waiting=text, **marks)
+        if quiet:
+            waiting.append(dict(run=run_id, intent=intent, waiting=text,
+                                **({"te_toca": True} if marks.get("te_toca") else {})))
     if waiting:
         report["en_espera"] = waiting
     # Con --pregunta no hay estado de los otros runs de la tanda: el agregado saldría mal.
@@ -1338,21 +1415,41 @@ def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot
         f"{' · sin sesión' if row['new_session'] else ''}"
         for row in report["sessions"]
     ])
+
+    def waits(row):
+        parts = [row["waiting"]] if "waiting" in row else []
+        if row.get("te_toca"):
+            parts.append("Te toca")
+        if "waiting_msg" in row:
+            parts.append(f"`{row['waiting_msg']}`")
+        if "waiting_at" in row:
+            parts.append(f"avisado {row['waiting_at'][:16].replace('T', ' ')} UTC")
+        return "".join(f" · {part}" for part in parts)
+
+    def session_of(row):
+        return f"{row['profile']} {row['session']}" if row["session"] and row["profile"] else "sin sesión"
+
+    def answered_with(row):
+        return " · respuesta: " + " ".join(row["free_text"].splitlines()) if "free_text" in row else ""
+
+    section("Orquestadores suspendidos", [
+        f"- `{row['run']}` ({row['intent']}) · pestaña registrada ausente"
+        f" · en `{row['worktree']}` · {session_of(row)}{waits(row)}"
+        for row in report["suspendidos"]
+    ])
     fallen = []
     for row in report["caidos"]:
-        session = f"{row['profile']} {row['session']}" if row["session"] and row["profile"] else "sin sesión"
         fallen.append(f"- `{row['run']}` ({row['intent']}) · pestaña registrada ausente"
-                      f" · en `{row['worktree']}` · {session}")
-        fallen.extend(f"  - {question(item)}" for item in row["questions"])
+                      f" · en `{row['worktree']}` · {session_of(row)}{waits(row)}")
+        fallen.extend(f"  - {question(item)}{answered_with(item)}" for item in row["questions"])
     section("Orquestadores caídos", fallen)
     section("Orquestadores dormidos", [
         f"- `{row['run']}` ({row['intent']}) · pestaña `{row['terminal']}` dormida"
-        f" · en `{row['worktree']}` · "
-        + (f"{row['profile']} {row['session']}" if row["session"] and row["profile"] else "sin sesión")
+        f" · en `{row['worktree']}` · {session_of(row)}{waits(row)}"
         for row in report["dormidas"]
     ])
     section("En espera", [
-        f"- `{row['run']}` ({row['intent']}) · {row['waiting']}" for row in report.get("en_espera", ())
+        f"- `{row['run']}` ({row['intent']}){waits(row)}" for row in report.get("en_espera", ())
     ])
     section("Duplicados y bloqueos", [f"- {item}" for item in report["duplicates_and_blocks"]])
     section("Avisos", [f"- {item}" for item in report["notices"]])
