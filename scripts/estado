@@ -604,6 +604,76 @@ def task_status(tasks, closure, live, has_sessions):
     return progress, status, blocked
 
 
+WAIT_PREFIX = "espera:"
+# El aviso es el último comando del turno: entre crearlo y quedar quieto pasa poco.
+WAIT_MARGIN_SECONDS = 300
+WAIT_TEXT_CHARS = 200
+
+
+def is_wait_task(task):
+    return str(task.get("task_title") or "").startswith(WAIT_PREFIX)
+
+
+def one_line(text):
+    text = " ".join(text.split())
+    return text if len(text) <= WAIT_TEXT_CHARS else text[:WAIT_TEXT_CHARS - 1] + "…"
+
+
+def tab_agent(tree, pane):
+    """El agente de esa pestaña según `worktree ps`; los demás de la carpeta no cuentan."""
+    agents = (tree or {}).get("agents") or []
+    if not isinstance(agents, list) or any(not isinstance(row, dict) for row in agents):
+        raise ReadError("orca worktree ps", "invalid_rows", "falta una lista válida en agents")
+    return next((row for row in agents if pane and row.get("paneKey") == pane), None)
+
+
+def agent_activity(agent):
+    """Si está trabajando y desde cuándo está quieto (segundos, o None si Orca no lo dice)."""
+    main = agent.get("mainAgent")
+    main = main if isinstance(main, dict) else {}
+    working = (main.get("state") or agent.get("state")) == "working"
+    # Las dos horas pueden diferir por horas; vale la más reciente. Sin ninguna no se puede
+    # fechar un motivo y la fila dice que no avisó.
+    since = [value / 1000 for value in (main.get("stateStartedAt"), agent.get("stateStartedAt"))
+             if isinstance(value, (int, float))]
+    return working, max(since, default=None)
+
+
+def wait_motive(tasks, quiet_since):
+    """El motivo de la tarea `espera:` más nueva sin completar, si es de esta quietud."""
+    if quiet_since is None:
+        return None
+    pending = []
+    for index, task in enumerate(tasks or ()):
+        created = _parse_utc(task.get("created_at"))
+        motive = task.get("spec")
+        if (is_wait_task(task) and task.get("status") != "completed" and created
+                and isinstance(motive, str) and motive.strip()):
+            pending.append((created.timestamp(), index, motive))
+    if not pending:
+        return None
+    created, _, motive = max(pending)
+    return motive if created >= quiet_since - WAIT_MARGIN_SECONDS else None
+
+
+def waiting_text(run_id, report, tasks, quiet_since, position):
+    """Qué espera un trabajo quieto: lo que depende de Denis gana sobre el motivo avisado."""
+    conflicts = {row["msg_id"] for row in report["conflicts"]}
+    asked = sorted((row for row in (*report["questions"], *report["conflicts"]) if row["run"] == run_id),
+                   key=lambda row: position[row["msg_id"]])
+    pending = [row for row in asked if "free_text" not in row]
+    if pending:
+        oldest = pending[0]
+        lead = ("Espera que elijas cuál de tus respuestas vale" if oldest["msg_id"] in conflicts
+                else "Espera tu respuesta")
+        more = f" (y {len(pending) - 1} más)" if len(pending) > 1 else ""
+        return f"{lead}: {one_line(oldest['question'])}{more}"
+    if asked:
+        return f"Espera que el orquestador lea tu respuesta a: {one_line(asked[0]['question'])}"
+    motive = wait_motive(tasks, quiet_since)
+    return f"Espera {one_line(motive)}" if motive else "No avisó qué espera"
+
+
 def read_notice(handle):
     screen = run(["orca", "terminal", "read", "--terminal", handle, "--screen", "--json"])
     filtered = subprocess.run(
@@ -1035,6 +1105,7 @@ def _snapshot(executor, pregunta=None):
     notice_targets = defaultdict(set)
     close_candidates = {}
     fallen = {}
+    quiet = []
     fall_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
     active = {latest[run_id] for run_id in registered.keys() - closed.keys()}
     active_paths = {registered[run_id][1] for run_id in registered.keys() - closed.keys()}
@@ -1070,14 +1141,17 @@ def _snapshot(executor, pregunta=None):
                    questions=[], session=session, profile=profile, worktree=str(path), effort=effort,
                    status=tree.get("status") if tree else None)
         # Waking a tab changes its handle but not its pane, and it can sleep again without a new alta.
-        dormant, pane = terminal, alta.get("sender_pane_key")
-        if dormant not in live_handles and isinstance(pane, str):
-            dormant = panes.get(pane)
-        if (run_id not in excluded_runs and path in paths and dormant in sleeping_handles
-                and terminals.get(dormant) == path and latest_alta[run_id] == alta
-                and not any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
-                            for other, (value, folder, _, msg) in global_registered.items())):
-            report["dormidas"].append(dict(row, terminal=dormant))
+        tab, pane = terminal, alta.get("sender_pane_key")
+        if tab not in live_handles and isinstance(pane, str):
+            tab = panes.get(pane)
+        current = (run_id not in excluded_runs and path in paths and terminals.get(tab) == path
+                   and latest_alta[run_id] == alta
+                   and not any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
+                               for other, (value, folder, _, msg) in global_registered.items()))
+        if current and pregunta is None:
+            quiet.append((run_id, intent, tab, tree, tasks))
+        if current and tab in sleeping_handles:
+            report["dormidas"].append(dict(row, terminal=tab))
         # A paused job without its registered tab is suspended even if other terminals use its folder.
         elif (run_id not in excluded_runs and
                 (open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"
@@ -1166,6 +1240,22 @@ def _snapshot(executor, pregunta=None):
             pane = alta.get("sender_pane_key")
             if alta["from_handle"] not in live_handles and isinstance(pane, str) and terminals.get(panes.get(pane)) == path:
                 question["terminal"] = panes[pane]
+    position = {msg["id"]: index for index, msg in enumerate(messages)}
+    handle_panes = {handle: pane for pane, handle in panes.items()}
+    waiting = []
+    for run_id, intent, tab, tree, tasks in quiet:
+        # El cierre verificado de un traspaso viejo excluye el run después de anotarlo.
+        if run_id in excluded_runs:
+            continue
+        agent = tab_agent(tree, handle_panes.get(tab))
+        working, since = agent_activity(agent) if agent else (False, None)
+        # Sin agente a la vista, solo una dormida está quieta con seguridad.
+        if working or not agent and tab not in sleeping_handles:
+            continue
+        waiting.append(dict(run=run_id, intent=intent,
+                            waiting=waiting_text(run_id, report, tasks, since, position)))
+    if waiting:
+        report["en_espera"] = waiting
     # Con --pregunta no hay estado de los otros runs de la tanda: el agregado saldría mal.
     report["batch"] = {} if pregunta is not None else batches(
         messages, report["questions"], report["conflicts"], fallen, report["closed_questions"]
@@ -1250,6 +1340,9 @@ def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot
         + (f"{row['profile']} {row['session']}" if row["session"] and row["profile"] else "sin sesión")
         for row in report["dormidas"]
     ])
+    section("En espera", [
+        f"- `{row['run']}` ({row['intent']}) · {row['waiting']}" for row in report.get("en_espera", ())
+    ])
     section("Duplicados y bloqueos", [f"- {item}" for item in report["duplicates_and_blocks"]])
     section("Avisos", [f"- {item}" for item in report["notices"]])
     undelivered_rows = []
@@ -1333,6 +1426,7 @@ def main():
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
                  conflicts=len(report["conflicts"]), caidos=len(report["caidos"]),
                  suspendidos=len(report["suspendidos"]), dormidas=len(report["dormidas"]),
+                 en_espera=len(report.get("en_espera", ())),
                  unreadable_notices=unreadable,
                  undelivered_notices=len(report["undelivered_notices"]))
     if unreadable:
