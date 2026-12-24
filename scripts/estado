@@ -327,6 +327,9 @@ def answer_label(answer: str, options: list[str]) -> str | None:
     return matching_separator
 
 
+REPLACES = r"\breemplaza a\s+(msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*)"
+
+
 def _replaced_ids(messages, *, ancestry=None):
     previous = {}
     replaced = set()
@@ -336,9 +339,7 @@ def _replaced_ids(messages, *, ancestry=None):
             continue
         msg_id = msg["id"].casefold()
         ancestors = set()
-        for group in re.findall(
-            r"\breemplaza a\s+(msg_[\w-]+(?:[\s,]+(?:y\s+)?msg_[\w-]+)*)", subject.casefold()
-        ):
+        for group in re.findall(REPLACES, subject.casefold()):
             for target in re.findall(r"msg_[\w-]+", group):
                 earlier = previous.get(target)
                 if earlier is not None and order(earlier) < order(msg):
@@ -633,7 +634,7 @@ def agent_activity(agent):
     main = main if isinstance(main, dict) else {}
     working = (main.get("state") or agent.get("state")) == "working"
     # Las dos horas pueden diferir por horas; vale la más reciente. Sin ninguna no se puede
-    # fechar un motivo y la fila dice que no avisó.
+    # fechar un motivo y no se muestra.
     since = [value / 1000 for value in (main.get("stateStartedAt"), agent.get("stateStartedAt"))
              if isinstance(value, (int, float))]
     return working, max(since, default=None)
@@ -656,10 +657,17 @@ def wait_motive(tasks, quiet_since):
     return motive if created >= quiet_since - WAIT_MARGIN_SECONDS else None
 
 
-def waiting_text(run_id, report, tasks, quiet_since, position):
+def question_line(question):
+    """La pregunta sin la marca final de reemplazo, que el panel tampoco muestra."""
+    mark = rf"\s*(?:[·—–-]\s*)?(?:\(\s*{REPLACES}\s*\)|{REPLACES})\s*$"
+    return one_line(re.sub(mark, "", question, flags=re.IGNORECASE))
+
+
+def waiting_text(run_id, report, tasks, quiet_since, position, same_pane=()):
     """Qué espera un trabajo quieto: lo que depende de Denis gana sobre el motivo avisado."""
     conflicts = {row["msg_id"] for row in report["conflicts"]}
-    asked = sorted((row for row in (*report["questions"], *report["conflicts"]) if row["run"] == run_id),
+    asked = sorted((row for row in (*report["questions"], *report["conflicts"])
+                    if row["run"] == run_id or row["run"] is None and row["msg_id"] in same_pane),
                    key=lambda row: position[row["msg_id"]])
     pending = [row for row in asked if "free_text" not in row]
     if pending:
@@ -667,9 +675,9 @@ def waiting_text(run_id, report, tasks, quiet_since, position):
         lead = ("Espera que elijas cuál de tus respuestas vale" if oldest["msg_id"] in conflicts
                 else "Espera tu respuesta")
         more = f" (y {len(pending) - 1} más)" if len(pending) > 1 else ""
-        return f"{lead}: {one_line(oldest['question'])}{more}"
+        return f"{lead}: {question_line(oldest['question'])}{more}"
     if asked:
-        return f"Espera que el orquestador lea tu respuesta a: {one_line(asked[0]['question'])}"
+        return f"Espera que el orquestador lea tu respuesta a: {question_line(asked[0]['question'])}"
     motive = wait_motive(tasks, quiet_since)
     return f"Espera {one_line(motive)}" if motive else "No avisó qué espera"
 
@@ -1149,7 +1157,7 @@ def _snapshot(executor, pregunta=None):
                    and not any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
                                for other, (value, folder, _, msg) in global_registered.items()))
         if current and pregunta is None:
-            quiet.append((run_id, intent, tab, tree, tasks))
+            quiet.append((run_id, intent, tab, pane, tree, tasks))
         if current and tab in sleeping_handles:
             report["dormidas"].append(dict(row, terminal=tab))
         # A paused job without its registered tab is suspended even if other terminals use its folder.
@@ -1243,7 +1251,7 @@ def _snapshot(executor, pregunta=None):
     position = {msg["id"]: index for index, msg in enumerate(messages)}
     handle_panes = {handle: pane for pane, handle in panes.items()}
     waiting = []
-    for run_id, intent, tab, tree, tasks in quiet:
+    for run_id, intent, tab, alta_pane, tree, tasks in quiet:
         # El cierre verificado de un traspaso viejo excluye el run después de anotarlo.
         if run_id in excluded_runs:
             continue
@@ -1252,8 +1260,11 @@ def _snapshot(executor, pregunta=None):
         # Sin agente a la vista, solo una dormida está quieta con seguridad.
         if working or not agent and tab not in sleeping_handles:
             continue
+        # Despertada y sin otra alta, su handle es nuevo y la pregunta queda sin run: la ata el pane.
+        same_pane = {msg["id"] for msg in messages
+                     if alta_pane and msg.get("sender_pane_key") == alta_pane}
         waiting.append(dict(run=run_id, intent=intent,
-                            waiting=waiting_text(run_id, report, tasks, since, position)))
+                            waiting=waiting_text(run_id, report, tasks, since, position, same_pane)))
     if waiting:
         report["en_espera"] = waiting
     # Con --pregunta no hay estado de los otros runs de la tanda: el agregado saldría mal.
