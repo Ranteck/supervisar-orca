@@ -132,6 +132,15 @@ export default defineCheck({
   'suspendido-reabrir': { requests: { pendientes: snapshot(project('alpha', { suspendidos: [caido] })) } },
   'suspendido-bloqueado': { requests: { pendientes: snapshot(project('alpha', { suspendidos: [caidoBloqueado] })) } },
   'dormida': { requests: { pendientes: snapshot(project('alpha', { dormidas: [{ ...caido, terminal: 'term_demo', questions: [] }] })) } },
+  'en-espera': {
+    requests: {
+      pendientes: snapshot(project('alpha', { en_espera: [
+        { run: 'run_demo_revision', intent: 'intent/exportar/intent.md', waiting: 'Espera hasta que finalice la revisión' },
+        { run: 'run_demo_respuesta', intent: 'intent/migracion/intent.md', waiting: 'Espera tu respuesta: ' + largo.question.slice(0, 200) + ' (y 1 más)' },
+        { run: 'run_demo_callado', intent: 'intent/intent.md', waiting: 'No avisó qué espera' }
+      ] }))
+    }
+  },
   'reemplazada': {
     requests: {
       pendientes: snapshot(project('alpha', {

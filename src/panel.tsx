@@ -22,6 +22,7 @@ const readAt = atom<number | null>(null)
 const fallenOpen = atom(false)
 const suspendedOpen = atom(false)
 const dormantOpen = atom(false)
+const waitingOpen = atom(false)
 type FallenBlocked = NonNullable<PanelFallen['blocked']>
 type FallenState = { opening?: boolean; error?: string; errorTone?: Tone; info?: string }
 const fallenStates = atom<Record<string, FallenState>>({})
@@ -750,7 +751,7 @@ async function reopenFallen(project: ProjectView, item: PanelFallen) {
   }
 }
 
-function fallenName(project: ProjectView, item: PanelFallen) {
+function fallenName(project: ProjectView, item: { intent: string }) {
   return item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name
 }
 
@@ -1043,6 +1044,7 @@ export default function Panel() {
   const fallen = projects.flatMap(project => project.caidos.map((item: PanelFallen) => ({ project, item })))
   const suspended = projects.flatMap(project => project.suspendidos.map((item: PanelFallen) => ({ project, item })))
   const dormant = projects.flatMap(project => (project.dormidas ?? []).map((item: PanelFallen) => ({ project, item })))
+  const waiting = projects.flatMap(project => (project.en_espera ?? []).map(item => ({ project, item })))
   const selectedId = currentSelectedId()
   const index = expanded.findIndex(entry => entry.id === selectedId)
   if (index !== -1) return <Detail entries={expanded} index={index} />
@@ -1113,6 +1115,19 @@ export default function Panel() {
         {open && <List label={project.name}>{entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}</List>}
       </Collapsible>
     })}
+    {waiting.length > 0 && <Collapsible title={'En espera · ' + waiting.length}
+      open={read(waitingOpen)} onChange={open => { set(notice, null); set(waitingOpen, open) }}>
+      {read(waitingOpen) && <List label="Trabajos en espera">
+        {waiting.map(({ project, item }) =>
+          <ListItem key={fallenKey(project.id, item.run)}>
+            <Box gap="xs" grow minWidth={0}>
+              <Text weight="medium">{fallenName(project, item)}</Text>
+              <Text>{item.waiting}</Text>
+            </Box>
+          </ListItem>
+        )}
+      </List>}
+    </Collapsible>}
     {fallen.length > 0 && <Collapsible title={'Pestaña cerrada · ' + fallen.length}
       description="Sin pestaña y sin pausa registrada"
       open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>

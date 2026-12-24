@@ -111,6 +111,11 @@ def read_project(root, marker):
                     for item in report.get(key, [])
                 ] for key, fields in (("caidos", fallen_fields), ("suspendidos", fallen_fields),
                                       ("dormidas", fallen_fields + ("terminal",)))},
+                **({"en_espera": [
+                    {field: item[field] for field in ("run", "intent", "waiting") if field in item}
+                    if isinstance(item, dict) else None
+                    for item in report["en_espera"]
+                ]} if "en_espera" in report else {}),
                 **{field: report[field] for field in ("nivel", "control_ilegible") if field in report},
             )
             if reply_to:
@@ -520,7 +525,7 @@ function question(row: Record<string, unknown>): Question {
   }
 }
 
-type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos' | 'suspendidos' | 'dormidas'> &
+type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos' | 'suspendidos' | 'dormidas' | 'en_espera'> &
   { run?: string; vigia?: Omit<Project, 'id' | 'name' | 'agents'> }
 
 function missingFile(cause: unknown): boolean {
@@ -642,7 +647,11 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
     conflicts: parseRows(data.conflicts, 'invalid_conflict', (row): Conflict => ({
       ...question(row),
       answers: list(row.answers).map(conflictAnswer)
-    }))
+    })),
+    // Installed estado versions predating waiting reasons omit the field.
+    ...(data.en_espera !== undefined && { en_espera: parseRows(data.en_espera, 'invalid_waiting', row => ({
+      run: identifier(row.run, /^run_/), intent: string(row.intent), waiting: string(row.waiting)
+    })) })
   }
   if (data.run !== undefined) {
     report.run = identifier(data.run, /^run_/)
