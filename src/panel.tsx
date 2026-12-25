@@ -1146,44 +1146,50 @@ export default function Panel() {
         {open && <List label={project.name}>{entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}</List>}
       </Collapsible>
     })}
-    {waiting.length > 0 && <Collapsible title={marked('En espera', waiting)}
-      open={read(waitingOpen)} onChange={open => { set(notice, null); set(waitingOpen, open) }}>
-      {read(waitingOpen) && <List label="Trabajos en espera">
-        {waiting.map(({ project, item }) =>
-          <ListItem key={fallenKey(project.id, item.run)}>
-            <Box gap="xs" grow minWidth={0}>
-              <Text weight="medium">{fallenName(project, item)}</Text>
-              <TurnLine turn={item.te_toca} />
-              <Text>{item.waiting}</Text>
-            </Box>
-          </ListItem>
-        )}
-      </List>}
-    </Collapsible>}
-    {fallen.length > 0 && <Collapsible title={marked('Pestaña cerrada', fallen)}
-      description="Sin pestaña y sin pausa registrada"
-      open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>
-      {read(fallenOpen) && <List label="Trabajos con pestaña cerrada">
-        {fallen.map(({ project, item }) =>
-          <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} hint={FALLEN_REOPEN_HINT} />
-        )}
-      </List>}
-    </Collapsible>}
-    {suspended.length > 0 && <Collapsible title={marked('Suspendido', suspended)}
-      open={read(suspendedOpen)} onChange={open => { set(notice, null); set(suspendedOpen, open) }}>
-      {read(suspendedOpen) && <List label="Trabajos suspendidos">
-        {suspended.map(({ project, item }) =>
-          <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} hint={SUSPENDED_REOPEN_HINT} />
-        )}
-      </List>}
-    </Collapsible>}
-    {dormant.length > 0 && <Collapsible title={marked('Dormida', dormant)}
-      open={read(dormantOpen)} onChange={open => { set(notice, null); set(dormantOpen, open) }}>
-      {read(dormantOpen) && <List label="Trabajos con pestaña dormida">
-        {dormant.map(({ project, item }) =>
-          <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} hint={DORMANT_HINT} />
-        )}
-      </List>}
-    </Collapsible>}
+    {/* card: muted matches a hovered row in the light theme; xs: sm cuts «te toca N» at 320 px. */}
+    {[waiting, fallen, suspended, dormant].some(rows => rows.length > 0) &&
+    <Box background="card" border radius="md" paddingX="xs" paddingY="md" gap="md">
+      <Heading level={1}>Trabajos quietos</Heading>
+      {waiting.length > 0 && <Collapsible title={marked('En espera', waiting)}
+        open={read(waitingOpen)} onChange={open => { set(notice, null); set(waitingOpen, open) }}>
+        {read(waitingOpen) && <List label="Trabajos en espera">
+          {waiting.map(({ project, item }) =>
+            <ListItem key={fallenKey(project.id, item.run)}>
+              <Box gap="xs" grow minWidth={0}>
+                <Text weight="medium">{fallenName(project, item)}</Text>
+                <TurnLine turn={item.te_toca} />
+                <Text>{item.waiting}</Text>
+              </Box>
+            </ListItem>
+          )}
+        </List>}
+      </Collapsible>}
+      {fallen.length > 0 && <Collapsible title={marked('Cerrada, no sigue sola', fallen)}
+        description="Los mensajes esperan hasta que la abras."
+        open={read(fallenOpen)} onChange={open => { set(notice, null); set(fallenOpen, open) }}>
+        {read(fallenOpen) && <List label="Trabajos con pestaña cerrada">
+          {fallen.map(({ project, item }) =>
+            <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} hint={FALLEN_REOPEN_HINT} />
+          )}
+        </List>}
+      </Collapsible>}
+      {suspended.length > 0 && <Collapsible title={marked('Suspendido', suspended)}
+        open={read(suspendedOpen)} onChange={open => { set(notice, null); set(suspendedOpen, open) }}>
+        {read(suspendedOpen) && <List label="Trabajos suspendidos">
+          {suspended.map(({ project, item }) =>
+            <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} hint={SUSPENDED_REOPEN_HINT} />
+          )}
+        </List>}
+      </Collapsible>}
+      {dormant.length > 0 && <Collapsible title={marked('Dormida, se despierta sola', dormant)}
+        description="Sigue cuando le llega un mensaje."
+        open={read(dormantOpen)} onChange={open => { set(notice, null); set(dormantOpen, open) }}>
+        {read(dormantOpen) && <List label="Trabajos con pestaña dormida">
+          {dormant.map(({ project, item }) =>
+            <FallenRow key={fallenKey(project.id, item.run)} project={project} item={item} hint={DORMANT_HINT} />
+          )}
+        </List>}
+      </Collapsible>}
+    </Box>}
   </Stack>
 }

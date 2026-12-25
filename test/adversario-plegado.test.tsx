@@ -230,7 +230,7 @@ test('REQ-1 REQ-2 REQ-6 REQ-7: conflicts in folded groups count in group header,
   try {
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 2' }))
     assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 2' })?.props.open, false)
-    assert.equal(ui.find({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })?.props.open, false)
+    assert.equal(ui.find({ type: 'Collapsible', label: 'Cerrada, no sigue sola · 1' })?.props.open, false)
     assert.equal(ui.find({ type: 'ListItem', text: /¿Alpha conflicto\?/ }), null)
 
     await ui.press({ type: 'ListItem', text: /¿Beta pregunta\?/ })

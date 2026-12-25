@@ -70,9 +70,9 @@ async function panelRows(snapshot: Snapshot, title: RegExp) {
 }
 
 test('REQ-1/REQ-5 e2e: a closed job shows its last motive and since when, without a mark', { skip }, () => endToEnd('motivo', async snapshot => {
-  const { ui, title, rows } = await panelRows(snapshot, /^Pestaña cerrada/)
+  const { ui, title, rows } = await panelRows(snapshot, /^Cerrada, no sigue sola/)
   try {
-    assert.equal(title, 'Pestaña cerrada · 1')
+    assert.equal(title, 'Cerrada, no sigue sola · 1')
     assert.ok(rows[0].text.includes('Espera la revisión'))
     assert.ok(ui.find({ type: 'RelativeTime' }))
     assert.equal(ui.find({ type: 'Badge', text: 'Te toca' }), null)
@@ -84,7 +84,7 @@ test('REQ-1/REQ-5 e2e: a closed job shows its last motive and since when, withou
 test('REQ-2/REQ-4 e2e: a dormant job with an unread answer is marked in its group title', { skip }, () => endToEnd('sin_leer', async snapshot => {
   const { ui, title, rows } = await panelRows(snapshot, /^Dormida/)
   try {
-    assert.equal(title, 'Dormida · 1 · te toca 1')
+    assert.equal(title, 'Dormida, se despierta sola · 1 · te toca 1')
     assert.ok(rows[0].text.includes('Nadie leyó tu respuesta, hay que reabrir el trabajo: ¿Dos?'))
   } finally {
     ui.unmount()
@@ -92,7 +92,7 @@ test('REQ-2/REQ-4 e2e: a dormant job with an unread answer is marked in its grou
 }))
 
 test('REQ-3/REQ-7 e2e: the command of a long request is still readable on its closed row', { skip }, () => endToEnd('pedido_largo', async snapshot => {
-  const { ui, rows } = await panelRows(snapshot, /^Pestaña cerrada/)
+  const { ui, rows } = await panelRows(snapshot, /^Cerrada, no sigue sola/)
   try {
     assert.ok(rows[0].text.includes('make verificar-despliegue-demo'),
       'el comando no se ve en la fila: ' + rows[0].text)

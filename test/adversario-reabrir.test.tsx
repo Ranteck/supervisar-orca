@@ -27,7 +27,7 @@ test('a fallen row returning before its request settles still shows Abriendo and
   } }) })
   const pending: Promise<void>[] = []
   try {
-    await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1' })
+    await ui.toggle({ type: 'Collapsible', label: 'Cerrada, no sigue sola · 1' })
     pending.push(ui.press(rowSelector))
     await tick()
     assert.ok(ui.find({ type: 'Spinner', label: 'Abriendo…' }))
@@ -39,7 +39,7 @@ test('a fallen row returning before its request settles still shows Abriendo and
     pending.push(ui.post('pendientes.changed', { ok: true }))
     await tick()
     if (!ui.find(rowSelector)) {
-      pending.push(ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1' }))
+      pending.push(ui.toggle({ type: 'Collapsible', label: 'Cerrada, no sigue sola · 1' }))
       await tick()
     }
     pending.push(ui.press(rowSelector))
