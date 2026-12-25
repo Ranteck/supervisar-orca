@@ -770,7 +770,7 @@ function TurnLine({ turn, since }: { turn?: true; since?: string }) {
   if (!turn && !since) return null
   return <Row gap="xs" align="center" wrap>
     {turn && <Badge tone="warning">Te toca</Badge>}
-    {since && <RelativeTime at={Date.parse(since)} format="long" muted />}
+    {since && <Text muted size="sm">Avisado <RelativeTime at={Date.parse(since)} format="long" muted /></Text>}
   </Row>
 }
 
@@ -794,7 +794,7 @@ function FallenRow({ project, item, hint }: { project: ProjectView; item: PanelF
               </Text>
               {state.errorTone !== 'warning' && <Text muted size="sm">Tocá para reintentar.</Text>}
             </Stack>
-              : <Text>{hint}</Text>}
+              : <Text muted size="sm">{hint}</Text>}
       {Boolean(item.questions?.length) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
       {(item.questions ?? []).filter(question => question.msg_id !== item.waiting_msg || !shownIn(item.waiting, question.question)).map(question =>
         <Text key={question.msg_id}>{(question.free_text === undefined ? '' : 'Contestada: ') + withoutReplacement(question.question)}</Text>)}
@@ -1067,6 +1067,7 @@ export default function Panel() {
   const suspended = projects.flatMap(project => project.suspendidos.map((item: PanelFallen) => ({ project, item })))
   const dormant = projects.flatMap(project => (project.dormidas ?? []).map((item: PanelFallen) => ({ project, item })))
   const waiting = projects.flatMap(project => (project.en_espera ?? []).map(item => ({ project, item })))
+  const hasTurnBelow = [...waiting, ...fallen, ...suspended, ...dormant].some(row => row.item.te_toca)
   const selectedId = currentSelectedId()
   const index = expanded.findIndex(entry => entry.id === selectedId)
   if (index !== -1) return <Detail entries={expanded} index={index} />
@@ -1128,8 +1129,9 @@ export default function Panel() {
     {isBotChannel && read(botError)?.place === 'top' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{read(botError)!.message}</Text></Callout>}
     {snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} isBot={isBotChannel} />}
     {/* Folded projects still have pending work, so an all-folded queue is not an empty state. */}
-    {snapshot && entries.length === 0 && !partial && !snapshot.checking && !read(error) &&
-      <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />}
+    {snapshot && entries.length === 0 && !partial && !snapshot.checking && !read(error) && (hasTurnBelow
+      ? <EmptyState icon="bell" title="Te toca algo más abajo" description="Abrí los grupos que dicen «te toca»." />
+      : <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />)}
     {groups.filter(group => group.entries.length > 0).map(({ project, entries }) => {
       const open = !folded.includes(project.id)
       return <Collapsible key={project.id} title={`${project.name} · ${entries.length}`} open={open}

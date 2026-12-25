@@ -144,7 +144,7 @@ export default defineCheck({
   'te-toca': {
     requests: {
       pendientes: snapshot(project('alpha', {
-        caidos: [{ ...caido, te_toca: true, waiting: 'Nadie leyó tu respuesta, hay que reabrirla: ¿Retomamos la migración? (y 1 más)', waiting_msg: 'msg_caida' }],
+        caidos: [{ ...caido, te_toca: true, waiting: 'Nadie leyó tu respuesta, hay que reabrir el trabajo: ¿Retomamos la migración? (y 1 más)', waiting_msg: 'msg_caida' }],
         suspendidos: [{ ...caidoBloqueado, waiting: 'Espera la revisión del plan', waiting_at: hoursAgo(9) }],
         en_espera: [{ run: 'run_demo_respuesta', intent: 'intent/caido/intent.md', waiting: 'Espera tu respuesta: ¿Corriste el script?', te_toca: true }]
       }))

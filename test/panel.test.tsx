@@ -4215,3 +4215,57 @@ test('REQ-10: rows without the new fields keep today\'s titles and content', asy
     ui.unmount()
   }
 })
+
+test('REQ-9: marked rows below replace Nadie te necesita without changing the heading', async () => {
+  const cases = [
+    { name: 'cerrada', extra: { caidos: [marked] } },
+    { name: 'suspendida', extra: { suspendidos: [marked] } },
+    { name: 'dormida', extra: { dormidas: [{ ...marked, terminal: 'term_sleep' }] } },
+    { name: 'en espera', extra: { en_espera: [{ ...exporting, te_toca: true }] } }
+  ]
+  for (const item of cases) {
+    const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
+      incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', ...item.extra }]
+    }) } }) })
+    try {
+      assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }), item.name)
+      assert.equal(ui.find({ type: 'Heading', text: /Te necesita/ }), null, item.name)
+      const state = ui.find({ type: 'EmptyState' })
+      assert.equal(state?.label, 'Te toca algo más abajo', item.name)
+      assert.equal(state?.props.description, 'Abrí los grupos que dicen «te toca».', item.name)
+      assert.notEqual(state?.props.icon, 'check', item.name)
+    } finally {
+      ui.unmount()
+    }
+  }
+  const clean = await mount(panel, { host: groupsWith([paused], [exporting]) })
+  try {
+    const state = clean.find({ type: 'EmptyState' })
+    assert.equal(state?.label, 'Nadie te necesita')
+    assert.equal(state?.props.icon, 'check')
+  } finally {
+    clean.unmount()
+  }
+})
+
+test('TurnLine labels waiting_at as Avisado and FallenRow hints are muted and sm', async () => {
+  const ui = await mount(panel, { host: groupsWith([paused], []) })
+  try {
+    for (const label of ['Pestaña cerrada · 1', 'Suspendido · 1', 'Dormida · 1']) {
+      await ui.toggle({ type: 'Collapsible', label })
+    }
+    const avisados = ui.findAll({ type: 'Text', text: /^Avisado / })
+    assert.equal(avisados.length, 3)
+    for (const node of avisados) {
+      assert.equal(node.props.muted, true)
+      assert.equal(node.props.size, 'sm')
+    }
+    for (const hint of [reopenHint, suspendedHint, 'Tocá para despertarla: retoma el trabajo sola y gasta cuota.']) {
+      const node = ui.find({ type: 'Text', text: hint })
+      assert.equal(node?.props.muted, true, hint)
+      assert.equal(node?.props.size, 'sm', hint)
+    }
+  } finally {
+    ui.unmount()
+  }
+})

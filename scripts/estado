@@ -717,7 +717,7 @@ def waiting_text(run_id, report, tasks, quiet_since, position, same_pane=(), unr
     if pending:
         oldest = pending[0]
         lead = ("Espera que elijas cuál de tus respuestas vale" if oldest["msg_id"] in conflicts
-                else "Nadie leyó tu respuesta, hay que reabrirla" if oldest["msg_id"] in unread
+                else "Nadie leyó tu respuesta, hay que reabrir el trabajo" if oldest["msg_id"] in unread
                 else "Espera tu respuesta")
         more = f" (y {len(pending) - 1} más)" if len(pending) > 1 else ""
         marks.update(te_toca=True, waiting_msg=oldest["msg_id"])
