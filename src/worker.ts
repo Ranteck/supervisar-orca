@@ -66,11 +66,20 @@ function toPanelError(cause: unknown, fallbackOperation: string, fallbackMessage
 function filterSnapshot(view: Snapshot, answered: ReadonlySet<string>, settled: ReadonlySet<string>): Snapshot {
   return {
     ...view,
-    projects: view.projects.map(project => ({
-      ...project,
-      questions: project.questions.filter(item => item.free_text === undefined && !answered.has(item.msg_id) && !settled.has(item.msg_id)),
-      conflicts: project.conflicts.filter(item => !settled.has(item.msg_id))
-    }))
+    projects: view.projects.map(project => {
+      const questions = project.questions.filter(item => item.free_text === undefined && !answered.has(item.msg_id) && !settled.has(item.msg_id))
+      const conflicts = project.conflicts.filter(item => !settled.has(item.msg_id))
+      // Only what leaves the view here: a later read may name the same id again for another reason.
+      const gone = new Set([...project.questions.filter(item => item.free_text === undefined), ...project.conflicts]
+        .map(item => item.msg_id))
+      for (const item of [...questions, ...conflicts]) gone.delete(item.msg_id)
+      return {
+        ...project,
+        questions,
+        conflicts,
+        ...(project.en_espera && { en_espera: project.en_espera.filter(item => !item.waiting_msg || !gone.has(item.waiting_msg)) })
+      }
+    })
   }
 }
 

@@ -4942,6 +4942,78 @@ test('en_espera goes from estado to the panel with its fields, a bad row is drop
   })
 })
 
+const waitingRow = (run: string, msg_id?: string) => ({ run, intent: 'intent/exportar/intent.md',
+  waiting: 'Espera tu respuesta: ¿Seguimos?', te_toca: true, ...(msg_id && { waiting_msg: msg_id }) })
+
+async function withWaiting(report: object, run: (
+  env: ReturnType<typeof setupPanelEnv>, worker: Awaited<ReturnType<typeof mountWorker>>
+) => Promise<void>) {
+  await withResponseTransport('process', async (env, worker) => {
+    writeFileSync(join(env.root, 'alpha/estado.json'), JSON.stringify({ ...fixture.alpha, caidos: [], suspendidos: [], ...report }))
+    await run(env, worker)
+  })
+}
+
+async function panelShows(view: unknown) {
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => view } }) })
+  try {
+    return { empty: ui.find({ type: 'EmptyState' })?.label, waiting: ui.find({ type: 'Collapsible', label: /^En espera/ }) !== null }
+  } finally {
+    ui.unmount()
+  }
+}
+
+const [alphaAsked] = fixture.alpha.questions
+const [alphaClash] = fixture.alpha.conflicts
+for (const [name, report, input] of [
+  ['answering the only question', { conflicts: [] }, { msg_id: alphaAsked.msg_id, action: 'reply', body: 'a) CSV' }],
+  ['Ya resuelta', { conflicts: [] }, { msg_id: alphaAsked.msg_id, action: 'resuelta' }],
+  ['resolving a conflict', { questions: [] }, { msg_id: alphaClash.msg_id, action: 'reply', body: 'sí' }]
+] as const) {
+  test(name + ' takes its waiting row out of the view at once', async () => {
+    await withWaiting({ ...report, en_espera: [waitingRow('run_wait', input.msg_id)] }, async (_env, worker) => {
+      assert.equal((await worker.request('pendientes')).projects[0].en_espera!.length, 1)
+      await worker.request('responder', { project: 'alpha', ...input })
+      const view = await worker.request('pendientes')
+      assert.deepEqual(view.projects[0].en_espera, [])
+      assert.deepEqual(await panelShows(view), { empty: 'Nadie te necesita', waiting: false })
+    })
+  })
+}
+
+test('only the waiting row naming what left the view goes, and a later read can bring it back', async () => {
+  const second = { ...alphaAsked, msg_id: 'msg_second' }
+  const rows = [waitingRow('run_first', alphaAsked.msg_id), waitingRow('run_second', second.msg_id), waitingRow('run_old')]
+  await withWaiting({ questions: [alphaAsked, second], conflicts: [], en_espera: rows }, async (env, worker) => {
+    await worker.request('pendientes')
+    await worker.request('responder', { project: 'alpha', msg_id: alphaAsked.msg_id, action: 'reply', body: 'a) CSV' })
+    const view = await worker.request('pendientes')
+    assert.deepEqual(view.projects[0].questions.map(item => item.msg_id), ['msg_second'])
+    assert.deepEqual(view.projects[0].en_espera, rows.slice(1))
+
+    // Nobody read the answer: estado no longer lists the question, and the row is true again.
+    writeFileSync(join(env.root, 'alpha/estado.json'), JSON.stringify({ ...fixture.alpha, questions: [], conflicts: [], en_espera: rows }))
+    const later = performance.now() + 61_000
+    const clock = mock.method(performance, 'now', () => later)
+    const reread = await worker.request('pendientes', { refresh: true }).finally(() => clock.mock.restore())
+    assert.deepEqual(reread.projects[0].en_espera, rows)
+  })
+})
+
+test('a conflict on an answered question keeps its waiting row until it is resolved', async () => {
+  await withWaiting({ conflicts: [], en_espera: [waitingRow('run_wait', alphaAsked.msg_id)] }, async (env, worker) => {
+    await worker.request('pendientes')
+    await worker.request('responder', { project: 'alpha', msg_id: alphaAsked.msg_id, action: 'reply', body: 'a) CSV' })
+    writeFileSync(join(env.root, 'alpha/estado.json'), JSON.stringify({ ...fixture.alpha, questions: [],
+      conflicts: [{ ...alphaAsked, answers: alphaClash.answers }], en_espera: [waitingRow('run_wait', alphaAsked.msg_id)] }))
+    const later = performance.now() + 61_000
+    const clock = mock.method(performance, 'now', () => later)
+    const view = await worker.request('pendientes', { refresh: true }).finally(() => clock.mock.restore())
+    assert.equal(view.projects[0].conflicts.length, 1)
+    assert.equal(view.projects[0].en_espera!.length, 1)
+  })
+})
+
 test('REQ-10: the waiting fields go from estado to the panel and an invalid one is dropped without losing its row', async () => {
   const env = setupPanelEnv()
   const row = {
@@ -4955,8 +5027,8 @@ test('REQ-10: the waiting fields go from estado to the panel and an invalid one 
   writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
     ...fixture.alpha, caidos: rows, suspendidos: rows, dormidas: rows.map(item => ({ ...item, terminal: 'term_sleep' })),
     en_espera: [
-      { run: 'run_closed', intent: row.intent, waiting: good.waiting, te_toca: true },
-      { run: 'run_bad', intent: row.intent, waiting: good.waiting, te_toca: 1 }
+      { run: 'run_closed', intent: row.intent, waiting: good.waiting, te_toca: true, waiting_msg: 'msg_ask' },
+      { run: 'run_bad', intent: row.intent, waiting: good.waiting, te_toca: 1, waiting_msg: 'otra cosa' }
     ]
   }))
   const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
@@ -4968,7 +5040,7 @@ test('REQ-10: the waiting fields go from estado to the panel and an invalid one 
       assert.deepEqual(list.map(item => [item.run, extras(item)]),
         [['run_closed', good], ['run_bad', {}], ['run_orphan', {}]])
     }
-    assert.deepEqual(project.en_espera!.map(extras), [{ waiting: good.waiting, te_toca: true }, { waiting: good.waiting }])
+    assert.deepEqual(project.en_espera!.map(extras), [{ waiting: good.waiting, te_toca: true, waiting_msg: 'msg_ask' }, { waiting: good.waiting }])
   } finally {
     await worker.deactivate()
     env.cleanup()

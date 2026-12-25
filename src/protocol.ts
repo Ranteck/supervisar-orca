@@ -49,7 +49,7 @@ export type Fallen = WaitingFor & {
 export type Dormant = Fallen & { terminal: string }
 
 // A quiet job and what it waits for, only to be read; `waiting` comes written by `estado`.
-export type Waiting = Turn & { run: string; intent: string; waiting: string }
+export type Waiting = Turn & { run: string; intent: string; waiting: string; waiting_msg?: string }
 
 export type ProjectView = {
   id: string

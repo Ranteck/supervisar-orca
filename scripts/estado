@@ -1348,7 +1348,8 @@ def _snapshot(executor, pregunta=None):
             listed.update(waiting=text, **marks)
         if quiet:
             waiting.append(dict(run=run_id, intent=intent, waiting=text,
-                                **({"te_toca": True} if marks.get("te_toca") else {})))
+                                **({"te_toca": True, "waiting_msg": marks["waiting_msg"]}
+                                   if marks.get("te_toca") else {})))
     if waiting:
         report["en_espera"] = waiting
     # Con --pregunta no hay estado de los otros runs de la tanda: el agregado saldría mal.

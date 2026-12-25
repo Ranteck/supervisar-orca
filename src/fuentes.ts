@@ -113,7 +113,7 @@ def read_project(root, marker):
                 ] for key, fields in (("caidos", fallen_fields), ("suspendidos", fallen_fields),
                                       ("dormidas", fallen_fields + ("terminal",)))},
                 **({"en_espera": [
-                    {field: item[field] for field in ("run", "intent", "waiting", "te_toca") if field in item}
+                    {field: item[field] for field in ("run", "intent", "waiting", "te_toca", "waiting_msg") if field in item}
                     if isinstance(item, dict) else None
                     for item in report["en_espera"]
                 ]} if "en_espera" in report else {}),
@@ -577,6 +577,8 @@ export function reopenBlocked(session: Fallen['session'], profile: Fallen['profi
   }
 }
 
+const isMessageId = (value: unknown): value is string => typeof value === 'string' && /^msg_[A-Za-z0-9_-]{1,106}$/.test(value)
+
 // Optional extras: an invalid one is dropped alone, never its row. Without the text only `te_toca` stays: the rest refer to it.
 function waitingFor(row: Record<string, unknown>): WaitingFor {
   const { waiting, waiting_msg: msg, waiting_at: at } = row
@@ -584,7 +586,7 @@ function waitingFor(row: Record<string, unknown>): WaitingFor {
   if (typeof waiting !== 'string' || !waiting) return turn
   return {
     ...turn, waiting,
-    ...(typeof msg === 'string' && /^msg_[A-Za-z0-9_-]{1,106}$/.test(msg) && { waiting_msg: msg }),
+    ...(isMessageId(msg) && { waiting_msg: msg }),
     ...(typeof at === 'string' && Number.isFinite(Date.parse(at)) && { waiting_at: at })
   }
 }
@@ -665,7 +667,8 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
     // estado omits the field when nobody is waiting, and older versions never send it.
     ...(data.en_espera !== undefined && { en_espera: parseRows(data.en_espera, 'invalid_waiting', row => ({
       run: identifier(row.run, /^run_/), intent: string(row.intent), waiting: string(row.waiting),
-      ...(row.te_toca === true && { te_toca: true as const })
+      ...(row.te_toca === true && { te_toca: true as const }),
+      ...(isMessageId(row.waiting_msg) && { waiting_msg: row.waiting_msg })
     })) })
   }
   if (data.run !== undefined) {
