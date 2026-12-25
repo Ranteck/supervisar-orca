@@ -5014,6 +5014,37 @@ test('a conflict on an answered question keeps its waiting row until it is resol
   })
 })
 
+test('a question already answered in its tab does not leave Te toca algo más abajo for it', async () => {
+  await withWaiting({ conflicts: [], en_espera: [waitingRow('run_wait', alphaAsked.msg_id)] }, async (env, worker) => {
+    await worker.request('pendientes')
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => worker.request('pendientes'),
+      responder: input => worker.request('responder', input as never)
+    } }) })
+    try {
+      // Denis answers in the orchestrator's tab while the panel still shows the question.
+      writeFileSync(join(env.root, 'alpha/estado.json'), JSON.stringify({ ...fixture.alpha, questions: [], conflicts: [],
+        caidos: [], suspendidos: [], closed_questions: { msg_alpha: { reason: 'answered', answers: ['a) CSV'], origin: 'tab' } } }))
+      await ui.press({ type: 'ListItem', text: /¿Importamos los datos\?/ })
+      await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
+      for (let tries = 0; tries < 100 && !ui.find({ type: 'EmptyState' }); tries++) await new Promise(resolve => setTimeout(resolve, 50))
+      assert.ok(ui.find({ type: 'Callout', text: /Ya la habías respondido en su pestaña/ }))
+      assert.notEqual(ui.find({ type: 'EmptyState' })?.label, 'Te toca algo más abajo')
+    } finally {
+      ui.unmount()
+    }
+  })
+})
+
+test('a question already answered with free text in the read keeps the waiting row that names it', async () => {
+  const row = waitingRow('run_wait', alphaAsked.msg_id)
+  await withWaiting({ questions: [{ ...alphaAsked, free_text: 'mejor mañana' }], conflicts: [], en_espera: [row] }, async (_env, worker) => {
+    const view = await worker.request('pendientes')
+    assert.deepEqual(view.projects[0].questions, [])
+    assert.deepEqual(view.projects[0].en_espera, [row])
+  })
+})
+
 test('REQ-10: the waiting fields go from estado to the panel and an invalid one is dropped without losing its row', async () => {
   const env = setupPanelEnv()
   const row = {
