@@ -4309,3 +4309,102 @@ test('TurnLine labels waiting_at as Avisado and FallenRow hints are muted and sm
     ui.unmount()
   }
 })
+
+test('answering or dismissing the last question hides its en_espera row before pendientes resolves', async () => {
+  const waitingRow = { ...exporting, waiting: 'Espera tu respuesta: ¿Corriste el script?', te_toca: true, waiting_msg: asked.msg_id }
+  const snapshot = () => ({
+    incomplete: false, complete: true,
+    projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [asked], en_espera: [waitingRow] }]
+  })
+  for (const mode of ['reply', 'resuelta'] as const) {
+    let reads = 0
+    let resolveNext: ((value: ReturnType<typeof snapshot>) => void) | undefined
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => ++reads === 1 ? snapshot() : new Promise(resolve => { resolveNext = resolve }),
+      responder: () => ({ ok: true })
+    } }) })
+    try {
+      await ui.press({ type: 'ListItem', text: /¿Corriste el script\?/ })
+      if (mode === 'reply') {
+        await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
+      } else {
+        await ui.press({ type: 'Button', text: 'Ya resuelta' })
+        await ui.press({ type: 'Button', text: 'Sacar sin avisar' })
+      }
+      assert.equal(ui.find({ type: 'EmptyState' })?.label, 'Nadie te necesita', mode)
+      assert.equal(drawnGroup(ui.tree(), 'En espera'), undefined, mode)
+      assert.equal(ui.find({ type: 'Collapsible', label: /En espera/ }), null, mode)
+    } finally {
+      resolveNext?.(snapshot())
+      ui.unmount()
+    }
+  }
+})
+
+test('already-answered reply shows its notice without waiting for an unresolved pendientes read', async () => {
+  const waitingRow = { ...exporting, waiting: 'Espera tu respuesta: ¿Corriste el script?', te_toca: true, waiting_msg: asked.msg_id }
+  const snapshot = () => ({
+    incomplete: false, complete: true,
+    projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [asked], en_espera: [waitingRow] }]
+  })
+  let reads = 0
+  let resolveNext: ((value: ReturnType<typeof snapshot>) => void) | undefined
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ++reads === 1 ? snapshot() : new Promise(resolve => { resolveNext = resolve }),
+    responder: () => ({ ok: false, answered: true, message: 'Ya la habías respondido en su pestaña.' })
+  } }) })
+  try {
+    await ui.press({ type: 'ListItem', text: /¿Corriste el script\?/ })
+    await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
+    assert.ok(ui.find({ type: 'Callout', text: /Ya la habías respondido/ }))
+    assert.equal(ui.find({ type: 'EmptyState' })?.label, 'Nadie te necesita')
+    assert.equal(drawnGroup(ui.tree(), 'En espera'), undefined)
+    resolveNext?.({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', en_espera: [] }] })
+  } finally {
+    resolveNext?.({ incomplete: false, complete: true, projects: [{ ...empty, id: 'alpha', name: 'alpha', en_espera: [] }] })
+    ui.unmount()
+  }
+})
+
+test('en_espera row stays when a conflict with the same msg_id remains visible, and returns on a read without the question', async () => {
+  const waitingRow = { ...exporting, waiting: 'Espera tu respuesta: ¿Corriste el script?', te_toca: true, waiting_msg: asked.msg_id }
+  const conflict = {
+    ...asked,
+    question: '¿Mostramos el aviso?',
+    answers: [
+      { text: 'sí', origin: 'supervisor' as const, label: null },
+      { text: 'no', origin: 'tab' as const, label: null }
+    ]
+  }
+  let current: { incomplete: boolean; complete: boolean; projects: Record<string, unknown>[] } = {
+    incomplete: false, complete: true,
+    projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [asked], conflicts: [], en_espera: [waitingRow] }]
+  }
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => current,
+    responder: () => ({ ok: true })
+  } }) })
+  try {
+    // Answering the question hides its en_espera row immediately while the question is still in the current view.
+    await ui.press({ type: 'ListItem', text: /¿Corriste el script\?/ })
+    await ui.press({ type: 'ListItem', text: /^b\) JSON/ })
+    assert.equal(drawnGroup(ui.tree(), 'En espera'), undefined)
+    // A read bringing a conflict on the same msg_id keeps the en_espera row visible (sent only hides the question).
+    current = {
+      incomplete: false, complete: true,
+      projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [asked], conflicts: [conflict], en_espera: [waitingRow] }]
+    }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Collapsible', label: 'En espera · 1 · te toca 1' }))
+    // A new read that still names waiting_msg without the question or conflict shows the row again.
+    current = {
+      incomplete: false, complete: true,
+      projects: [{ ...empty, id: 'alpha', name: 'alpha', questions: [], conflicts: [], en_espera: [waitingRow] }]
+    }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Collapsible', label: 'En espera · 1 · te toca 1' }))
+    assert.equal(ui.find({ type: 'EmptyState' })?.label, 'Te toca algo más abajo')
+  } finally {
+    ui.unmount()
+  }
+})
