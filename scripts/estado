@@ -1033,7 +1033,7 @@ def _snapshot(executor, pregunta=None):
         raise ReadError("leer run", "invalid_run", "supervisar/run no contiene un run válido")
     mail = inbox()
     messages = [msg for msg in mail if msg["to_handle"] == f"run:{supervisor}"]
-    registered, closed, latest, senders, mixed, invalid, _, latest_intent = identify(messages)
+    registered, closed, latest, senders, mixed, invalid, _, _ = identify(messages)
     global_registered, global_closures, _, global_senders, _, _, latest_alta, _ = identify(mail)
     historical_closures = defaultdict(list)
     for msg in messages:
@@ -1041,9 +1041,16 @@ def _snapshot(executor, pregunta=None):
         if (kind == "cierre" and msg["id"] not in global_senders and
                 re.fullmatch(r"resultado: terminado · (?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", msg["body"])):
             historical_closures[intent].append(msg)
-    superseded = {run_id for run_id, (intent, _, _, alta) in registered.items()
-                  if order(alta) < order(latest_intent[intent])}
-    excluded_runs = dict.fromkeys(superseded, "superseded") | dict.fromkeys(closed, "closed")
+    # Varios orquestadores comparten intent: solo una alta posterior de la misma rama puede reemplazar.
+    rejected = {row["msg_id"] for row in invalid if row["code"] == "invalid_registration"}
+    newest = {}
+    for msg in messages:  # de la más vieja a la más nueva: queda la última por intent y rama
+        kind, _, intent = msg["subject"].partition(": ")
+        if kind == "alta" and msg["id"] not in rejected:
+            newest[intent, fields(msg["body"])["rama"]] = msg
+    older = {run_id for run_id, (intent, _, data, alta) in registered.items()
+             if order(alta) < order(newest[intent, data["rama"]])}
+    excluded_runs = dict.fromkeys(closed, "closed")
     target_run = None
     need_run_state = need_terminals = True
     if pregunta is not None:
@@ -1060,8 +1067,7 @@ def _snapshot(executor, pregunta=None):
             elif closure is not None and order(closure) > order(alta):
                 excluded_runs.setdefault(target_run, "closed")
                 need_run_state = False
-        need_terminals = need_run_state or (target is not None and target_run is None)
-    worktrees = orca_rows("worktree", "ps", "--limit", "10000", key="worktrees") if need_run_state else []
+        need_terminals = need_run_state or (target is not None and (target_run is None or target_run in older))
     terminal_rows = orca_rows("terminal", "list", "--limit", "10000", key="terminals") if need_terminals else []
     live_handles, terminals, existing_terminals = set(), {}, {}
     temporary = Counter()
@@ -1085,6 +1091,14 @@ def _snapshot(executor, pregunta=None):
             live_handles.add(row["handle"])
             if path:
                 terminals[row["handle"]] = path
+    # Ni con la pestaña a la vista (su handle, o su pane si despertó) se da por reemplazado.
+    superseded = {run_id for run_id in older - closed.keys()
+                  if registered[run_id][3]["from_handle"] not in live_handles
+                  and registered[run_id][3].get("sender_pane_key") not in panes}
+    excluded_runs.update(dict.fromkeys(superseded, "superseded"))
+    if target_run in superseded:
+        need_run_state = False
+    worktrees = orca_rows("worktree", "ps", "--limit", "10000", key="worktrees") if need_run_state else []
     paths = ({Path(line).resolve() for field in git("worktree", "list", "--porcelain", "-z").split("\0")
               if (line := field.removeprefix("worktree ")) != field}
              if need_run_state else set())
