@@ -285,7 +285,9 @@ def _sin_pestania(destino: str) -> bool:
     rows = result.get("terminals")
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ResponderError("orca terminal list", "invalid_output", "falta la lista de pestañas")
-    if any(row.get("handle") == handle for row in rows):
+    # El mismo criterio que `is_live_terminal` de estado: una dormida dice "exited" pero sigue conectada.
+    if any(row.get("handle") == handle and (row.get("verdict") != "exited" or row.get("connected") is True)
+           for row in rows):
         return False
     if result.get("truncated") or len(rows) >= _LIMITE_TERMINALES:
         raise ResponderError("orca terminal list", "truncated", "Orca devolvió una lista incompleta")
