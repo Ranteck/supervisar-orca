@@ -4181,6 +4181,22 @@ test('tab notices head their project list with a "?" badge and add to every coun
   } finally { ui.unmount() }
 })
 
+test('tab notices go from oldest to newest and place their project by the oldest one', async () => {
+  const [perm, auto] = tabNotices
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
+    projects: [alpha, { ...empty, avisos_pestana: [
+      { ...perm, since: '2020-01-02T12:00:00Z' }, { ...auto, since: '2020-01-01T12:00:00Z' }
+    ] }], incomplete: false, complete: true
+  }) } }) })
+  try {
+    assert.equal(ui.findAll({ type: 'Collapsible' })[0].props.title, 'Vacío · 2')
+    const rows = drawnNodes(drawnGroup(ui.tree(), 'Vacío')).filter(node => node.type === 'ListItem').map(node => JSON.stringify(node))
+    assert.match(rows[0], /Frenada por el cartel de modo automático/)
+    assert.match(rows[1], /Frenada por un permiso/)
+    assert.match(rows[0], /sup-alpha · ir a la pestaña/)
+  } finally { ui.unmount() }
+})
+
 test('tapping a tab notice goes to its tab and a failed focus is shown on the row', async () => {
   const focused: unknown[] = []
   let result: boolean | Error = false

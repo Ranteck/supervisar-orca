@@ -725,7 +725,7 @@ function TabNoticeRow({ item }: { item: TabNotice }) {
       </Box>
       <Box direction="row" align="center" gap="xs" minWidth={0}>
         <Box grow minWidth={0}>
-          <Text muted size="sm" truncate>{item.name.replace(/^orq-/, '')}</Text>
+          <Text muted size="sm" truncate>{`${item.name.replace(/^orq-/, '')} · ir a la pestaña`}</Text>
         </Box>
         <Box shrink={false}>
           <RelativeTime at={at} format="duration" tone={isOld(at) ? 'warning' : undefined} />
@@ -1050,6 +1050,9 @@ function setProjectExpanded(projectId: string, expanded: boolean) {
   set(foldedProjects, expanded ? folded.filter(id => id !== projectId) : [...folded, projectId])
 }
 
+const tabNoticesOf = (project: ProjectView) =>
+  [...project.avisos_pestana ?? []].sort((a, b) => Date.parse(a.since) - Date.parse(b.since))
+
 function groupEntries(projects: ProjectView[], resolved: string[], submitted?: Entry) {
   const groups = projects.map(project => {
     const questions = [...project.questions, ...project.conflicts]
@@ -1064,11 +1067,11 @@ function groupEntries(projects: ProjectView[], resolved: string[], submitted?: E
     })
     return { project, entries }
   })
-  return groups.sort((a, b) => {
-    const atA = a.entries[0] ? (Date.parse(a.entries[0].item.created_at) || 0) : Infinity
-    const atB = b.entries[0] ? (Date.parse(b.entries[0].item.created_at) || 0) : Infinity
-    return atA - atB
-  })
+  const oldest = ({ project, entries }: typeof groups[number]) => Math.min(
+    entries[0] ? (Date.parse(entries[0].item.created_at) || 0) : Infinity,
+    ...tabNoticesOf(project).slice(0, 1).map(item => Date.parse(item.since))
+  )
+  return groups.sort((a, b) => oldest(a) - oldest(b))
 }
 
 export default function Panel() {
@@ -1091,8 +1094,7 @@ export default function Panel() {
   const retained = selectedId === null ? undefined
     : (form?.submittedEntry ?? (read(openEntry)?.id === selectedId ? read(openEntry) ?? undefined : undefined))
   if (retained) return <Detail entries={[retained]} index={0} outsideQueue={folded.includes(retained.project.id)} />
-  const notices = (project: ProjectView) => project.avisos_pestana ?? []
-  const noticeCount = (list: ProjectView[]) => list.reduce((sum, project) => sum + notices(project).length, 0)
+  const noticeCount = (list: ProjectView[]) => list.reduce((sum, project) => sum + tabNoticesOf(project).length, 0)
   const hiddenNotices = noticeCount(projects.filter(project => folded.includes(project.id)))
   const total = entries.length + noticeCount(projects)
   const count = expanded.length + noticeCount(projects) - hiddenNotices
@@ -1149,12 +1151,12 @@ export default function Panel() {
     {/* Folded projects still have pending work, so an all-folded queue is not an empty state. */}
     {snapshot && total === 0 && !partial && !snapshot.checking && !read(error) &&
       <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />}
-    {groups.filter(group => group.entries.length + notices(group.project).length > 0).map(({ project, entries }) => {
+    {groups.filter(group => group.entries.length + tabNoticesOf(group.project).length > 0).map(({ project, entries }) => {
       const open = !folded.includes(project.id)
-      return <Collapsible key={project.id} title={`${project.name} · ${notices(project).length + entries.length}`} open={open}
+      return <Collapsible key={project.id} title={`${project.name} · ${tabNoticesOf(project).length + entries.length}`} open={open}
         onChange={expanded => setProjectExpanded(project.id, expanded)}>
         {open && <List label={project.name}>
-          {notices(project).map(item => <TabNoticeRow key={tabNoticeKey(item)} item={item} />)}
+          {tabNoticesOf(project).map(item => <TabNoticeRow key={tabNoticeKey(item)} item={item} />)}
           {entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}
         </List>}
       </Collapsible>
