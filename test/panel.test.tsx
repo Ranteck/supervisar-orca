@@ -152,7 +152,7 @@ test('all projects folded shows the pending heading and project count without th
   } finally { ui.unmount() }
 })
 
-test('a parked answer says it waits until someone opens that work', async () => {
+test('a parked answer says it is saved and unread, and what to do', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ ...projectSnapshot(), projects: [beta, { ...alpha, conflicts: [], caidos: [] }] }),
     responder: () => ({ ok: true, waiting: true })
@@ -160,10 +160,10 @@ test('a parked answer says it waits until someone opens that work', async () => 
   try {
     await ui.press(firstRow)
     await ui.press({ type: 'ListItem', text: 'a) CSV' })
-    const callout = ui.find({ type: 'Callout', text: /Queda esperando hasta que alguien abra ese trabajo/ })
+    const callout = ui.find({ type: 'Callout', text: /\. Quedó guardada, pero Orca todavía no le avisó\. Si no reacciona, abrí su pestaña o pedile al supervisor que lo retome/ })
     assert.ok(callout)
     assert.equal(callout.props.tone, 'warning')
-    assert.equal(callout.props.title, 'En espera')
+    assert.equal(callout.props.title, 'Todavía sin leer')
   } finally { ui.unmount() }
 })
 
