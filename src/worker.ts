@@ -10,6 +10,8 @@ import type { ChannelsInput, ChannelsState, ChannelsView, Snapshot } from './pro
 
 const minute = 60_000
 const debounce = 5_000
+// Events closer together than the debounce must not postpone the read forever.
+const debounceLimit = 15_000
 const startupWindow = 30_000
 const recheckDelay = 15_000
 // Leave a margin before Orca's 30 s panel request timeout.
@@ -143,6 +145,7 @@ export default function activate(
   let recheckAt: number | undefined
   let stopped = false
   let dirty = false
+  let pendingSince: number | undefined
   let watchDeadline: number | undefined
   let botDeadline: number | undefined
   const own = new Set<string>()
@@ -183,6 +186,7 @@ export default function activate(
     const early = started - activatedAt < startupWindow
     const rechecking = recheckAt !== undefined
     recheckAt = undefined
+    pendingSince = undefined
     // Reads never overlap, so every older one has finished: this one is authoritative.
     reopened.clear()
     const failures: { operation: string; code: string }[] = []
@@ -728,7 +732,10 @@ export default function activate(
         main === 'working' || main === 'blocked')
     }
     if (inflight) dirty = true
-    else schedule(debounce)
+    else {
+      pendingSince ??= performance.now()
+      schedule(Math.min(debounce, pendingSince + debounceLimit - performance.now()))
+    }
   })
   schedule(debounce)
   stop = async () => {
