@@ -1059,8 +1059,7 @@ function groupEntries(projects: ProjectView[], resolved: string[], submitted?: E
 export default function Panel() {
   const snapshot = read(view)
   const projects = snapshot?.projects ?? []
-  const resolved = read(sent)
-  const groups = groupEntries(projects, resolved)
+  const groups = groupEntries(projects, read(sent))
   const entries = groups.flatMap(group => group.entries)
   const folded = readFoldedProjects()
   const expanded = expandedEntries(entries, folded)
@@ -1068,11 +1067,11 @@ export default function Panel() {
   const suspended = projects.flatMap(project => project.suspendidos.map((item: PanelFallen) => ({ project, item })))
   const dormant = projects.flatMap(project => (project.dormidas ?? []).map((item: PanelFallen) => ({ project, item })))
   // Same rule as filterSnapshot in worker.ts: drop rows naming a question or conflict still in the view that `sent` hides.
-  const waiting = groups.flatMap(({ project, entries: visible }) => {
-    const gone = new Set([...project.questions, ...project.conflicts].map(item => item.msg_id))
-    for (const entry of visible) gone.delete(entry.item.msg_id)
+  const shown = new Set(entries.map(entry => entry.id))
+  const waiting = projects.flatMap(project => {
+    const listed = new Set([...project.questions, ...project.conflicts].map(item => item.msg_id))
     return (project.en_espera ?? [])
-      .filter(item => !item.waiting_msg || !gone.has(item.waiting_msg))
+      .filter(({ waiting_msg: msg }) => !msg || !listed.has(msg) || shown.has(JSON.stringify([project.id, msg])))
       .map(item => ({ project, item }))
   })
   const hasTurnBelow = [...waiting, ...fallen, ...suspended, ...dormant].some(row => row.item.te_toca)

@@ -4408,3 +4408,20 @@ test('en_espera row stays when a conflict with the same msg_id remains visible, 
     ui.unmount()
   }
 })
+
+test('En espera keeps the order of the projects, whichever has the oldest question', async () => {
+  const row = (run: string) => ({ ...exporting, run, intent: `intent/${run}/intent.md`, waiting: 'Espera la revisión' })
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
+    incomplete: false, complete: true, projects: [
+      { ...empty, id: 'alpha', name: 'alpha', en_espera: [row('primero')] },
+      { ...empty, id: 'beta', name: 'beta', questions: [asked], en_espera: [row('segundo')] }
+    ]
+  }) } }) })
+  try {
+    await ui.toggle({ type: 'Collapsible', label: 'En espera · 2' })
+    const drawn = JSON.stringify(ui.tree())
+    assert.ok(drawn.includes('primero') && drawn.indexOf('primero') < drawn.indexOf('segundo'))
+  } finally {
+    ui.unmount()
+  }
+})
