@@ -484,7 +484,8 @@ export default function activate(
         else answered.add(msgId)
         if (recent && 'view' in recent) recent = { ...recent, view: visible(recent.view) }
       }, origin, projectPath, cliDirectory)
-      if (waiting) warnings.push({ level: 'warn', operation: 'orca orchestration send', code: waiting })
+      // The responder sends with `reply` or `send` and does not say which.
+      if (waiting) warnings.push({ level: 'warn', operation: 'orca orchestration', code: waiting })
       if (cleanupWarning) warnings.push({ level: 'warn', operation: cleanupWarning.operation, code: cleanupWarning.code })
       if (origin === 'panel') orca.panels.post('pendientes.changed', { ok: true })
       if (recent && 'view' in recent) {

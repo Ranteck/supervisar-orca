@@ -1107,7 +1107,7 @@ test('process reports a parked answer as waiting and logs the Orca code', async 
     }), { ok: true, waiting: true })
     const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
     assert.deepEqual([log.outcome, log.code, log.warnings[0]],
-      ['success', 'sent', { level: 'warn', operation: 'orca orchestration send', code: 'recipient_delivery_held' }])
+      ['success', 'sent', { level: 'warn', operation: 'orca orchestration', code: 'recipient_delivery_held' }])
   })
 })
 
