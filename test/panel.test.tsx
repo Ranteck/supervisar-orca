@@ -4200,8 +4200,9 @@ test('tab notices go from oldest to newest and place their project by the oldest
 test('tapping a tab notice goes to its tab and a failed focus is shown on the row', async () => {
   const focused: unknown[] = []
   let result: boolean | Error = false
+  let at = since
   const ui = await mount(panel, { host: mockHost({ requests: {
-    pendientes: () => ({ projects: [{ ...empty, avisos_pestana: tabNotices.slice(0, 1) }], incomplete: false, complete: true }),
+    pendientes: () => ({ projects: [{ ...empty, avisos_pestana: [{ ...tabNotices[0], since: at }] }], incomplete: false, complete: true }),
     'ir-a-pestana': input => {
       focused.push(input)
       if (result instanceof Error) throw result
@@ -4212,6 +4213,10 @@ test('tapping a tab notice goes to its tab and a failed focus is shown on the ro
   try {
     await ui.press(permissionRow)
     assert.deepEqual(focused, [{ terminal: 'term_perm' }])
+    assert.equal(ui.find(failure)?.props.tone, 'danger')
+    // Without an agent in sight, estado dates the notice at each read.
+    at = '2026-12-08T12:04:00Z'
+    await ui.post('pendientes.changed', { ok: true })
     assert.equal(ui.find(failure)?.props.tone, 'danger')
     result = true
     await ui.press(permissionRow)

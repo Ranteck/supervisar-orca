@@ -704,7 +704,7 @@ const tabNoticeText: Record<TabNotice['kind'], string> = {
   auto_mode: 'Frenada por el cartel de modo automático',
   sin_mandar: 'Te preguntó algo sin mandarlo'
 }
-const tabNoticeKey = (item: TabNotice) => item.terminal + item.since
+const tabNoticeKey = (item: TabNotice) => item.terminal + item.kind
 const tabNoticeErrors = atom<Record<string, string>>({})
 
 function TabNoticeRow({ item }: { item: TabNotice }) {

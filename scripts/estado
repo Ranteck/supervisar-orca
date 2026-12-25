@@ -1266,7 +1266,11 @@ def _snapshot(executor, pregunta=None):
         if tab not in live_handles and isinstance(pane, str):
             tab = panes.get(pane)
         own_tab = (path in paths and terminals.get(tab) == path and latest_alta[run_id] == alta
+                   # Dos orquestadores despiertos comparten intent y carpeta: el alta nueva solo tapa a la vieja si
+                   # salió de su misma pestaña o la vieja duerme.
                    and not any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
+                               and (tab in sleeping_handles
+                                    or tab in (msg["from_handle"], panes.get(msg.get("sender_pane_key"))))
                                for other, (value, folder, _, msg) in global_registered.items()))
         current = run_id not in excluded_runs and own_tab
         # Archivar no es cerrar: hasta su `cierre` la pestaña sigue en el flujo y puede tener un aviso.
