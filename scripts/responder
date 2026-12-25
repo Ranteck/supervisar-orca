@@ -282,6 +282,7 @@ def _sin_pestania(destino: str) -> bool:
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ResponderError("orca terminal list", "invalid_output", "falta la lista de pestañas")
     # El mismo criterio que `is_live_terminal` de estado: una dormida dice "exited" pero sigue conectada.
+    # El mismo criterio que `is_live_terminal` de estado: una dormida dice "exited" pero sigue conectada.
     if any(row.get("handle") == handle and (row.get("verdict") != "exited" or row.get("connected") is True)
            for row in rows):
         return False
@@ -290,12 +291,17 @@ def _sin_pestania(destino: str) -> bool:
     return True
 
 
-def _anotar_espera(enviado, operation, destino, inicio, unit_id, contexto):
+def _anotar_espera(enviado, operation, destino, inicio, unit_id, contexto, avisados):
     """`(reply_id, orca_request_id, warn_code, en_espera)` de una respuesta que ya salió.
 
     Sin aviso de Orca, `en_espera` dice si nadie va a leer `destino`: Orca acepta esos envíos sin avisar.
+    `avisados` junta los destinatarios que en esta corrida ya recibieron una respuesta sin espera.
     """
     en_espera = enviado[3]
+    # La retención es entonces por el aviso de Orca de esa respuesta, todavía sin enviar: esta también llega.
+    if en_espera == "recipient_delivery_held" and destino in avisados:
+        _log(logging.INFO, unit_id, operation, "success", "held_by_own_notice", **contexto)
+        return (*enviado[:3], None)
     if not en_espera and destino:
         operation = "orca orchestration run-show" if destino.startswith("run:") else "orca terminal list"
         try:
@@ -307,10 +313,12 @@ def _anotar_espera(enviado, operation, destino, inicio, unit_id, contexto):
                  "recipient_check_failed", cause_code=getattr(error, "code", type(error).__name__), **contexto)
     if en_espera:
         _log(logging.WARNING, unit_id, operation, "degraded", en_espera, **contexto)
+    elif destino:
+        avisados.add(destino)
     return (*enviado[:3], en_espera)
 
 
-def _enviar_reply(solicitud: _SolicitudValidada, unit_id: str, inicio: float):
+def _enviar_reply(solicitud: _SolicitudValidada, unit_id: str, inicio: float, avisados: set):
     contexto = {"msg_id": solicitud.msg_id, "canal": solicitud.canal}
     try:
         # `--full`: sin él, los avisos de Orca llegan como texto, sin código, y falta el destinatario.
@@ -331,7 +339,7 @@ def _enviar_reply(solicitud: _SolicitudValidada, unit_id: str, inicio: float):
             contexto["terminal_id"] = destino
         if enviado[1]:
             contexto["orca_request_id"] = enviado[1]
-        return _anotar_espera(enviado, "orca orchestration reply", destino, inicio, unit_id, contexto)
+        return _anotar_espera(enviado, "orca orchestration reply", destino, inicio, unit_id, contexto, avisados)
 
     rastro = {"orca_code": reply_error.orca_code, "orca_request_id": reply_error.orca_request_id}
     try:
@@ -369,7 +377,8 @@ def _enviar_reply(solicitud: _SolicitudValidada, unit_id: str, inicio: float):
         raise
     _log(logging.WARNING, unit_id, reply_error.operation, "degraded", "sent_to_run", **contexto,
          **{clave: valor for clave, valor in rastro.items() if valor})
-    return _anotar_espera(enviado, "orca orchestration send", f"run:{pregunta['run']}", inicio, unit_id, contexto)
+    return _anotar_espera(enviado, "orca orchestration send", f"run:{pregunta['run']}", inicio, unit_id, contexto,
+                          avisados)
 
 
 def _registrar_canal(common_dir: Path, reply_id: str, canal: str):
@@ -427,6 +436,7 @@ def _responder_tanda(solicitud: _SolicitudTanda, unit_id: str, inicio: float) ->
         raise ResponderError("buscar tanda", "batch_not_found", f"no existe la tanda {solicitud.tanda_id}")
 
     results = []
+    avisados = set()
     for question in report.get("questions", []):
         batch = question.get("batch")
         if not isinstance(batch, dict) or batch.get("id") != solicitud.tanda_id:
@@ -447,7 +457,7 @@ def _responder_tanda(solicitud: _SolicitudTanda, unit_id: str, inicio: float) ->
             body_args=body_args,
             stdin_bytes=None,
         )
-        reply_id, orca_request_id, warn_code, en_espera = _enviar_reply(item, unit_id, inicio)
+        reply_id, orca_request_id, warn_code, en_espera = _enviar_reply(item, unit_id, inicio, avisados)
         recorded = False
         if warn_code is None:
             try:
@@ -497,7 +507,7 @@ def main(argv=None):
             solicitud_tanda = _validar_tanda(args)
             return _responder_tanda(solicitud_tanda, unit_id, inicio)
         solicitud = _validar_entrada(args)
-        reply_id, orca_request_id, warn_code, en_espera = _enviar_reply(solicitud, unit_id, inicio)
+        reply_id, orca_request_id, warn_code, en_espera = _enviar_reply(solicitud, unit_id, inicio, set())
     except ResponderError as error:
         extra = {"detail": str(error)}
         if error.returncode is not None:
