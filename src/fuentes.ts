@@ -785,7 +785,7 @@ const terminalCommandLimit = 4096
 function framedPythonCommand(script: string, marker: string, args: string[]): string {
   const code = deflateSync(script).toString('base64')
   // An inherited process limit would overflow the terminal scrollback.
-  const run = 'unset SUPERVISAR_FRAME_LIMIT; ' + ['python3', '-u', '-c', pythonBootstrap, code, ...args].map(quote).join(' ')
+  const run = 'unset SUPERVISAR_FRAME_LIMIT; ' + ['python3', '-I', '-u', '-c', pythonBootstrap, code, ...args].map(quote).join(' ')
   return 'sh -c ' + quote(run + ' || printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
 }
 
@@ -793,7 +793,7 @@ async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: str
   const marker = 'SUPERVISAR_' + randomUUID().replaceAll('-', '')
   const args = [estadoPath, bundledEstadoPath, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo]
   if (cliDirectory) {
-    const result = await runProcess(['python3', '-u', '-c', readEstado, ...args], cliDirectory, 'leer estado', undefined, 23_000 * roots.length)
+    const result = await runProcess(['python3', '-I', '-u', '-c', readEstado, ...args], cliDirectory, 'leer estado', undefined, 23_000 * roots.length)
     const batch = parseFrames(result.stdout.split('\n'), marker, roots.length, 'leer estado')
     if (result.exitCode !== 0 || (batch.exitCode !== undefined && batch.exitCode !== 0)) {
       throw new SourceError('leer estado', 'process_failed', 'No se pudo ejecutar la lectura de estado.')
@@ -824,7 +824,7 @@ async function readMail(orca: OrcaWorkerApi, workspaceId: string, own: Set<strin
   const args = [marker, JSON.stringify(handles), JSON.stringify(free)]
   const batch = await (async () => {
     if (cliDirectory) {
-      const result = await runProcess(['python3', '-u', '-c', readVigiaMail, ...args], cliDirectory, operation)
+      const result = await runProcess(['python3', '-I', '-u', '-c', readVigiaMail, ...args], cliDirectory, operation)
       const batch = parseFrames(result.stdout.split('\n'), marker, 1, operation)
       if (result.exitCode !== 0 || batch.exitCode) {
         throw new SourceError(operation, 'process_failed', 'No se pudo ejecutar la lectura del correo del vigía.')
@@ -1074,7 +1074,7 @@ export async function sendWake(
     '--subject', subject, '--body', evidence.join(' '), '--json', '--full']
   const marker = 'VIGIA_' + randomUUID().replaceAll('-', '')
   const runCmd = args.map(quote).join(' ')
-  const encode = `python3 -c 'import base64,sys,textwrap; b=sys.stdin.buffer.read(); b and print(sys.argv[1]+"_BEGIN\\n"+"\\n".join(textwrap.wrap(base64.b64encode(b).decode(),60))+"\\n"+sys.argv[1]+"_END 0")' ${quote(marker + '_0')}`
+  const encode = `python3 -I -c 'import base64,sys,textwrap; b=sys.stdin.buffer.read(); b and print(sys.argv[1]+"_BEGIN\\n"+"\\n".join(textwrap.wrap(base64.b64encode(b).decode(),60))+"\\n"+sys.argv[1]+"_END 0")' ${quote(marker + '_0')}`
   const command = 'sh -c ' + quote(`out=$(${runCmd} 2>/dev/null); rc=$?; [ "$rc" -eq 0 ] && printf '%s' "$out" | ${encode}; printf '\\n%s %s\\n' ${quote(marker + '_END')} "$rc"`)
   let sent: WakeReceipt | undefined
   let exitCode: number | undefined
