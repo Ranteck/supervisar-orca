@@ -434,6 +434,8 @@ print(batch + "_END 0", flush=True)`
 export class SourceError extends Error {
   beforeTerminal = false
   uncertainDelivery = false
+  orcaCode?: string
+  orcaRequestId?: string
   constructor(readonly operation: string, readonly code: string, message: string, cause?: unknown) {
     super(message, { cause })
   }
@@ -458,14 +460,14 @@ export function runProcess(args: string[], cliDirectory: string, operation: stri
   env.SUPERVISAR_FRAME_LIMIT = '500000'
   delete env.ORCA_TERMINAL_HANDLE
   if (terminalId !== undefined) env.ORCA_TERMINAL_HANDLE = terminalId
-  return new Promise<{ exitCode: number; stdout: string }>((resolve, reject) => {
+  return new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve, reject) => {
     const child = execFile(args[0], args.slice(1), {
       encoding: 'utf8', timeout, killSignal: 'SIGKILL',
       maxBuffer: 1_000_000 * Math.ceil(timeout / 23_000),
       env
-    }, (cause, stdout) => {
+    }, (cause, stdout, stderr) => {
       if (!cause || typeof cause.code === 'number') {
-        resolve({ exitCode: cause ? Number(cause.code) : 0, stdout })
+        resolve({ exitCode: cause ? Number(cause.code) : 0, stdout, stderr })
         return
       }
       const code = cause.code === 'ENOENT' ? 'command_not_found'
@@ -1113,6 +1115,18 @@ export async function sendWake(
   }
 }
 
+// Only the two Orca ids from the responder's last log line: no free text reaches the plugin log.
+function responderIds(stderr: string): { orcaCode?: string; orcaRequestId?: string } {
+  const id = (value: unknown) => typeof value === 'string' && /^[\w-]{1,64}$/.test(value) ? value : undefined
+  try {
+    const event = record(JSON.parse(stderr.trim().split('\n').at(-1)!))
+    return { orcaCode: id(event.orca_code), orcaRequestId: id(event.orca_request_id) }
+  } catch {
+    // A crash leaves no log line, so there are no ids; the exit code still reports the failure.
+    return {}
+  }
+}
+
 export async function sendPanelResponse(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
   action: 'reply' | 'resuelta', msgId: string, body: string | undefined, supervisorRun: string | undefined,
@@ -1123,6 +1137,7 @@ export async function sendPanelResponse(
   let terminalRequested = false
   let uncertain = false
   let failedExit = false
+  let ids: ReturnType<typeof responderIds> = {}
   let exitCode: number
   try {
     if (action === 'resuelta' && !supervisorRun) {
@@ -1143,6 +1158,7 @@ export async function sendPanelResponse(
             throw cause
           })
           failedExit = result.exitCode !== 0
+          if (failedExit && action === 'reply') ids = responderIds(result.stderr)
           uncertain = result.exitCode !== 1 && result.exitCode !== 2
           if (result.exitCode === 0 && action === 'reply') {
             try {
@@ -1174,14 +1190,14 @@ export async function sendPanelResponse(
   } catch (cause) {
     if (delivered && cause instanceof SourceError && cause.code === 'terminal_close_failed') return cause
     if (failedExit && cause instanceof SourceError && cause.code === 'terminal_close_failed' && !uncertain) {
-      throw new SourceError(
+      throw Object.assign(new SourceError(
         operation,
         'orca_command_failed',
         action === 'reply'
           ? 'No se pudo enviar la respuesta en Orca.'
           : 'No se pudo marcar la pregunta como resuelta en Orca.',
         cause
-      )
+      ), ids)
     }
     if (cause instanceof SourceError) {
       if (!terminalRequested) cause.beforeTerminal = true
@@ -1195,13 +1211,13 @@ export async function sendPanelResponse(
       error.uncertainDelivery = true
       throw error
     }
-    throw new SourceError(
+    throw Object.assign(new SourceError(
       operation,
       'orca_command_failed',
       action === 'reply'
         ? 'No se pudo enviar la respuesta en Orca.'
         : 'No se pudo marcar la pregunta como resuelta en Orca.'
-    )
+    ), ids)
   }
 }
 

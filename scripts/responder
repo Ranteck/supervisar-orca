@@ -35,6 +35,7 @@ class ResponderError(Exception):
         level=logging.ERROR,
         outcome="error",
         exit_code=1,
+        pestania_cerrada=False,
     ):
         super().__init__(message)
         self.operation = operation
@@ -45,12 +46,14 @@ class ResponderError(Exception):
         self.level = level
         self.outcome = outcome
         self.exit_code = exit_code
+        self.pestania_cerrada = pestania_cerrada
 
 
 @dataclass(frozen=True)
 class _SolicitudValidada:
     msg_id: str
     canal: str
+    proyecto: Path
     common_dir: Path
     body_args: tuple[str, ...]
     stdin_bytes: bytes | None
@@ -153,20 +156,21 @@ def _validar_entrada(args) -> _SolicitudValidada:
     return _SolicitudValidada(
         msg_id=args.id,
         canal=args.canal,
+        proyecto=proyecto,
         common_dir=common_dir,
         body_args=body_args,
         stdin_bytes=stdin_bytes,
     )
 
 
-def _enviar_reply(solicitud: _SolicitudValidada):
-    cmd = ["orca", "orchestration", "reply", "--id", solicitud.msg_id, *solicitud.body_args, "--json"]
-    run_kwargs = {"input": solicitud.stdin_bytes} if solicitud.stdin_bytes is not None else {"stdin": subprocess.DEVNULL}
+def _llamar_orca(cmd, stdin_bytes):
+    operation = " ".join(cmd[:3])
+    run_kwargs = {"input": stdin_bytes} if stdin_bytes is not None else {"stdin": subprocess.DEVNULL}
     try:
         proc = subprocess.run(cmd, capture_output=True, timeout=30, **run_kwargs)
     except subprocess.TimeoutExpired as error:
         raise ResponderError(
-            "orca orchestration reply",
+            operation,
             "orca_timeout",
             "tiempo agotado; no se sabe si la respuesta salió",
             level=logging.WARNING,
@@ -174,7 +178,7 @@ def _enviar_reply(solicitud: _SolicitudValidada):
             exit_code=3,
         ) from error
     except (OSError, subprocess.SubprocessError) as error:
-        raise ResponderError("orca orchestration reply", type(error).__name__, "no se pudo ejecutar orca") from error
+        raise ResponderError(operation, type(error).__name__, "no se pudo ejecutar orca") from error
 
     raw_stdout = proc.stdout.decode("utf-8", errors="replace")
     try:
@@ -184,21 +188,25 @@ def _enviar_reply(solicitud: _SolicitudValidada):
 
     orca_request_id = None
     orca_code = None
+    sin_efectos = False
     if isinstance(payload, dict):
         if isinstance(payload.get("id"), str) and payload["id"].strip():
             orca_request_id = payload["id"].strip()
         err = payload.get("error")
         if isinstance(err, dict) and isinstance(err.get("code"), str) and _ORCA_CODE_RE.fullmatch(err["code"]):
             orca_code = err["code"]
+        data = err.get("data") if isinstance(err, dict) else None
+        sin_efectos = isinstance(data, dict) and data.get("effectsApplied") is False
 
     if proc.returncode != 0 or (isinstance(payload, dict) and payload.get("ok") is False):
         raise ResponderError(
-            "orca orchestration reply",
+            operation,
             orca_code or "orca_failed",
-            "falló el reply en Orca",
+            f"falló el {cmd[2]} en Orca",
             returncode=proc.returncode,
             orca_code=orca_code,
             orca_request_id=orca_request_id,
+            pestania_cerrada=orca_code == "terminal_not_found" and sin_efectos,
         )
 
     if not isinstance(payload, dict):
@@ -210,6 +218,40 @@ def _enviar_reply(solicitud: _SolicitudValidada):
     if not isinstance(message_id, str) or not message_id.strip():
         return None, orca_request_id, "missing_message_id"
     return message_id.strip(), orca_request_id, None
+
+
+def _enviar_reply(solicitud: _SolicitudValidada, unit_id: str):
+    try:
+        return _llamar_orca(
+            ["orca", "orchestration", "reply", "--id", solicitud.msg_id, *solicitud.body_args, "--json"],
+            solicitud.stdin_bytes,
+        )
+    except ResponderError as error:
+        # Orca no sabe a qué run llevar un reply si quien preguntó nunca hizo run-use y ya cerró.
+        if not error.pestania_cerrada:
+            raise
+        reply_error = error
+
+    report = _leer_estado(solicitud.proyecto, "--pregunta", solicitud.msg_id)
+    preguntas = [*report.get("questions", []), *report.get("conflicts", []),
+                 *(question for caido in report.get("caidos", []) for question in caido["questions"])]
+    pregunta = next((q for q in preguntas if q["msg_id"] == solicitud.msg_id and q["run"]), None)
+    if pregunta is None:
+        raise ResponderError(
+            "buscar run de la pregunta",
+            "tab_gone_without_run",
+            "La pestaña que preguntó ya no existe. Pedile al orquestador que repita la pregunta.",
+            orca_code=reply_error.orca_code,
+            orca_request_id=reply_error.orca_request_id,
+        )
+    _log(logging.WARNING, unit_id, reply_error.operation, "degraded", "sent_to_run",
+         msg_id=solicitud.msg_id, canal=solicitud.canal, run=pregunta["run"], orca_code=reply_error.orca_code,
+         **({"orca_request_id": reply_error.orca_request_id} if reply_error.orca_request_id else {}))
+    return _llamar_orca(
+        ["orca", "orchestration", "send", "--to", f"run:{pregunta['run']}", "--thread-id", solicitud.msg_id,
+         "--subject", f"Re: pregunta: {pregunta['question']}", *solicitud.body_args, "--json"],
+        solicitud.stdin_bytes,
+    )
 
 
 def _registrar_canal(common_dir: Path, reply_id: str, canal: str):
@@ -227,11 +269,11 @@ def _registrar_canal(common_dir: Path, reply_id: str, canal: str):
         os.close(fd)
 
 
-def _leer_estado(proyecto: Path) -> dict:
+def _leer_estado(proyecto: Path, *extra: str) -> dict:
     estado_path = Path(__file__).resolve().with_name("estado")
     try:
         proc = subprocess.run(
-            [sys.executable, str(estado_path), "--json"],
+            [sys.executable, str(estado_path), "--json", *extra],
             cwd=proyecto,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -282,11 +324,12 @@ def _responder_tanda(solicitud: _SolicitudTanda, unit_id: str) -> int:
         item = _SolicitudValidada(
             msg_id=question["msg_id"],
             canal=solicitud.canal,
+            proyecto=solicitud.proyecto,
             common_dir=solicitud.common_dir,
             body_args=body_args,
             stdin_bytes=None,
         )
-        reply_id, orca_request_id, warn_code = _enviar_reply(item)
+        reply_id, orca_request_id, warn_code = _enviar_reply(item, unit_id)
         recorded = False
         if warn_code is None:
             try:
@@ -334,7 +377,7 @@ def main(argv=None):
             solicitud_tanda = _validar_tanda(args)
             return _responder_tanda(solicitud_tanda, unit_id)
         solicitud = _validar_entrada(args)
-        reply_id, orca_request_id, warn_code = _enviar_reply(solicitud)
+        reply_id, orca_request_id, warn_code = _enviar_reply(solicitud, unit_id)
     except ResponderError as error:
         extra = {"detail": str(error)}
         if error.returncode is not None:

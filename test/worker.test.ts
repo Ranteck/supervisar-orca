@@ -1040,6 +1040,36 @@ for (const outcome of ['success', 'uncertain', 'error']) {
   })
 }
 
+test('process logs the Orca code and request id of a failed reply and nothing free-form', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    await worker.request('pendientes')
+    writeFileSync(join(env.root, 'bin/orca'), '#!/bin/sh\nprintf \'%s\\n\' \'{"id":"req_abc-1","ok":false,"error":{"code":"message_not_found","message":"texto-libre-de-orca","data":{"effectsApplied":false}}}\'\nexit 1\n')
+    await assert.rejects(() => worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'texto-privado-123'
+    }), { code: 'action_failed' })
+    const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+    assert.deepEqual([log.outcome, log.code, log.cause_code, log.orca_request_id],
+      ['error', 'orca_command_failed', 'message_not_found', 'req_abc-1'])
+    assert.doesNotMatch(worker.logs.join('\n'), /texto-libre-de-orca|texto-privado-123/)
+  })
+})
+
+for (const stderr of ['{"orca_code":"texto libre","orca_request_id":{"id":"req_1"}}', 'Traceback: texto libre']) {
+  test('process drops a responder stderr line without safe ids: ' + stderr, async () => {
+    await withResponseTransport('process', async (env, worker) => {
+      await worker.request('pendientes')
+      responsePython(env, "echo '" + stderr + "' >&2; exit 1")
+      await assert.rejects(() => worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+      }), { code: 'action_failed' })
+      const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+      assert.equal(log.code, 'orca_command_failed')
+      assert.ok(!('cause_code' in log) && !('orca_request_id' in log))
+      assert.doesNotMatch(worker.logs.join('\n'), /texto libre/)
+    })
+  })
+}
+
 test('process refuses an already answered question without a reply or terminal', async () => {
   await withResponseTransport('process', async (env, worker) => {
     writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({

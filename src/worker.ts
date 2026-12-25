@@ -31,6 +31,8 @@ class PanelError extends Error {
   answerAttempted = false
   beforeTerminal = false
   uncertainDelivery = false
+  orcaCode?: string
+  orcaRequestId?: string
   constructor(
     readonly code: HostErrorCode,
     message: string,
@@ -57,6 +59,8 @@ function toPanelError(cause: unknown, fallbackOperation: string, fallbackMessage
     const error = new PanelError(code, cause.message, cause.code, cause.operation, cause)
     error.beforeTerminal = cause.beforeTerminal
     error.uncertainDelivery = cause.uncertainDelivery
+    error.orcaCode = cause.orcaCode
+    error.orcaRequestId = cause.orcaRequestId
     return error
   }
   const rawCode = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined
@@ -432,6 +436,7 @@ export default function activate(
     let outcome: 'success' | 'rejected' | 'uncertain' | 'error' = 'rejected'
     let code = 'already_answered'
     let causeCode: string | undefined
+    let orcaRequestId: string | undefined
     let locked = false
     let attempted = false
     let definitive = false
@@ -500,7 +505,8 @@ export default function activate(
       operation = error.operation
       const uncertain = origin === 'panel' && action === 'reply' && error.uncertainDelivery
       code = uncertain ? 'delivery_uncertain' : error.logCode
-      if (uncertain) causeCode = error.logCode
+      causeCode = error.orcaCode ?? (uncertain ? error.logCode : undefined)
+      orcaRequestId = error.orcaRequestId
       outcome = uncertain ? 'uncertain' : 'error'
       throw error
     } finally {
@@ -510,6 +516,7 @@ export default function activate(
         id, msg_id: msgId, action, outcome, operation, code,
         ...(origin === 'panel' ? { duration_ms: Math.round(performance.now() - receivedAt), transport } : {}),
         ...(causeCode ? { cause_code: causeCode } : {}),
+        ...(orcaRequestId ? { orca_request_id: orcaRequestId } : {}),
         ...(origin === 'panel' && attempted && action === 'reply' ? { definitive } : {}),
         ...(warnings.length ? { warnings } : {})
       }))
