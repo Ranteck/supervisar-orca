@@ -477,11 +477,14 @@ export default function activate(
       const replyBody = definitive ? 'definitiva: ' + (body ?? '') : body
       operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
       attempted = true
-      const cleanupWarning = await sendPanelResponse(orca, workspaceId, own, action, msgId, replyBody, report.run, () => {
+      let waiting: string | undefined
+      const cleanupWarning = await sendPanelResponse(orca, workspaceId, own, action, msgId, replyBody, report.run, code => {
+        waiting = code
         if (conflict) settled.add(msgId)
         else answered.add(msgId)
         if (recent && 'view' in recent) recent = { ...recent, view: visible(recent.view) }
       }, origin, projectPath, cliDirectory)
+      if (waiting) warnings.push({ level: 'warn', operation: 'orca orchestration send', code: waiting })
       if (cleanupWarning) warnings.push({ level: 'warn', operation: cleanupWarning.operation, code: cleanupWarning.code })
       if (origin === 'panel') orca.panels.post('pendientes.changed', { ok: true })
       if (recent && 'view' in recent) {
@@ -494,7 +497,7 @@ export default function activate(
       }
       outcome = 'success'
       code = 'sent'
-      return { ok: true }
+      return waiting ? { ok: true, waiting: true } : { ok: true }
     } catch (cause) {
       const rawError = toPanelError(cause, operation, 'No se pudo enviar la respuesta en Orca.')
       // Pre-attempt timeout means nothing left Orca; post-attempt timeout makes delivery uncertain.

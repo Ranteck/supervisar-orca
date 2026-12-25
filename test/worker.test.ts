@@ -1070,6 +1070,35 @@ for (const stderr of ['{"orca_code":"texto libre","orca_request_id":{"id":"req_1
   })
 }
 
+for (const closeFails of [false, true]) {
+  test('process tells the owner the asking tab is gone' + (closeFails ? ' even when terminal close fails' : ''), async () => {
+    await withResponseTransport('process', async (env, worker) => {
+      await worker.request('pendientes')
+      if (closeFails) env.failSendClose()
+      responsePython(env, 'echo \'{"code":"tab_gone_without_run","orca_code":"terminal_not_found","detail":"texto-de-stderr"}\' >&2; exit 1')
+      await assert.rejects(() => worker.request('responder', {
+        project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+      }), { code: 'action_failed', message: 'La pestaña que preguntó ya no existe. Pedile al orquestador que repita la pregunta.' })
+      const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+      assert.deepEqual([log.outcome, log.code, log.cause_code], ['error', 'tab_gone_without_run', 'terminal_not_found'])
+      assert.doesNotMatch(worker.logs.join('\n'), /texto-de-stderr/)
+    })
+  })
+}
+
+test('process reports a parked answer as waiting and logs the Orca code', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    await worker.request('pendientes')
+    responsePython(env, 'echo \'{"reply_id":"msg_sent","canal":"panel","recorded":true,"en_espera":"recipient_delivery_held"}\'; exit 0')
+    assert.deepEqual(await worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+    }), { ok: true, waiting: true })
+    const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+    assert.deepEqual([log.outcome, log.code, log.warnings[0]],
+      ['success', 'sent', { level: 'warn', operation: 'orca orchestration send', code: 'recipient_delivery_held' }])
+  })
+})
+
 test('process refuses an already answered question without a reply or terminal', async () => {
   await withResponseTransport('process', async (env, worker) => {
     writeFileSync(join(env.alpha, 'estado.json'), JSON.stringify({
@@ -1119,7 +1148,8 @@ for (const transport of ['process', 'terminal'] as const) {
 for (const [label, command] of [
   ['signal', 'kill -TERM $$'],
   ['unexpected exit', 'exit 42'],
-  ['unreadable receipt', 'printf invalid; exit 0']
+  ['unreadable receipt', 'printf invalid; exit 0'],
+  ['free text as waiting code', 'echo \'{"reply_id":null,"canal":"panel","recorded":false,"en_espera":"texto libre"}\'; exit 0']
 ]) {
   test('process handles ' + label + ' as uncertain without retrying', async () => {
     await withResponseTransport('process', async (env, worker) => {
@@ -3046,6 +3076,32 @@ test('review 3.1: expires listed non-local project mark after 24h when no worksp
   } finally {
     await expiredWorker.deactivate()
     expiredEnv.cleanup()
+  }
+})
+
+test('a bot reply to a gone asking tab is rejected, not left unconfirmed', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
+  symlinkSync(join(env.root, 'bin'), join(env.root, 'linux-orca-cli-shim'))
+  const previous = process.env.ORCA_USER_DATA_PATH
+  process.env.ORCA_USER_DATA_PATH = env.root
+  const logs = { ORCA_LOG: join(env.root, 'orca-commands.jsonl'), ORCA_UNMOCKED: join(env.root, 'unmocked-cli') }
+  const inherited = { ...process.env }
+  Object.assign(process.env, logs)
+  responsePython(env, 'echo \'{"code":"tab_gone_without_run","orca_code":"terminal_not_found"}\' >&2; exit 1')
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    const status = await refreshBotCycle(worker)
+    assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'fallo_envio' }])
+  } finally {
+    await worker.deactivate()
+    if (previous === undefined) delete process.env.ORCA_USER_DATA_PATH
+    else process.env.ORCA_USER_DATA_PATH = previous
+    for (const name of Object.keys(logs)) {
+      if (inherited[name] === undefined) delete process.env[name]
+      else process.env[name] = inherited[name]
+    }
+    env.cleanup()
   }
 })
 

@@ -152,6 +152,21 @@ test('all projects folded shows the pending heading and project count without th
   } finally { ui.unmount() }
 })
 
+test('a parked answer says it waits until someone opens that work', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...projectSnapshot(), projects: [beta, { ...alpha, conflicts: [], caidos: [] }] }),
+    responder: () => ({ ok: true, waiting: true })
+  } }) })
+  try {
+    await ui.press(firstRow)
+    await ui.press({ type: 'ListItem', text: 'a) CSV' })
+    const callout = ui.find({ type: 'Callout', text: /Queda esperando hasta que alguien abra ese trabajo/ })
+    assert.ok(callout)
+    assert.equal(callout.props.tone, 'warning')
+    assert.equal(callout.props.title, 'En espera')
+  } finally { ui.unmount() }
+})
+
 test('reply advances and numbers only expanded questions, then dismissing the last returns to the list', async () => {
   const start = { ...first, msg_id: 'msg_start', question: '¿Empezamos el backup?', created_at: '2026-12-08T12:00:00Z' }
   const finish = { ...second, created_at: '2026-12-08T14:00:00Z' }

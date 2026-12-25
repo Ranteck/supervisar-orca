@@ -1115,29 +1115,40 @@ export async function sendWake(
   }
 }
 
-// Only the two Orca ids from the responder's last log line: no free text reaches the plugin log.
-function responderIds(stderr: string): { orcaCode?: string; orcaRequestId?: string } {
+type ResponderIds = { code?: string; orcaCode?: string; orcaRequestId?: string }
+
+// Only codes and ids from the responder's last log line: no free text reaches the plugin log.
+function responderIds(stderr: string): ResponderIds {
   const id = (value: unknown) => typeof value === 'string' && /^[\w-]{1,64}$/.test(value) ? value : undefined
   try {
     const event = record(JSON.parse(stderr.trim().split('\n').at(-1)!))
-    return { orcaCode: id(event.orca_code), orcaRequestId: id(event.orca_request_id) }
+    return { code: id(event.code), orcaCode: id(event.orca_code), orcaRequestId: id(event.orca_request_id) }
   } catch {
     // A crash leaves no log line, so there are no ids; the exit code still reports the failure.
     return {}
   }
 }
 
+function commandFailed(operation: string, action: 'reply' | 'resuelta', ids: ResponderIds, cause?: unknown) {
+  const gone = ids.code === 'tab_gone_without_run'
+  const message = gone ? 'La pestaña que preguntó ya no existe. Pedile al orquestador que repita la pregunta.'
+    : action === 'reply' ? 'No se pudo enviar la respuesta en Orca.'
+    : 'No se pudo marcar la pregunta como resuelta en Orca.'
+  const error = new SourceError(operation, gone ? 'tab_gone_without_run' : 'orca_command_failed', message, cause)
+  return Object.assign(error, { orcaCode: ids.orcaCode, orcaRequestId: ids.orcaRequestId })
+}
+
 export async function sendPanelResponse(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
   action: 'reply' | 'resuelta', msgId: string, body: string | undefined, supervisorRun: string | undefined,
-  onDelivered: () => void, origin: 'panel' | 'bot', projectPath: string, cliDirectory: string | null = null
+  onDelivered: (waitingCode?: string) => void, origin: 'panel' | 'bot', projectPath: string, cliDirectory: string | null = null
 ): Promise<SourceError | undefined> {
   const operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
   let delivered = false
   let terminalRequested = false
   let uncertain = false
   let failedExit = false
-  let ids: ReturnType<typeof responderIds> = {}
+  let ids: ResponderIds = {}
   let exitCode: number
   try {
     if (action === 'resuelta' && !supervisorRun) {
@@ -1160,17 +1171,22 @@ export async function sendPanelResponse(
           failedExit = result.exitCode !== 0
           if (failedExit && action === 'reply') ids = responderIds(result.stderr)
           uncertain = result.exitCode !== 1 && result.exitCode !== 2
+          let waiting: string | undefined
           if (result.exitCode === 0 && action === 'reply') {
             try {
               const receipt = record(JSON.parse(result.stdout))
               if (receipt.canal !== origin || typeof receipt.recorded !== 'boolean' ||
                   (receipt.reply_id !== null && typeof receipt.reply_id !== 'string')) throw new TypeError('receipt')
+              if (receipt.en_espera !== undefined) {
+                if (typeof receipt.en_espera !== 'string' || !/^\w{1,64}$/.test(receipt.en_espera)) throw new TypeError('en_espera')
+                waiting = receipt.en_espera
+              }
             } catch (cause) {
               throw new SourceError(operation, 'invalid_output', 'El proceso no confirmó el envío.', cause)
             }
           }
           if (result.exitCode === 0) {
-            onDelivered()
+            onDelivered(waiting)
             delivered = true
           }
           return result.exitCode
@@ -1190,14 +1206,7 @@ export async function sendPanelResponse(
   } catch (cause) {
     if (delivered && cause instanceof SourceError && cause.code === 'terminal_close_failed') return cause
     if (failedExit && cause instanceof SourceError && cause.code === 'terminal_close_failed' && !uncertain) {
-      throw Object.assign(new SourceError(
-        operation,
-        'orca_command_failed',
-        action === 'reply'
-          ? 'No se pudo enviar la respuesta en Orca.'
-          : 'No se pudo marcar la pregunta como resuelta en Orca.',
-        cause
-      ), ids)
+      throw commandFailed(operation, action, ids, cause)
     }
     if (cause instanceof SourceError) {
       if (!terminalRequested) cause.beforeTerminal = true
@@ -1211,13 +1220,7 @@ export async function sendPanelResponse(
       error.uncertainDelivery = true
       throw error
     }
-    throw Object.assign(new SourceError(
-      operation,
-      'orca_command_failed',
-      action === 'reply'
-        ? 'No se pudo enviar la respuesta en Orca.'
-        : 'No se pudo marcar la pregunta como resuelta en Orca.'
-    ), ids)
+    throw commandFailed(operation, action, ids)
   }
 }
 
