@@ -4159,3 +4159,105 @@ test('REQ-9: waiting jobs add nothing to the counter and leave Nadie te necesita
     ui.unmount()
   }
 })
+
+const since = '2026-12-08T12:00:00Z'
+const tabNotices = [
+  { terminal: 'term_perm', name: 'orq-importar', kind: 'permiso' as const, since },
+  { terminal: 'term_auto', name: 'sup-alpha', kind: 'auto_mode' as const, since },
+  { terminal: 'term_text', name: 'orq-exportar', kind: 'sin_mandar' as const, since }
+]
+const permissionRow = { type: 'ListItem', text: /Frenada por un permiso/ }
+
+test('tab notices head their project list with a "?" badge and add to every counter', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
+    projects: [{ ...alpha, avisos_pestana: tabNotices }, beta], incomplete: false, complete: true
+  }) } }) })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 6' }))
+    const group = { type: 'Collapsible', label: 'alpha · 5' }
+    const drawn = drawnNodes(drawnGroup(ui.tree(), 'alpha'))
+    const rows = drawn.filter(node => node.type === 'ListItem').map(node => JSON.stringify(node))
+    assert.equal(rows.length, 5)
+    for (const [index, text, name] of [
+      [0, 'Frenada por un permiso', 'importar'],
+      [1, 'Frenada por el cartel de modo automático', 'sup-alpha'],
+      [2, 'Te preguntó algo sin mandarlo', 'exportar']
+    ] as const) {
+      assert.ok(rows[index].includes(text), rows[index])
+      assert.ok(rows[index].includes(name), rows[index])
+    }
+    assert.equal(ui.findAll({ type: 'Badge', text: '?' }).length, 3)
+    await ui.toggle(group)
+    assert.equal(ui.find(permissionRow), null)
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+    assert.equal(ui.find({ type: 'Text', text: /plegadas/ })?.text, '5 plegadas')
+    assert.deepEqual(ui.warnings, [])
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('tab notices go from oldest to newest and place their project by the oldest one', async () => {
+  const [perm, auto] = tabNotices
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
+    projects: [alpha, { ...empty, avisos_pestana: [
+      { ...perm, since: '2020-01-02T12:00:00Z' }, { ...auto, since: '2020-01-01T12:00:00Z' }
+    ] }], incomplete: false, complete: true
+  }) } }) })
+  try {
+    assert.equal(ui.findAll({ type: 'Collapsible' })[0].props.title, 'Vacío · 2')
+    const rows = drawnNodes(drawnGroup(ui.tree(), 'Vacío')).filter(node => node.type === 'ListItem').map(node => JSON.stringify(node))
+    assert.match(rows[0], /Frenada por el cartel de modo automático/)
+    assert.match(rows[1], /Frenada por un permiso/)
+    assert.match(rows[0], /sup-alpha · ir a la pestaña/)
+  } finally { ui.unmount() }
+})
+
+test('tapping a tab notice goes to its tab and a failed focus is shown on the row', async () => {
+  const focused: unknown[] = []
+  let result: boolean | Error = false
+  let at = since
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ projects: [{ ...empty, avisos_pestana: [{ ...tabNotices[0], since: at }] }], incomplete: false, complete: true }),
+    'ir-a-pestana': input => {
+      focused.push(input)
+      if (result instanceof Error) throw result
+      return { focused: result }
+    }
+  } }) })
+  const failure = { type: 'Text', text: 'No se pudo enfocar la pestaña.' }
+  try {
+    await ui.press(permissionRow)
+    assert.deepEqual(focused, [{ terminal: 'term_perm' }])
+    assert.equal(ui.find(failure)?.props.tone, 'danger')
+    // Without an agent in sight, estado dates the notice at each read.
+    at = '2026-12-08T12:04:00Z'
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(ui.find(failure)?.props.tone, 'danger')
+    result = true
+    await ui.press(permissionRow)
+    assert.equal(ui.find(failure), null)
+    result = new Error('Orca no respondió.')
+    await ui.press(permissionRow)
+    assert.ok(ui.find({ type: 'Text', text: 'Orca no respondió.' }))
+  } finally { ui.unmount() }
+})
+
+test('a project with only tab notices replaces Nadie te necesita, and without them nothing changes', async () => {
+  let extra: { avisos_pestana?: typeof tabNotices } = {}
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ projects: [{ ...empty, ...extra }], incomplete: false, complete: true })
+  } }) })
+  try {
+    const before = JSON.stringify(drawnNodes(ui.tree()).map(node => node.type))
+    assert.ok(ui.find({ type: 'EmptyState' }))
+    extra = { avisos_pestana: [] }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(JSON.stringify(drawnNodes(ui.tree()).map(node => node.type)), before)
+    extra = { avisos_pestana: tabNotices.slice(0, 1) }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(ui.find({ type: 'EmptyState' }), null)
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
+    assert.ok(ui.find({ type: 'Collapsible', label: 'Vacío · 1' }))
+    assert.ok(ui.find(permissionRow))
+  } finally { ui.unmount() }
+})

@@ -2,7 +2,7 @@ import { atom, Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Field
   KeyValue, List, ListItem, Markdown, plugin, read, RelativeTime, Row, Separator, set, Spinner, Stack,
   Switch, Text, Toolbar, update } from 'orca'
 import type { PanelContext, PluginRequests, Tone } from 'orca'
-import type { BotStatus, Channel, ChannelsInput, ChannelsView, Conflict, ProjectView, Question, Reason, ReplyInput, Snapshot } from './protocol'
+import type { BotStatus, Channel, ChannelsInput, ChannelsView, Conflict, ProjectView, Question, Reason, ReplyInput, Snapshot, TabNotice } from './protocol'
 
 type PanelQuestion = Question & { recommended?: number | null; options_text?: string }
 type PanelFallen = ProjectView['caidos'][number] & { questions?: Question[] }
@@ -701,6 +701,43 @@ function QuestionRow({ entry }: { entry: Entry }) {
   </ListItem>
 }
 
+const tabNoticeText: Record<TabNotice['kind'], string> = {
+  permiso: 'Frenada por un permiso',
+  auto_mode: 'Frenada por el cartel de modo automático',
+  sin_mandar: 'Te preguntó algo sin mandarlo'
+}
+const tabNoticeKey = (item: TabNotice) => item.terminal + item.kind
+const tabNoticeErrors = atom<Record<string, string>>({})
+
+function TabNoticeRow({ item }: { item: TabNotice }) {
+  const key = tabNoticeKey(item)
+  const failed = read(tabNoticeErrors)[key]
+  const at = Date.parse(item.since)
+  async function focus() {
+    set(notice, null)
+    update(tabNoticeErrors, previous => ({ ...previous, [key]: '' }))
+    const message = await focusTerminal(item.terminal)
+    if (message) update(tabNoticeErrors, previous => ({ ...previous, [key]: message }))
+  }
+  return <ListItem onPress={focus}>
+    <Box gap="xs" grow minWidth={0}>
+      <Box direction="row" align="center" gap="xs" minWidth={0}>
+        <Box shrink={false}><Badge tone="warning">?</Badge></Box>
+        <Box grow minWidth={0}><Text>{tabNoticeText[item.kind]}</Text></Box>
+      </Box>
+      <Box direction="row" align="center" gap="xs" minWidth={0}>
+        <Box grow minWidth={0}>
+          <Text muted size="sm" truncate>{`${item.name.replace(/^orq-/, '')} · ir a la pestaña`}</Text>
+        </Box>
+        <Box shrink={false}>
+          <RelativeTime at={at} format="duration" tone={isOld(at) ? 'warning' : undefined} />
+        </Box>
+      </Box>
+      {failed && <Text size="sm" tone="danger">{failed}</Text>}
+    </Box>
+  </ListItem>
+}
+
 async function reopenFallen(project: ProjectView, item: PanelFallen) {
   if (item.blocked) return
   const key = fallenKey(project.id, item.run)
@@ -1015,6 +1052,9 @@ function setProjectExpanded(projectId: string, expanded: boolean) {
   set(foldedProjects, expanded ? folded.filter(id => id !== projectId) : [...folded, projectId])
 }
 
+const tabNoticesOf = (project: ProjectView) =>
+  [...project.avisos_pestana ?? []].sort((a, b) => Date.parse(a.since) - Date.parse(b.since))
+
 function groupEntries(projects: ProjectView[], resolved: string[], submitted?: Entry) {
   const groups = projects.map(project => {
     const questions = [...project.questions, ...project.conflicts]
@@ -1029,11 +1069,11 @@ function groupEntries(projects: ProjectView[], resolved: string[], submitted?: E
     })
     return { project, entries }
   })
-  return groups.sort((a, b) => {
-    const atA = a.entries[0] ? (Date.parse(a.entries[0].item.created_at) || 0) : Infinity
-    const atB = b.entries[0] ? (Date.parse(b.entries[0].item.created_at) || 0) : Infinity
-    return atA - atB
-  })
+  const oldest = ({ project, entries }: typeof groups[number]) => Math.min(
+    entries[0] ? (Date.parse(entries[0].item.created_at) || 0) : Infinity,
+    ...tabNoticesOf(project).slice(0, 1).map(item => Date.parse(item.since))
+  )
+  return groups.sort((a, b) => oldest(a) - oldest(b))
 }
 
 export default function Panel() {
@@ -1056,8 +1096,11 @@ export default function Panel() {
   const retained = selectedId === null ? undefined
     : (form?.submittedEntry ?? (read(openEntry)?.id === selectedId ? read(openEntry) ?? undefined : undefined))
   if (retained) return <Detail entries={[retained]} index={0} outsideQueue={folded.includes(retained.project.id)} />
-  const count = expanded.length
-  const hidden = entries.length - expanded.length
+  const noticeCount = (list: ProjectView[]) => list.reduce((sum, project) => sum + tabNoticesOf(project).length, 0)
+  const hiddenNotices = noticeCount(projects.filter(project => folded.includes(project.id)))
+  const total = entries.length + noticeCount(projects)
+  const count = expanded.length + noticeCount(projects) - hiddenNotices
+  const hidden = entries.length - expanded.length + hiddenNotices
   const failed = projects.filter(project => project.error)
   // A provisional read is incomplete too; if Orca also truncated it, the recheck shows that.
   const truncated = Boolean(snapshot?.incomplete && !snapshot.checking)
@@ -1108,13 +1151,16 @@ export default function Panel() {
     {isBotChannel && read(botError)?.place === 'top' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{read(botError)!.message}</Text></Callout>}
     {snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} isBot={isBotChannel} />}
     {/* Folded projects still have pending work, so an all-folded queue is not an empty state. */}
-    {snapshot && entries.length === 0 && !partial && !snapshot.checking && !read(error) &&
+    {snapshot && total === 0 && !partial && !snapshot.checking && !read(error) &&
       <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />}
-    {groups.filter(group => group.entries.length > 0).map(({ project, entries }) => {
+    {groups.filter(group => group.entries.length + tabNoticesOf(group.project).length > 0).map(({ project, entries }) => {
       const open = !folded.includes(project.id)
-      return <Collapsible key={project.id} title={`${project.name} · ${entries.length}`} open={open}
+      return <Collapsible key={project.id} title={`${project.name} · ${tabNoticesOf(project).length + entries.length}`} open={open}
         onChange={expanded => setProjectExpanded(project.id, expanded)}>
-        {open && <List label={project.name}>{entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}</List>}
+        {open && <List label={project.name}>
+          {tabNoticesOf(project).map(item => <TabNoticeRow key={tabNoticeKey(item)} item={item} />)}
+          {entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}
+        </List>}
       </Collapsible>
     })}
     {waiting.length > 0 && <Collapsible title={'En espera · ' + waiting.length}

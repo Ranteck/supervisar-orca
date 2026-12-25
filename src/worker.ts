@@ -14,6 +14,7 @@ const debounce = 5_000
 const debounceLimit = 15_000
 const startupWindow = 30_000
 const recheckDelay = 15_000
+const noticePoll = 4 * minute
 // Leave a margin before Orca's 30 s panel request timeout.
 const botResponseDeadline = 20_000
 // Reserve the rest of the response deadline for the save and refresh.
@@ -152,6 +153,9 @@ export default function activate(
   let pendingSince: number | undefined
   let watchDeadline: number | undefined
   let botDeadline: number | undefined
+  // A tab's cartel emits no event, so while there are projects the next read cannot wait for one.
+  let hasProjects = false
+  let pollDeadline: number | undefined
   const own = new Set<string>()
   const answered = new Set<string>()
   // msg_ids whose conflict got a definitiva: or resuelta from the panel.
@@ -216,6 +220,7 @@ export default function activate(
             }))
           : source.projects
         recent = { view, complete: source.complete }
+        hasProjects = view.projects.length > 0
         orca.log(JSON.stringify({ event: 'panel.refresh', id, outcome: failures.length || view.incomplete ? 'degraded' : 'success',
           projects: view.projects.length, caidos: listed.projects.reduce((sum, project) => sum + project.caidos.length, 0),
           suspendidos: listed.projects.reduce((sum, project) => sum + project.suspendidos.length, 0),
@@ -250,6 +255,7 @@ export default function activate(
         throw error
       } finally {
         inflight = undefined
+        pollDeadline = hasProjects ? Date.now() + noticePoll : undefined
         scheduleNextRead()
       }
     })()
@@ -282,7 +288,7 @@ export default function activate(
   }
 
   function scheduleNextRead() {
-    const earliest = Math.min(watchDeadline ?? Infinity, botDeadline ?? Infinity)
+    const earliest = Math.min(watchDeadline ?? Infinity, botDeadline ?? Infinity, pollDeadline ?? Infinity)
     if (stopped) clearTimeout(timer)
     else if (recheckAt !== undefined) schedule(0)
     else if (dirty && !background) {

@@ -141,6 +141,15 @@ export default defineCheck({
       ] }))
     }
   },
+  'avisos-de-pestana': {
+    requests: {
+      pendientes: snapshot(project('alpha', { questions: [largo], avisos_pestana: [
+        { terminal: 'term_permiso', name: 'orq-importar', kind: 'permiso', since: hoursAgo(3) },
+        { terminal: 'term_auto', name: 'sup-alpha', kind: 'auto_mode', since: hoursAgo(2) },
+        { terminal: 'term_texto', name: 'orq-exportar', kind: 'sin_mandar', since: hoursAgo(1) }
+      ] }))
+    }
+  },
   'reemplazada': {
     requests: {
       pendientes: snapshot(project('alpha', {
