@@ -1204,6 +1204,7 @@ def _snapshot(executor, pregunta=None):
     close_candidates = {}
     fallen = {}
     quiet = []
+    archived_tabs = []
     fall_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
     active = {latest[run_id] for run_id in registered.keys() - closed.keys()}
     active_paths = {registered[run_id][1] for run_id in registered.keys() - closed.keys()}
@@ -1243,10 +1244,13 @@ def _snapshot(executor, pregunta=None):
         tab, pane = terminal, alta.get("sender_pane_key")
         if tab not in live_handles and isinstance(pane, str):
             tab = panes.get(pane)
-        current = (run_id not in excluded_runs and path in paths and terminals.get(tab) == path
-                   and latest_alta[run_id] == alta
+        own_tab = (path in paths and terminals.get(tab) == path and latest_alta[run_id] == alta
                    and not any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
                                for other, (value, folder, _, msg) in global_registered.items()))
+        current = run_id not in excluded_runs and own_tab
+        # Archivar no es cerrar: hasta su `cierre` la pestaña sigue en el flujo y puede tener un aviso.
+        if archived and own_tab and run_id not in closed:
+            archived_tabs.append((tab, f"orq-{intent_slug(intent, root.name)}", tree))
         if current and pregunta is None:
             quiet.append((run_id, intent, tab, pane, tree, tasks))
         if current and tab in sleeping_handles:
@@ -1367,6 +1371,7 @@ def _snapshot(executor, pregunta=None):
                                   if msg["from_handle"] == supervisor_handle
                                   and isinstance(msg.get("sender_pane_key"), str)), None))
         watched = [(own, f"sup-{root.name}", worktrees.get(terminals.get(own)))] if own in live_handles else []
+        watched += archived_tabs
         watched += [(tab, f"orq-{intent_slug(intent, root.name)}", tree)
                     for run_id, intent, tab, _, tree, _ in quiet if run_id not in excluded_runs]
         tabs = {tab: (name, tab_agent(tree, handle_panes.get(tab))) for tab, name, tree in watched}
