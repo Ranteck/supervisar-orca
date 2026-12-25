@@ -1078,13 +1078,25 @@ for (const closeFails of [false, true]) {
       responsePython(env, 'echo \'{"code":"tab_gone_without_run","orca_code":"terminal_not_found","detail":"texto-de-stderr"}\' >&2; exit 1')
       await assert.rejects(() => worker.request('responder', {
         project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
-      }), { code: 'action_failed', message: 'La pestaña que preguntó ya no existe. Pedile al orquestador que repita la pregunta.' })
+      }), { code: 'action_failed', message: 'La pestaña que preguntó ya no existe. Pedile al supervisor que retome ese trabajo y repita la pregunta.' })
       const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
       assert.deepEqual([log.outcome, log.code, log.cause_code], ['error', 'tab_gone_without_run', 'terminal_not_found'])
       assert.doesNotMatch(worker.logs.join('\n'), /texto-de-stderr/)
     })
   })
 }
+
+test('process says the question was already closed and logs that code', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    await worker.request('pendientes')
+    responsePython(env, 'echo \'{"code":"question_closed","orca_code":"terminal_not_found"}\' >&2; exit 1')
+    await assert.rejects(() => worker.request('responder', {
+      project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'respuesta'
+    }), { code: 'action_failed', message: 'La pregunta ya está respondida, anulada o reemplazada; no se envió nada.' })
+    const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
+    assert.deepEqual([log.outcome, log.code, log.cause_code], ['error', 'question_closed', 'terminal_not_found'])
+  })
+})
 
 test('process reports a parked answer as waiting and logs the Orca code', async () => {
   await withResponseTransport('process', async (env, worker) => {
@@ -3079,7 +3091,8 @@ test('review 3.1: expires listed non-local project mark after 24h when no worksp
   }
 })
 
-test('a bot reply to a gone asking tab is rejected, not left unconfirmed', async () => {
+for (const cause of ['tab_gone_without_run', 'question_closed'])
+test('a bot reply that fails with ' + cause + ' is rejected, not left unconfirmed', async () => {
   const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
   env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
   symlinkSync(join(env.root, 'bin'), join(env.root, 'linux-orca-cli-shim'))
@@ -3088,7 +3101,7 @@ test('a bot reply to a gone asking tab is rejected, not left unconfirmed', async
   const logs = { ORCA_LOG: join(env.root, 'orca-commands.jsonl'), ORCA_UNMOCKED: join(env.root, 'unmocked-cli') }
   const inherited = { ...process.env }
   Object.assign(process.env, logs)
-  responsePython(env, 'echo \'{"code":"tab_gone_without_run","orca_code":"terminal_not_found"}\' >&2; exit 1')
+  responsePython(env, 'echo \'{"code":"' + cause + '","orca_code":"terminal_not_found"}\' >&2; exit 1')
   const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     const status = await refreshBotCycle(worker)

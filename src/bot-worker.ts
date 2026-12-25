@@ -565,7 +565,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
               await save(mark = previous)
               failure ??= error
               return now + minute
-            } else if (error.code === 'orca_command_failed' || error.code === 'tab_gone_without_run' ||
+            } else if (['orca_command_failed', 'tab_gone_without_run', 'question_closed'].includes(error.code) ||
               (cause instanceof Error && 'beforeTerminal' in cause && cause.beforeTerminal === true)) {
               note = 'fallo_envio'
               await save(mark = { ...mark, answer: 'rechazada', reason: note })

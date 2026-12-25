@@ -1130,11 +1130,14 @@ function responderIds(stderr: string): ResponderIds {
 }
 
 function commandFailed(operation: string, action: 'reply' | 'resuelta', ids: ResponderIds, cause?: unknown) {
-  const gone = ids.code === 'tab_gone_without_run'
-  const message = gone ? 'La pestaña que preguntó ya no existe. Pedile al orquestador que repita la pregunta.'
-    : action === 'reply' ? 'No se pudo enviar la respuesta en Orca.'
-    : 'No se pudo marcar la pregunta como resuelta en Orca.'
-  const error = new SourceError(operation, gone ? 'tab_gone_without_run' : 'orca_command_failed', message, cause)
+  // Responder codes the owner can act on; their message and code reach the panel and its log.
+  const known = ids.code === 'tab_gone_without_run'
+    ? 'La pestaña que preguntó ya no existe. Pedile al supervisor que retome ese trabajo y repita la pregunta.'
+    : ids.code === 'question_closed' ? 'La pregunta ya está respondida, anulada o reemplazada; no se envió nada.'
+    : undefined
+  const message = known ?? (action === 'reply' ? 'No se pudo enviar la respuesta en Orca.'
+    : 'No se pudo marcar la pregunta como resuelta en Orca.')
+  const error = new SourceError(operation, known ? ids.code! : 'orca_command_failed', message, cause)
   return Object.assign(error, { orcaCode: ids.orcaCode, orcaRequestId: ids.orcaRequestId })
 }
 
