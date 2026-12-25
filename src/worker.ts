@@ -10,6 +10,8 @@ import type { ChannelsInput, ChannelsState, ChannelsView, Snapshot } from './pro
 
 const minute = 60_000
 const debounce = 5_000
+// Events closer together than the debounce must not postpone the read forever.
+const debounceLimit = 15_000
 const startupWindow = 30_000
 const recheckDelay = 15_000
 const noticePoll = 4 * minute
@@ -144,6 +146,7 @@ export default function activate(
   let recheckAt: number | undefined
   let stopped = false
   let dirty = false
+  let pendingSince: number | undefined
   let watchDeadline: number | undefined
   let botDeadline: number | undefined
   // A tab's cartel emits no event, so while there are projects the next read cannot wait for one.
@@ -187,6 +190,7 @@ export default function activate(
     const early = started - activatedAt < startupWindow
     const rechecking = recheckAt !== undefined
     recheckAt = undefined
+    pendingSince = undefined
     // Reads never overlap, so every older one has finished: this one is authoritative.
     reopened.clear()
     const failures: { operation: string; code: string }[] = []
@@ -290,6 +294,7 @@ export default function activate(
   }
 
   function schedule(wait: number) {
+    if (stopped) return
     clearTimeout(timer)
     timer = setTimeout(() => {
       timer = undefined
@@ -733,8 +738,9 @@ export default function activate(
       unsafe.set(event.terminalId, event.state === 'working' || event.state === 'blocked' ||
         main === 'working' || main === 'blocked')
     }
-    if (inflight) dirty = true
-    else schedule(debounce)
+    pendingSince ??= performance.now()
+    if (inflight || background) dirty = true
+    else schedule(Math.min(debounce, pendingSince + debounceLimit - performance.now()))
   })
   schedule(debounce)
   stop = async () => {
