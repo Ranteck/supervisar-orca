@@ -149,9 +149,9 @@ function setupDirect(options: DirectOptions = {}) {
       }
       await flush()
     },
-    waitForLog: async (event: string) => {
+    waitForLog: async (event: string, count = 1) => {
       const needle = `"event":"${event}"`
-      while (!logs.some(line => line.includes(needle))) {
+      while (logs.filter(line => line.includes(needle)).length < count) {
         await new Promise(resolve => setImmediate(resolve))
       }
       await flush()
@@ -195,14 +195,19 @@ test('event during refreshBot survives watchDeadline and clears pendingSince', {
     hold.resolve()
     await env.waitForLog('bot.refresh')
     await env.advance(58_000)
+    // The second read must be over, or the late event only marks it dirty.
+    await env.waitForLog('bot.refresh', 2)
     const beforeLate = [...env.readTimes]
-    await env.advance(35_000)
+    // Past the minute, so only a reset pendingSince keeps this event waiting for the debounce.
+    await env.advance(65_000)
     env.emit()
-    await env.advance(1)
+    await env.advance(4999)
     assert.deepEqual(
       { beforeLate, readTimes: env.readTimes },
       { beforeLate: [5000, 65_000], readTimes: [5000, 65_000] }
     )
+    await env.advance(1)
+    assert.deepEqual(env.readTimes, [5000, 65_000, 135_000])
   } finally {
     await env.cleanup(() => { blocking = false; hold.resolve() })
   }
