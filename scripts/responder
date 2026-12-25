@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 
@@ -247,14 +246,11 @@ def _llamar_orca(cmd, stdin_bytes):
 def _leer_orca(plazo, *args):
     operation = "orca " + " ".join(args[:2])
     try:
-        # La salida va a un archivo: un hijo del CLI con la tubería abierta estiraría la espera más allá del tope.
-        with tempfile.TemporaryFile() as salida:
-            proc = subprocess.run(
-                ["orca", *args, "--json"], stdin=subprocess.DEVNULL, stdout=salida, stderr=subprocess.DEVNULL,
-                timeout=max(plazo - time.monotonic(), 0),
-            )
-            salida.seek(0)
-            payload = json.loads(salida.read())
+        proc = subprocess.run(
+            ["orca", *args, "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=max(plazo - time.monotonic(), 0),
+        )
+        payload = json.loads(proc.stdout)
     except subprocess.TimeoutExpired as error:
         raise ResponderError(operation, "orca_timeout", "tiempo agotado") from error
     except ValueError as error:
