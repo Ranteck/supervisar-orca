@@ -197,6 +197,7 @@ async function refresh(signal: AbortSignal, requested = false) {
 }
 
 let manual: () => Promise<void>
+let reload: () => Promise<void>
 export function setup({ signal, subscriptions }: PanelContext) {
   let changedWhileLoading = false
   async function readLatest(requested = false) {
@@ -207,6 +208,7 @@ export function setup({ signal, subscriptions }: PanelContext) {
     } while (changedWhileLoading && !signal.aborted)
   }
   manual = () => readLatest(true)
+  reload = () => readLatest(false)
   signal.addEventListener('abort', () => { openingFallen.clear() }, { once: true })
   subscriptions.push(plugin.on('pendientes.changed', () => {
     set(confirming, null)
@@ -315,6 +317,8 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       return
     }
     const { nextEntry, index, entries } = early?.nextEntry ? early : successor(entry)
+    // Wait for the worker's updated view so an answered en_espera row does not flash "Te toca algo más abajo".
+    if (!result.ok && 'answered' in result) await reload?.()
     update(sent, previous => [...previous, sentKey(id, entry.conflict)])
     update(forms, previous => {
       const next = { ...previous }

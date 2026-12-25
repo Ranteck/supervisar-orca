@@ -178,12 +178,20 @@ export default function activate(
     const filtered = filterSnapshot(view, answered, settled)
     return !reopened.size ? filtered : {
       ...filtered,
-      projects: filtered.projects.map(project => ({
-        ...project,
-        caidos: project.caidos.filter(item => !reopened.has(JSON.stringify([project.id, item.run]))),
-        suspendidos: project.suspendidos.filter(item => !reopened.has(JSON.stringify([project.id, item.run]))),
-        ...(project.dormidas && { dormidas: project.dormidas.filter(item => !reopened.has(JSON.stringify([project.id, item.run]))) })
-      }))
+      projects: filtered.projects.map(project => {
+        const open = new Set([...project.questions, ...project.conflicts].map(item => item.msg_id))
+        const isReopened = (run: string) => reopened.has(JSON.stringify([project.id, run]))
+        return {
+          ...project,
+          caidos: project.caidos.filter(item => !isReopened(item.run)),
+          suspendidos: project.suspendidos.filter(item => !isReopened(item.run)),
+          ...(project.dormidas && { dormidas: project.dormidas.filter(item => !isReopened(item.run)) }),
+          ...(project.en_espera && {
+            en_espera: project.en_espera.filter(item =>
+              !(isReopened(item.run) && item.te_toca && item.waiting_msg && !open.has(item.waiting_msg)))
+          })
+        }
+      })
     }
   }
 
@@ -440,6 +448,22 @@ export default function activate(
     let attempted = false
     let definitive = false
     const warnings: { level: 'warn'; operation: string; code: string }[] = []
+    function markAnswered(isConflict: boolean) {
+      if (isConflict) settled.add(msgId)
+      else answered.add(msgId)
+      if (recent && 'view' in recent) recent = { ...recent, view: visible(recent.view) }
+    }
+    async function publishAnswered() {
+      if (origin === 'panel') orca.panels.post('pendientes.changed', { ok: true })
+      if (recent && 'view' in recent) {
+        try {
+          await updateQuestionsStatus(orca, recent.view, recent.complete)
+        } catch (cause) {
+          const error = toPanelError(cause, 'statusBar.update', 'Orca no pudo actualizar la barra.')
+          warnings.push({ level: 'warn', operation: error.operation, code: error.logCode })
+        }
+      }
+    }
     try {
       if (settled.has(msgId) || (answered.has(msgId) && origin !== 'panel')) return { closed: 'answered', answers: [] }
       code = 'send_in_progress'
@@ -456,18 +480,25 @@ export default function activate(
       if (origin === 'bot' && report.questions.some(item => item.msg_id === msgId && item.free_text !== undefined)) {
         return { closed: 'answered', answers: [] }
       }
+      let closedResult: Extract<AnswerResult, { closed: unknown }> | undefined
       if (answered.has(msgId) && !(conflict && origin === 'panel')) {
-        return { closed: 'answered', answers: closedQuestion?.answers ?? [], origin: closedQuestion?.origin }
-      }
-      if (!isOpen && (!conflict || origin !== 'panel')) {
+        closedResult = { closed: 'answered', answers: closedQuestion?.answers ?? [], origin: closedQuestion?.origin }
+      } else if (!isOpen && (!conflict || origin !== 'panel')) {
         code = conflict ? 'question_conflict' : 'already_closed'
-        return {
+        closedResult = {
           closed: conflict ? 'conflict' : closedQuestion?.reason,
           answers: conflict
             ? [...new Set(conflict.answers.map(answer => answer.text))]
             : closedQuestion?.answers ?? [],
           origin: closedQuestion?.origin
         }
+      }
+      if (closedResult) {
+        if (origin === 'panel' && closedResult.closed === 'answered' && closedResult.answers.length === 1) {
+          markAnswered(false)
+          await publishAnswered()
+        }
+        return closedResult
       }
       if (action === 'resuelta' && !report.run) {
         throw new PanelError('action_failed', 'No se encontró el supervisor del proyecto.', 'missing_supervisor_run', operation)
@@ -477,20 +508,10 @@ export default function activate(
       operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
       attempted = true
       const cleanupWarning = await sendPanelResponse(orca, workspaceId, own, action, msgId, replyBody, report.run, () => {
-        if (conflict) settled.add(msgId)
-        else answered.add(msgId)
-        if (recent && 'view' in recent) recent = { ...recent, view: visible(recent.view) }
+        markAnswered(Boolean(conflict))
       }, origin, projectPath, cliDirectory)
       if (cleanupWarning) warnings.push({ level: 'warn', operation: cleanupWarning.operation, code: cleanupWarning.code })
-      if (origin === 'panel') orca.panels.post('pendientes.changed', { ok: true })
-      if (recent && 'view' in recent) {
-        try {
-          await updateQuestionsStatus(orca, recent.view, recent.complete)
-        } catch (cause) {
-          const error = toPanelError(cause, 'statusBar.update', 'Orca no pudo actualizar la barra.')
-          warnings.push({ level: 'warn', operation: error.operation, code: error.logCode })
-        }
-      }
+      await publishAnswered()
       outcome = 'success'
       code = 'sent'
       return { ok: true }

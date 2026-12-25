@@ -4222,6 +4222,26 @@ test('REQ-3: under the longer unread lead a row hides only the question it shows
   }
 })
 
+test('REQ-3: a row does not repeat a question with a replacement mark or newline when it is shown whole', async () => {
+  const cases = [
+    { name: 'replacement mark', question: '¿Corremos la migración? (reemplaza a msg_old)', shown: '¿Corremos la migración?' },
+    { name: 'newline', question: '¿Corremos la migración?\nCon cuidado', shown: '¿Corremos la migración? Con cuidado' }
+  ]
+  for (const { name, question, shown } of cases) {
+    const row = makeFallen('run_dup', { te_toca: true, waiting_msg: asked.msg_id, questions: [{ ...asked, question }],
+      waiting: `Espera tu respuesta: ${shown}` })
+    const ui = await mount(panel, { host: groupsWith([row], []) })
+    try {
+      await ui.toggle({ type: 'Collapsible', label: 'Pestaña cerrada · 1 · te toca 1' })
+      const item = ui.find({ type: 'ListItem', text: /run_dup/ })
+      assert.ok(item, name)
+      assert.equal(item.text.split(shown).length, 2, name)
+    } finally {
+      ui.unmount()
+    }
+  }
+})
+
 test('REQ-10: rows without the new fields keep today\'s titles and content', async () => {
   const ui = await mount(panel, { host: groupsWith([makeFallen('run_old', { questions: [asked] })], [exporting]) })
   try {

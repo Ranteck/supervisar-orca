@@ -5036,6 +5036,64 @@ test('a question already answered in its tab does not leave Te toca algo más ab
   })
 })
 
+test('Ya resuelta on a question already answered in its tab takes its waiting row out and updates the bar', async () => {
+  await withWaiting({ conflicts: [], en_espera: [waitingRow('run_wait', alphaAsked.msg_id)] }, async (env, worker) => {
+    await worker.request('pendientes')
+    const statusCount = () => env.host.callsOf('statusBar.update').length
+    const before = statusCount()
+    writeFileSync(join(env.root, 'alpha/estado.json'), JSON.stringify({ ...fixture.alpha, questions: [], conflicts: [],
+      caidos: [], suspendidos: [], closed_questions: { msg_alpha: { reason: 'answered', answers: ['a) CSV'], origin: 'tab' } } }))
+    const response = await worker.request('responder', { project: 'alpha', msg_id: alphaAsked.msg_id, action: 'resuelta' })
+    assert.equal(response.answered, true)
+    const view = await worker.request('pendientes')
+    assert.deepEqual(view.projects[0].en_espera, [])
+    assert.deepEqual(await panelShows(view), { empty: 'Nadie te necesita', waiting: false })
+    assert.ok(statusCount() > before)
+  })
+})
+
+test('reopening a tab drops only its marked en_espera rows whose message is no longer open', async () => {
+  const results = {
+    'agents.list': { agents: [{ terminalId: 'term_sleep', sessionId: 'session-sleep', agent: 'claude', title: 'orq-sleep', state: 'done', stateStartedAt: 0 }] },
+    'terminal.focus': { focused: true }
+  }
+  await withResponseTransport('process', async (env, worker) => {
+    const conversations = join(process.env.HOME!, '.claude/projects/sleeping')
+    mkdirSync(conversations, { recursive: true })
+    writeFileSync(join(conversations, 'session-sleep.jsonl'), '')
+    const cli = join(env.root, 'bin/orca')
+    writeFileSync(cli, readFileSync(cli, 'utf8').replace('import json, os, pathlib, sys, uuid\n', `import json, os, pathlib, sys, uuid
+if sys.argv[1:3] == ["terminal", "list"]:
+    print(json.dumps({"ok": True, "result": {"truncated": False, "terminals": [{"handle": "term_sleep", "tabId": "tab", "leafId": "leaf", "ptyId": "pty"}]}}))
+    sys.exit(0)
+`))
+    const sleepRow = { run: 'run_sleep', msg_id: 'msg_sleep', created_at: '2026-12-22T00:00:00Z', session: 'session-sleep',
+      profile: 'claude', worktree: join(env.root, 'alpha'), status: 'inactive', intent: 'intent/sleep/intent.md',
+      effort: 'medium', questions: [], terminal: 'term_sleep' }
+    const waitUnread = { run: 'run_sleep', intent: 'intent/sleep/intent.md',
+      waiting: 'Nadie leyó tu respuesta, hay que reabrir el trabajo: ¿Listo?', te_toca: true, waiting_msg: 'msg_unread' }
+    const waitOpenQ = { run: 'run_sleep', intent: 'intent/sleep/intent.md',
+      waiting: 'Espera tu respuesta: ¿Importamos los datos?', te_toca: true, waiting_msg: alphaAsked.msg_id }
+    const waitOpenC = { run: 'run_sleep', intent: 'intent/sleep/intent.md',
+      waiting: 'Espera que elijas cuál de tus respuestas vale: ¿Conflicto?', te_toca: true, waiting_msg: alphaClash.msg_id }
+    const waitNoMark = { run: 'run_sleep', intent: 'intent/sleep/intent.md',
+      waiting: 'Espera revisión', waiting_msg: 'msg_unread' }
+    const waitNoMsg = { run: 'run_sleep', intent: 'intent/sleep/intent.md',
+      waiting: 'Espera tu respuesta', te_toca: true }
+    const waitOther = { run: 'run_other', intent: 'intent/otro/intent.md',
+      waiting: 'Nadie leyó tu respuesta, hay que reabrir el trabajo: ¿Listo?', te_toca: true, waiting_msg: 'msg_unread' }
+    writeFileSync(join(env.root, 'alpha/estado.json'), JSON.stringify({
+      ...fixture.alpha, caidos: [], suspendidos: [], dormidas: [sleepRow],
+      en_espera: [waitUnread, waitOpenQ, waitOpenC, waitNoMark, waitNoMsg, waitOther]
+    }))
+    await worker.request('pendientes')
+    assert.deepEqual(await worker.request('reabrir', { project: 'alpha', run: 'run_sleep' }), { opened: false, focused: true })
+    const view = await worker.request('pendientes')
+    assert.deepEqual(view.projects[0].dormidas, [])
+    assert.deepEqual(view.projects[0].en_espera, [waitOpenQ, waitOpenC, waitNoMark, waitNoMsg, waitOther])
+  }, { results })
+})
+
 test('a question already answered with free text in the read keeps the waiting row that names it', async () => {
   const row = waitingRow('run_wait', alphaAsked.msg_id)
   await withWaiting({ questions: [{ ...alphaAsked, free_text: 'mejor mañana' }], conflicts: [], en_espera: [row] }, async (_env, worker) => {

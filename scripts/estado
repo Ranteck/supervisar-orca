@@ -694,8 +694,8 @@ def last_motive(tasks, mail, handles, pane):
 
 
 def question_line(question):
-    """La pregunta sin la marca final de reemplazo, que el panel tampoco muestra."""
-    mark = rf"\s*(?:[·—–-]\s*)?(?:\(\s*{REPLACES}\s*\)|{REPLACES})\s*$"
+    """La pregunta sin la marca de reemplazo, que el panel tampoco muestra."""
+    mark = rf"\s*(?:[·—–-]\s*)?(?:\(\s*{REPLACES}\s*\)|{REPLACES})"
     return one_line(re.sub(mark, "", question, flags=re.IGNORECASE))
 
 
