@@ -288,6 +288,7 @@ export default function activate(
   }
 
   function schedule(wait: number) {
+    if (stopped) return
     clearTimeout(timer)
     timer = setTimeout(() => {
       timer = undefined
@@ -731,11 +732,9 @@ export default function activate(
       unsafe.set(event.terminalId, event.state === 'working' || event.state === 'blocked' ||
         main === 'working' || main === 'blocked')
     }
-    if (inflight) dirty = true
-    else {
-      pendingSince ??= performance.now()
-      schedule(Math.min(debounce, pendingSince + debounceLimit - performance.now()))
-    }
+    pendingSince ??= performance.now()
+    if (inflight || background) dirty = true
+    else schedule(Math.min(debounce, pendingSince + debounceLimit - performance.now()))
   })
   schedule(debounce)
   stop = async () => {
