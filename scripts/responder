@@ -23,8 +23,11 @@ _ORCA_CODE_RE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 _AVISOS_EN_ESPERA = ("recipient_delivery_held", "recipient_unreachable")
 # Los demás motivos de `estado` (pestaña perdida, run cerrado) no significan que ya esté contestada.
 _MOTIVOS_YA_CERRADA = ("answered", "resolved", "replaced")
-# Tope de las dos lecturas juntas tras el desvío: la respuesta ya salió y el plugin corta a responder a los 23 s.
+# Tope de las lecturas juntas tras enviar: la respuesta ya salió y el plugin corta a responder a los 23 s.
 _TOPE_PESTANIA_S = 3
+# Pasado esto desde el arranque no se comprueba, para que responder llegue a informar antes de ese corte.
+_PLAZO_COMPROBAR_S = 18
+_DESTINO_RE = re.compile(r"(?:run:|term_)[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _LIMITE_TERMINALES = 10_000
 LOGGER = logging.getLogger("supervisar.responder")
 
@@ -220,9 +223,9 @@ def _llamar_orca(cmd, stdin_bytes):
         )
 
     if not isinstance(payload, dict):
-        return None, orca_request_id, "invalid_json", None
+        return None, orca_request_id, "invalid_json", None, None
     if payload.get("ok") is not True:
-        return None, orca_request_id, "missing_message_id", None
+        return None, orca_request_id, "missing_message_id", None, None
     result = payload.get("result")
     if not isinstance(result, dict):
         result = {}
@@ -230,10 +233,15 @@ def _llamar_orca(cmd, stdin_bytes):
     en_espera = next((w["code"] for w in (warnings if isinstance(warnings, list) else [])
                       if isinstance(w, dict) and w.get("code") in _AVISOS_EN_ESPERA), None)
     message = result.get("message")
-    message_id = result.get("messageId") or (message.get("id") if isinstance(message, dict) else None)
+    if not isinstance(message, dict):
+        message = {}
+    destino = message.get("to_handle")
+    if not isinstance(destino, str) or not _DESTINO_RE.fullmatch(destino):
+        destino = None
+    message_id = result.get("messageId") or message.get("id")
     if not isinstance(message_id, str) or not message_id.strip():
-        return None, orca_request_id, "missing_message_id", en_espera
-    return message_id.strip(), orca_request_id, None, en_espera
+        return None, orca_request_id, "missing_message_id", en_espera, destino
+    return message_id.strip(), orca_request_id, None, en_espera, destino
 
 
 def _leer_orca(plazo, *args):
@@ -261,15 +269,18 @@ def _leer_orca(plazo, *args):
     return result
 
 
-def _run_sin_pestania(run: str) -> bool:
-    """True si ninguna pestaña viva atiende el run; lanza si no se puede saber."""
+def _sin_pestania(destino: str) -> bool:
+    """True si ninguna pestaña viva va a leer lo enviado a `destino`; lanza si no se puede saber."""
     plazo = time.monotonic() + _TOPE_PESTANIA_S
-    datos = _leer_orca(plazo, "orchestration", "run-show", "--id", run, "--full").get("run")
-    handle = datos.get("coordinator_handle", False) if isinstance(datos, dict) else False
-    if handle is None:
-        return True
-    if not isinstance(handle, str):
-        raise ResponderError("orca orchestration run-show", "invalid_output", "falta coordinator_handle")
+    handle = destino
+    # Una pestaña se busca tal cual: recibe aunque su run no tenga coordinador.
+    if destino.startswith("run:"):
+        datos = _leer_orca(plazo, "orchestration", "run-show", "--id", destino.removeprefix("run:"), "--full").get("run")
+        handle = datos.get("coordinator_handle", False) if isinstance(datos, dict) else False
+        if handle is None:
+            return True
+        if not isinstance(handle, str):
+            raise ResponderError("orca orchestration run-show", "invalid_output", "falta coordinator_handle")
     result = _leer_orca(plazo, "terminal", "list", "--limit", str(_LIMITE_TERMINALES))
     rows = result.get("terminals")
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
@@ -281,18 +292,48 @@ def _run_sin_pestania(run: str) -> bool:
     return True
 
 
-def _enviar_reply(solicitud: _SolicitudValidada, unit_id: str):
+def _anotar_espera(enviado, operation, destino, inicio, unit_id, contexto):
+    """`(reply_id, orca_request_id, warn_code, en_espera)` de una respuesta que ya salió.
+
+    Sin aviso de Orca, `en_espera` dice si nadie va a leer `destino`: Orca acepta esos envíos sin avisar.
+    """
+    en_espera = enviado[3]
+    if not en_espera and destino:
+        operation = "orca orchestration run-show" if destino.startswith("run:") else "orca terminal list"
+        try:
+            if time.monotonic() - inicio > _PLAZO_COMPROBAR_S:
+                raise ResponderError(operation, "out_of_time", "sin tiempo para comprobar al destinatario")
+            en_espera = "recipient_not_bound" if _sin_pestania(destino) else None
+        except Exception as error:  # Amplio a propósito: la respuesta ya salió y no puede terminar en error.
+            _log(logging.WARNING, unit_id, getattr(error, "operation", operation), "degraded",
+                 "recipient_check_failed", cause_code=getattr(error, "code", type(error).__name__), **contexto)
+    if en_espera:
+        _log(logging.WARNING, unit_id, operation, "degraded", en_espera, **contexto)
+    return (*enviado[:3], en_espera)
+
+
+def _enviar_reply(solicitud: _SolicitudValidada, unit_id: str, inicio: float):
+    contexto = {"msg_id": solicitud.msg_id, "canal": solicitud.canal}
     try:
-        # Solo el desvío informa la espera.
-        return (*_llamar_orca(
-            ["orca", "orchestration", "reply", "--id", solicitud.msg_id, *solicitud.body_args, "--json"],
+        # `--full`: sin él, los avisos de Orca llegan como texto, sin código, y falta el destinatario.
+        enviado = _llamar_orca(
+            ["orca", "orchestration", "reply", "--id", solicitud.msg_id, *solicitud.body_args, "--json", "--full"],
             solicitud.stdin_bytes,
-        )[:3], None)
+        )
     except ResponderError as error:
         # Orca no sabe a qué run llevar un reply si quien preguntó nunca hizo run-use y ya cerró.
         if not error.pestania_cerrada:
             raise
         reply_error = error
+    else:
+        destino = enviado[4]
+        if destino and destino.startswith("run:"):
+            contexto["run"] = destino.removeprefix("run:")
+        elif destino:
+            contexto["terminal_id"] = destino
+        if enviado[1]:
+            contexto["orca_request_id"] = enviado[1]
+        return _anotar_espera(enviado, "orca orchestration reply", destino, inicio, unit_id, contexto)
 
     rastro = {"orca_code": reply_error.orca_code, "orca_request_id": reply_error.orca_request_id}
     try:
@@ -318,8 +359,7 @@ def _enviar_reply(solicitud: _SolicitudValidada, unit_id: str):
             "La pestaña que preguntó ya no existe. Pedile al supervisor que retome ese trabajo y repita la pregunta.",
             **rastro,
         )
-    contexto = {"msg_id": solicitud.msg_id, "canal": solicitud.canal, "run": pregunta["run"]}
-    # `--full`: sin él, los avisos de Orca llegan como texto, sin código.
+    contexto["run"] = pregunta["run"]
     try:
         enviado = _llamar_orca(
             ["orca", "orchestration", "send", "--to", f"run:{pregunta['run']}", "--thread-id", solicitud.msg_id,
@@ -331,18 +371,7 @@ def _enviar_reply(solicitud: _SolicitudValidada, unit_id: str):
         raise
     _log(logging.WARNING, unit_id, reply_error.operation, "degraded", "sent_to_run", **contexto,
          **{clave: valor for clave, valor in rastro.items() if valor})
-    en_espera, operation = enviado[3], "orca orchestration send"
-    if not en_espera:
-        # Orca acepta sin avisar un mensaje a un run que ninguna pestaña viva atiende.
-        operation = "orca orchestration run-show"
-        try:
-            en_espera = "recipient_not_bound" if _run_sin_pestania(pregunta["run"]) else None
-        except Exception as error:  # Amplio a propósito: la respuesta ya salió y no puede terminar en error.
-            _log(logging.WARNING, unit_id, getattr(error, "operation", operation), "degraded",
-                 "recipient_check_failed", cause_code=getattr(error, "code", type(error).__name__), **contexto)
-    if en_espera:
-        _log(logging.WARNING, unit_id, operation, "degraded", en_espera, **contexto)
-    return (*enviado[:3], en_espera)
+    return _anotar_espera(enviado, "orca orchestration send", f"run:{pregunta['run']}", inicio, unit_id, contexto)
 
 
 def _registrar_canal(common_dir: Path, reply_id: str, canal: str):
@@ -393,7 +422,7 @@ def _es_pregunta_freno_o_aprobacion(question: dict) -> bool:
     return bool(_APROBACION_RE.search(titulo))
 
 
-def _responder_tanda(solicitud: _SolicitudTanda, unit_id: str) -> int:
+def _responder_tanda(solicitud: _SolicitudTanda, unit_id: str, inicio: float) -> int:
     report = _leer_estado(solicitud.proyecto)
     batches = report.get("batch")
     if not isinstance(batches, dict) or solicitud.tanda_id not in batches:
@@ -420,7 +449,7 @@ def _responder_tanda(solicitud: _SolicitudTanda, unit_id: str) -> int:
             body_args=body_args,
             stdin_bytes=None,
         )
-        reply_id, orca_request_id, warn_code, en_espera = _enviar_reply(item, unit_id)
+        reply_id, orca_request_id, warn_code, en_espera = _enviar_reply(item, unit_id, inicio)
         recorded = False
         if warn_code is None:
             try:
@@ -449,6 +478,7 @@ def _responder_tanda(solicitud: _SolicitudTanda, unit_id: str) -> int:
 
 
 def main(argv=None):
+    inicio = time.monotonic()
     logging.basicConfig(format="%(message)s", level=logging.INFO)
     parser = argparse.ArgumentParser(
         description="Envía un reply por Orca y registra su canal en respuestas.jsonl."
@@ -467,9 +497,9 @@ def main(argv=None):
     try:
         if args.tanda is not None:
             solicitud_tanda = _validar_tanda(args)
-            return _responder_tanda(solicitud_tanda, unit_id)
+            return _responder_tanda(solicitud_tanda, unit_id, inicio)
         solicitud = _validar_entrada(args)
-        reply_id, orca_request_id, warn_code, en_espera = _enviar_reply(solicitud, unit_id)
+        reply_id, orca_request_id, warn_code, en_espera = _enviar_reply(solicitud, unit_id, inicio)
     except ResponderError as error:
         extra = {"detail": str(error)}
         if error.returncode is not None:

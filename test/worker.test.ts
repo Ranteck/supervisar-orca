@@ -959,7 +959,7 @@ for (const body of ["literal ' $HOME", "-x ' $HOME"]) {
       assertProcessTerminal(env)
       assert.deepEqual(env.readCommands(), [[
         'orchestration', 'reply', '--id', 'msg_alpha',
-        ...(body.startsWith('-') ? ['--body=' + body] : ['--body', body]), '--json'
+        ...(body.startsWith('-') ? ['--body=' + body] : ['--body', body]), '--json', '--full'
       ]])
       const log = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.responder')
       assert.equal(log.transport, 'process')
@@ -1404,7 +1404,7 @@ test('responder reply sends reply, posts pendientes.changed, and hides msg_id ev
     const postsBefore = worker.posts.length
     const res = await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' })
     assert.deepEqual(res, { ok: true })
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json', '--full']])
     assert.deepEqual(worker.posts.slice(postsBefore), [{ event: 'pendientes.changed', payload: { ok: true } }])
 
     const cached = await worker.request('pendientes')
@@ -1577,7 +1577,7 @@ test('responder passes --help body safely so orca CLI does not print help and ex
     assert.deepEqual(res, { ok: true })
     const [argv] = env.readCommands()
     assert.ok(argv, 'expected an orca command to be executed')
-    assert.deepEqual(argv, ['orchestration', 'reply', '--id', 'msg_alpha', '--body=--help', '--json'])
+    assert.deepEqual(argv, ['orchestration', 'reply', '--id', 'msg_alpha', '--body=--help', '--json', '--full'])
   } finally {
     await worker.deactivate()
     env.cleanup()
@@ -2124,14 +2124,14 @@ test('two questions share the re-read Home and choices from distinct projects re
     env.botResponses({ 'page:': page(first, second), 'item:9': { result: first }, 'item:10': { result: second } })
     worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
     await readAfterBotRefresh(worker)
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', '  El lunes  ', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', '  El lunes  ', '--json', '--full']])
     const chosen = mockItem(alphaQuestion, 'fresh', 9, 'a) CSV')
     // A comment and a later correction cannot supersede the first linked owner answer.
     chosen.events.push({ id: 'e4', kind: 'commented', actor: { kind: 'owner' }, data: { text: 'b) JSON', answers: 'e2' } })
     env.botResponses({ 'item:9': { result: chosen }, 'item:10': { result: second } })
     await refreshBotCycle(worker)
     assert.deepEqual(env.readCommands().map(args => args.slice(3)), [
-      ['msg_beta', '--body', '  El lunes  ', '--json'], ['msg_alpha', '--body', 'a) CSV', '--json']
+      ['msg_beta', '--body', '  El lunes  ', '--json', '--full'], ['msg_alpha', '--body', 'a) CSV', '--json', '--full']
     ])
     assert.equal(commands(env, '--item').length, 0)
   } finally {
@@ -2323,7 +2323,7 @@ test('links the first valid publication on retry and never relays a rewritten it
   const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     await worker.request('bot', { retry: 'msg_alpha' })
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json', '--full']])
     assert.equal(commands(env, 'handoff').length, 0)
   } finally {
     await worker.deactivate()
@@ -2429,7 +2429,7 @@ test('a panel reply in progress defers the owner choice and the next read only n
     sourceState(env, closedAlpha)
     const status = await refreshBotCycle(worker)
     assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'respondida' }])
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json', '--full']])
     assert.equal(commands(env, '--item').length, 1)
   } finally {
     release()
@@ -2546,7 +2546,7 @@ test('a forged choice cannot consume the first real choice that arrives later', 
     assert.equal(env.readCommands().length, 0)
     env.botResponses({ 'page:': page(invalid, valid), 'item:9': { result: invalid }, 'item:10': { result: valid }, send: sendOk })
     await refreshBotCycle(worker)
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json', '--full']])
     assert.equal(commands(env, '--item').length, 0)
   } finally {
     await worker.deactivate()
@@ -3263,7 +3263,7 @@ test('review 4.1: offline project for one cycle stays open and delivers choice o
 
     env.botResponses({ ...openHome, 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
     await refreshBotCycle(worker)
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json', '--full']])
     assert.equal((env.host.data().storage[key] as { answer?: string } | undefined)?.answer, 'respondida')
   } finally {
     await worker.deactivate()
@@ -3626,9 +3626,9 @@ test('responder reply on a conflict sends definitiva prefix for options, free te
     })
 
     assert.deepEqual(env.readCommands(), [
-      ['orchestration', 'reply', '--id', 'msg_conflict', '--body', 'definitiva: b) no', '--json'],
-      ['orchestration', 'reply', '--id', 'msg_conflict_free', '--body', 'definitiva: ' + longFreeText, '--json'],
-      ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'definitiva: pará', '--json']
+      ['orchestration', 'reply', '--id', 'msg_conflict', '--body', 'definitiva: b) no', '--json', '--full'],
+      ['orchestration', 'reply', '--id', 'msg_conflict_free', '--body', 'definitiva: ' + longFreeText, '--json', '--full'],
+      ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'definitiva: pará', '--json', '--full']
     ])
 
     now += 61_000
@@ -3805,7 +3805,7 @@ test('adversarial: normal question answered from panel remains visible if it lat
       await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'b) JSON' }),
       { ok: true }
     )
-    assert.deepEqual(env.readCommands().at(-1), ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'definitiva: b) JSON', '--json'])
+    assert.deepEqual(env.readCommands().at(-1), ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'definitiva: b) JSON', '--json', '--full'])
   } finally {
     await worker.deactivate()
     mock.timers.reset()
@@ -4175,7 +4175,7 @@ test('legacy bot:sent marks with trigger fuera or umbral are read without corrup
       const view = await readAfterBotRefresh(worker)
       assert.deepEqual(view.bot?.pending, [])
       assert.equal(commands(env, 'handoff').length, 0)
-      assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json']])
+      assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json', '--full']])
       const refresh = worker.logs.map(line => JSON.parse(line)).find(row => row.event === 'bot.refresh')
       assert.equal(refresh.outcome, 'success')
       assert.equal(refresh.code, undefined)
@@ -4380,7 +4380,7 @@ test('REQ-2: failed orca reply keeps question open with the same error and write
       () => worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
       (err: unknown) => err instanceof Error && 'code' in err && err.code === 'action_failed' && err.message === 'No se pudo enviar la respuesta en Orca.'
     )
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json', '--full']])
     assert.equal(existsSync(join(env.alpha, '.git/supervisar/respuestas.jsonl')), false)
     const after = await worker.request('pendientes')
     assert.equal(after.projects[0].questions[0]?.msg_id, 'msg_alpha')
@@ -4494,7 +4494,7 @@ test('REQ-13: a panel reply does not wait for a blocked bot item read of another
     await worker.request('pendientes')
     await reading.promise
     assert.deepEqual(await worker.request('responder', { project: 'beta', msg_id: 'msg_beta', action: 'reply', body: 'El lunes' }), { ok: true })
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', 'El lunes', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', 'El lunes', '--json', '--full']])
     assert.equal(worker.logs.some(line => JSON.parse(line).event === 'bot.refresh'), false, 'the item read is still blocked')
   } finally {
     gate.resolve()

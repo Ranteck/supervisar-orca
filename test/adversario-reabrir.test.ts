@@ -190,7 +190,7 @@ print(json.dumps({"ok":True,"result":{"messageId":"msg_fixture"}}))
     const records = readFileSync(capture, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     assert.deepEqual(records, expected.map(body => ({
       args: ['orchestration', 'reply', '--id', 'msg_q1',
-        ...(body.startsWith('-') ? ['--body=' + body] : ['--body', body]), '--json'],
+        ...(body.startsWith('-') ? ['--body=' + body] : ['--body', body]), '--json', '--full'],
       sender: 'term_ours'
     })))
     assert.deepEqual(calls, expected.map(() => 'term_ours'))

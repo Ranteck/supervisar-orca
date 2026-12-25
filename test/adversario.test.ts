@@ -377,7 +377,7 @@ test('a single corrupt bot:sent mark does not paralyze valid choices or new forw
   const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     const view = await readAfterBotRefresh(worker)
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', '  El lunes  ', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', '  El lunes  ', '--json', '--full']])
     assert.equal(commands(env, 'handoff').length, 1)
     assert.ok(view.bot)
     assert.equal(view.bot.pending.some(row => row.msgId === 'msg_corrupt'), false)
@@ -614,8 +614,8 @@ test('panel responder racing while bot.refresh reads items neither duplicates re
 
     assert.equal(forwards(env).length, 0)
     assert.deepEqual(env.readCommands(), [
-      ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json'],
-      ['orchestration', 'reply', '--id', 'msg_beta', '--body', 'Hoy', '--json']
+      ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json', '--full'],
+      ['orchestration', 'reply', '--id', 'msg_beta', '--body', 'Hoy', '--json', '--full']
     ])
     assert.equal(notes(env).length, 1)
     assert.match(notes(env)[0].body ?? '', /'respondida'/)
@@ -645,7 +645,7 @@ test('worker restart reconciles enviando with item and respondiendo against conf
   const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     const view = await readAfterBotRefresh(worker)
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json', '--full']])
     assert.equal(forwards(env).length, 0)
     assert.ok(view.bot?.pending.some(row => row.msgId === 'msg_beta' && row.state === 'respuesta_sin_confirmar' && row.reason === 'conflicto'))
   } finally {
@@ -694,7 +694,7 @@ test('truncated show page aborts cleanly and the next valid cycle delivers the c
 
     env.botResponses({ 'item:9': { result: item } })
     await refreshBotCycle(worker)
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json', '--full']])
   } finally {
     await worker.deactivate()
     env.cleanup()
@@ -730,7 +730,7 @@ test('multi-cycle: awaiting item blocks rotation at 12, then rotates and routes 
     await refreshBotCycle(worker)
     assert.equal(commands(env, 'new-chat').length, 1)
     assert.deepEqual(forwards(env).map(call => call.args.slice(6, 10)), [['--chat', 'home_2', '--subject', 'msg_beta']])
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json', '--full']])
 
     // msg_beta's choice arrives on home_2 and returns to msg_beta without touching msg_alpha again.
     const itemBeta = mockItem(betaQuestion, 'home_2', 10, 'Mañana', 'done', 'beta')
@@ -743,8 +743,8 @@ test('multi-cycle: awaiting item blocks rotation at 12, then rotates and routes 
     })
     await refreshBotCycle(worker)
     assert.deepEqual(env.readCommands(), [
-      ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json'],
-      ['orchestration', 'reply', '--id', 'msg_beta', '--body', 'Mañana', '--json']
+      ['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json', '--full'],
+      ['orchestration', 'reply', '--id', 'msg_beta', '--body', 'Mañana', '--json', '--full']
     ])
   } finally {
     await worker.deactivate()
@@ -783,7 +783,7 @@ test('channel switch mid-restart aborts bot send before marking or sending, and 
   const offWorker = await mountStarted(fixtureWorker(offBot.root), { host: offBot.host })
   try {
     await readAfterBotRefresh(offWorker)
-    assert.deepEqual(offBot.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json']])
+    assert.deepEqual(offBot.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json', '--full']])
     assert.equal(forwards(offBot).length, 0)
   } finally {
     await offWorker.deactivate()
@@ -803,7 +803,7 @@ test('REQ-2: unwritable respuestas.jsonl still delivers panel reply and reports 
       await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'reply', body: 'a) CSV' }),
       { ok: true }
     )
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'a) CSV', '--json', '--full']])
     assert.equal(readFileSync(regPath, 'utf8'), '')
     const log = worker.logs.map(line => JSON.parse(line)).find(entry => entry.event === 'panel.responder')
     assert.equal(log?.outcome, 'success')
@@ -842,8 +842,8 @@ test('REQ-2: reply text with quotes, newlines, $(), and leading dash reaches orc
       { ok: true }
     )
     assert.deepEqual(env.readCommands(), [
-      ['orchestration', 'reply', '--id', 'msg_direct', '--body=' + multiline, '--json'],
-      ['orchestration', 'reply', '--id', 'msg_alpha', '--body=' + singleLine, '--json']
+      ['orchestration', 'reply', '--id', 'msg_direct', '--body=' + multiline, '--json', '--full'],
+      ['orchestration', 'reply', '--id', 'msg_alpha', '--body=' + singleLine, '--json', '--full']
     ])
     const regLines = readFileSync(join(env.root, 'alpha/.git/supervisar/respuestas.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
     assert.equal(regLines.length, 2)
@@ -866,7 +866,7 @@ test('REQ-2: reply text with quotes, newlines, $(), and leading dash reaches orc
   try {
     await readAfterBotRefresh(botWorker)
     assert.deepEqual(botEnv.readCommands(), [
-      ['orchestration', 'reply', '--id', 'msg_alpha', '--body=' + botText, '--json']
+      ['orchestration', 'reply', '--id', 'msg_alpha', '--body=' + botText, '--json', '--full']
     ])
     const botReg = readFileSync(join(botEnv.root, 'alpha/.git/supervisar/respuestas.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
     assert.equal(botReg.length, 1)
