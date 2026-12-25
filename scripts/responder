@@ -22,6 +22,8 @@ _ORCA_CODE_RE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 _AVISOS_EN_ESPERA = ("recipient_delivery_held", "recipient_unreachable")
 # Los demás motivos de `estado` (pestaña perdida, run cerrado) no significan que ya esté contestada.
 _MOTIVOS_YA_CERRADA = ("answered", "resolved", "replaced")
+# El mismo tope que usa `estado` para el buzón.
+_LIMITE_MENSAJES = 30_000
 # Tope de las lecturas juntas tras enviar: la respuesta ya salió y el plugin corta a responder a los 23 s.
 _TOPE_PESTANIA_S = 3
 # Pasado esto desde el arranque no se comprueba, para que responder llegue a informar antes de ese corte.
@@ -265,6 +267,21 @@ def _leer_orca(plazo, *args):
     return result
 
 
+def _pane_de(plazo, handle: str) -> str:
+    """Pane desde el que `handle` envió mensajes (un handle es siempre del mismo); lanza si ninguno lo dice."""
+    operation = "orca orchestration inbox"
+    rows = _leer_orca(plazo, "orchestration", "inbox", "--limit", str(_LIMITE_MENSAJES), "--full").get("messages")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ResponderError(operation, "invalid_output", "falta la lista de mensajes")
+    # Orca los da del más nuevo al más viejo. No todos traen pane.
+    pane = next((row["sender_pane_key"] for row in rows
+                 if row.get("from_handle") == handle and isinstance(row.get("sender_pane_key"), str)
+                 and row["sender_pane_key"]), None)
+    if pane is None:
+        raise ResponderError(operation, "unknown_pane", "ningún mensaje dice el pane del destinatario")
+    return pane
+
+
 def _sin_pestania(destino: str) -> bool:
     """True si ninguna pestaña viva va a leer lo enviado a `destino`; lanza si no se puede saber."""
     plazo = time.monotonic() + _TOPE_PESTANIA_S
@@ -282,13 +299,14 @@ def _sin_pestania(destino: str) -> bool:
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ResponderError("orca terminal list", "invalid_output", "falta la lista de pestañas")
     # El mismo criterio que `is_live_terminal` de estado: una dormida dice "exited" pero sigue conectada.
-    # El mismo criterio que `is_live_terminal` de estado: una dormida dice "exited" pero sigue conectada.
-    if any(row.get("handle") == handle and (row.get("verdict") != "exited" or row.get("connected") is True)
-           for row in rows):
+    vivas = [row for row in rows if row.get("verdict") != "exited" or row.get("connected") is True]
+    if any(row.get("handle") == handle for row in vivas):
         return False
     if result.get("truncated") or len(rows) >= _LIMITE_TERMINALES:
         raise ResponderError("orca terminal list", "truncated", "Orca devolvió una lista incompleta")
-    return True
+    # Despertar una pestaña abriendo su workspace le cambia el handle y no el pane, y Orca entrega por el pane.
+    pane = _pane_de(plazo, handle)
+    return not any(f"{row.get('tabId')}:{row.get('leafId')}" == pane for row in vivas)
 
 
 def _anotar_espera(enviado, operation, destino, inicio, unit_id, contexto, avisados):
