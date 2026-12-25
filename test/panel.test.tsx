@@ -160,7 +160,7 @@ test('a parked answer says it is saved and unread, and what to do', async () => 
   try {
     await ui.press(firstRow)
     await ui.press({ type: 'ListItem', text: 'a) CSV' })
-    const callout = ui.find({ type: 'Callout', text: /\. Quedó guardada, pero Orca todavía no le avisó\. Si no reacciona, abrí su pestaña o pedile al supervisor que lo retome/ })
+    const callout = ui.find({ type: 'Callout', text: /\. Quedó guardada, pero Orca todavía no le avisó\. Si no reacciona, abrí su pestaña; si está cerrada, reabrila desde «Pestaña cerrada» o pedile al supervisor que lo retome/ })
     assert.ok(callout)
     assert.equal(callout.props.tone, 'warning')
     assert.equal(callout.props.title, 'Todavía sin leer')
