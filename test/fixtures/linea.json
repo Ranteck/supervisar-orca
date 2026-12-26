@@ -1,0 +1,398 @@
+{
+  "filas": [
+    {
+      "project": "proj-huerta",
+      "projectName": "huerta",
+      "run": "run_riego",
+      "intent": "intent/riego/intent.md",
+      "cerrado": null,
+      "trabajo": {
+        "version": 1,
+        "run": "run_riego",
+        "intent": "intent/riego/intent.md",
+        "trace_id": "1a2b3c4d5e6f70819203a4b5c6d7e8f9",
+        "estado": "abierto",
+        "calculado": "2026-03-10T18:00:00Z",
+        "inicio": "2026-03-10T12:00:00Z",
+        "duracion_s": 21600,
+        "fase_actual": "implementación",
+        "fases": [
+          {
+            "fase": "intent",
+            "estado": "aceptada",
+            "fecha": "2026-03-10T13:00:00Z",
+            "duracion_s": 3600
+          },
+          {
+            "fase": "spec",
+            "estado": "aceptada",
+            "fecha": "2026-03-10T14:30:00Z",
+            "duracion_s": 5400
+          },
+          {
+            "fase": "plan",
+            "estado": "aceptada",
+            "fecha": "2026-03-10T15:00:00Z",
+            "duracion_s": 1800
+          },
+          {
+            "fase": "implementación",
+            "estado": "en curso",
+            "fecha": null,
+            "duracion_s": 10800
+          }
+        ],
+        "tiempos": {
+          "trabajando_s": 9000,
+          "respuesta_s": 5400,
+          "quieto_s": 1800,
+          "sin_causa_s": 5400,
+          "aproximado": true
+        },
+        "consumo": {
+          "entrada": 55000,
+          "cache": 761000,
+          "salida": 23100,
+          "costo_usd": 3.55,
+          "parcial": true
+        },
+        "marcas": {
+          "sin_entregar": 1,
+          "repetido": 2
+        },
+        "agentes": [
+          {
+            "id": "a1",
+            "rol": "orquestador",
+            "titulo": null,
+            "estado": "traspasada",
+            "inicio": "2026-03-10T12:00:00Z",
+            "duracion_s": 10800,
+            "aproximada": false,
+            "consumo": {
+              "entrada": 12000,
+              "cache": 340000,
+              "salida": 8000,
+              "costo_usd": 1.2,
+              "parcial": false
+            },
+            "marcas": []
+          },
+          {
+            "id": "a2",
+            "rol": "orquestador",
+            "titulo": null,
+            "estado": "en curso",
+            "inicio": "2026-03-10T15:00:00Z",
+            "duracion_s": 10800,
+            "aproximada": false,
+            "consumo": {
+              "entrada": 9000,
+              "cache": 210000,
+              "salida": 6000,
+              "costo_usd": 0.9,
+              "parcial": false
+            },
+            "marcas": []
+          },
+          {
+            "id": "a3",
+            "rol": "worker",
+            "titulo": "válvulas por zona",
+            "estado": "trabajando",
+            "inicio": "2026-03-10T17:00:00Z",
+            "duracion_s": 3600,
+            "aproximada": false,
+            "consumo": {
+              "entrada": 4000,
+              "cache": 60000,
+              "salida": 2500,
+              "costo_usd": 0.35,
+              "parcial": false
+            },
+            "marcas": []
+          },
+          {
+            "id": "a4",
+            "rol": "worker",
+            "titulo": "sensor de humedad",
+            "estado": "sin_entregar",
+            "inicio": "2026-03-10T15:10:00Z",
+            "duracion_s": 1200,
+            "aproximada": false,
+            "consumo": {
+              "entrada": 3000,
+              "cache": 40000,
+              "salida": 1000,
+              "costo_usd": 0.2,
+              "parcial": false
+            },
+            "marcas": [
+              "sin_entregar"
+            ]
+          },
+          {
+            "id": "a5",
+            "rol": "worker",
+            "titulo": "arreglo del calendario",
+            "estado": "terminado",
+            "inicio": "2026-03-10T15:40:00Z",
+            "duracion_s": 1500,
+            "aproximada": false,
+            "consumo": {
+              "entrada": 5000,
+              "cache": 80000,
+              "salida": 3000,
+              "costo_usd": 0.45,
+              "parcial": false
+            },
+            "marcas": [
+              "repetido"
+            ]
+          },
+          {
+            "id": "a6",
+            "rol": "prueba final",
+            "titulo": "prueba final del riego",
+            "estado": "terminado",
+            "inicio": "2026-03-10T16:10:00Z",
+            "duracion_s": 900,
+            "aproximada": false,
+            "consumo": {
+              "entrada": 2000,
+              "cache": 30000,
+              "salida": 900,
+              "costo_usd": 0.15,
+              "parcial": false
+            },
+            "marcas": [
+              "repetido"
+            ]
+          },
+          {
+            "id": "a7",
+            "rol": "consulta",
+            "titulo": null,
+            "estado": null,
+            "inicio": "2026-03-10T13:30:00Z",
+            "duracion_s": 600,
+            "aproximada": false,
+            "consumo": {
+              "entrada": 20000,
+              "cache": 1000,
+              "salida": 1700,
+              "costo_usd": 0.3,
+              "parcial": false
+            },
+            "marcas": []
+          },
+          {
+            "id": "a8",
+            "rol": "concilio",
+            "titulo": "concilio del plan",
+            "estado": "terminado",
+            "inicio": "2026-03-10T14:35:00Z",
+            "duracion_s": 700,
+            "aproximada": true,
+            "consumo": {
+              "entrada": null,
+              "cache": null,
+              "salida": null,
+              "costo_usd": null,
+              "parcial": true
+            },
+            "marcas": []
+          }
+        ]
+      }
+    },
+    {
+      "project": "proj-huerta",
+      "projectName": "huerta",
+      "run": "run_semillas",
+      "intent": "intent/semillas/intent.md",
+      "cerrado": "2026-03-08T14:00:00Z",
+      "trabajo": {
+        "version": 1,
+        "run": "run_semillas",
+        "intent": "intent/semillas/intent.md",
+        "trace_id": "2b3c4d5e6f70819203a4b5c6d7e8f901",
+        "estado": "terminado",
+        "calculado": "2026-03-10T18:00:00Z",
+        "inicio": "2026-03-08T10:00:00Z",
+        "duracion_s": 14400,
+        "fase_actual": null,
+        "fases": [
+          {
+            "fase": "intent",
+            "estado": "aceptada",
+            "fecha": "2026-03-07T20:00:00Z",
+            "duracion_s": null
+          },
+          {
+            "fase": "spec",
+            "estado": "aceptada",
+            "fecha": "2026-03-08T11:00:00Z",
+            "duracion_s": 3600
+          },
+          {
+            "fase": "plan",
+            "estado": "aceptada",
+            "fecha": "2026-03-08T12:00:00Z",
+            "duracion_s": 3600
+          },
+          {
+            "fase": "implementación",
+            "estado": "no aplica",
+            "fecha": null,
+            "duracion_s": 7200
+          }
+        ],
+        "tiempos": {
+          "trabajando_s": 10800,
+          "respuesta_s": 1800,
+          "quieto_s": 0,
+          "sin_causa_s": 1800,
+          "aproximado": false
+        },
+        "consumo": {
+          "entrada": 22000,
+          "cache": 490000,
+          "salida": 13000,
+          "costo_usd": 2.1,
+          "parcial": false
+        },
+        "marcas": {
+          "sin_entregar": 0,
+          "repetido": 0
+        },
+        "agentes": [
+          {
+            "id": "b1",
+            "rol": "orquestador",
+            "titulo": null,
+            "estado": "terminada",
+            "inicio": "2026-03-08T10:00:00Z",
+            "duracion_s": 14400,
+            "aproximada": false,
+            "consumo": {
+              "entrada": 15000,
+              "cache": 400000,
+              "salida": 9000,
+              "costo_usd": 1.5,
+              "parcial": false
+            },
+            "marcas": []
+          },
+          {
+            "id": "b2",
+            "rol": "worker",
+            "titulo": "catálogo de semillas",
+            "estado": "terminado",
+            "inicio": "2026-03-08T12:05:00Z",
+            "duracion_s": 5400,
+            "aproximada": false,
+            "consumo": {
+              "entrada": 7000,
+              "cache": 90000,
+              "salida": 4000,
+              "costo_usd": 0.6,
+              "parcial": false
+            },
+            "marcas": []
+          }
+        ]
+      }
+    },
+    {
+      "project": "proj-huerta",
+      "projectName": "huerta",
+      "run": "run_poda",
+      "intent": "intent/poda/intent.md",
+      "cerrado": null,
+      "error": "No se pudo calcular este trabajo"
+    },
+    {
+      "project": "proj-huerta",
+      "projectName": "huerta",
+      "run": "run_compost",
+      "intent": "intent/compost/intent.md",
+      "cerrado": null,
+      "trabajo": {
+        "version": 1,
+        "run": "run_compost",
+        "intent": "intent/compost/intent.md",
+        "trace_id": "3c4d5e6f70819203a4b5c6d7e8f90112",
+        "estado": "abierto",
+        "calculado": "2026-03-10T18:00:00Z",
+        "inicio": "2026-03-10T17:50:00Z",
+        "duracion_s": 600,
+        "fase_actual": null,
+        "fases": [
+          {
+            "fase": "intent",
+            "estado": "pendiente",
+            "fecha": null,
+            "duracion_s": null
+          },
+          {
+            "fase": "spec",
+            "estado": "pendiente",
+            "fecha": null,
+            "duracion_s": null
+          },
+          {
+            "fase": "plan",
+            "estado": "pendiente",
+            "fecha": null,
+            "duracion_s": null
+          },
+          {
+            "fase": "implementación",
+            "estado": "pendiente",
+            "fecha": null,
+            "duracion_s": null
+          }
+        ],
+        "tiempos": {
+          "trabajando_s": 0,
+          "respuesta_s": 0,
+          "quieto_s": 0,
+          "sin_causa_s": 600,
+          "aproximado": true
+        },
+        "consumo": {
+          "entrada": null,
+          "cache": null,
+          "salida": null,
+          "costo_usd": null,
+          "parcial": true
+        },
+        "marcas": {
+          "sin_entregar": 0,
+          "repetido": 0
+        },
+        "agentes": [
+          {
+            "id": "d1",
+            "rol": "consulta",
+            "titulo": null,
+            "estado": null,
+            "inicio": null,
+            "duracion_s": 0,
+            "aproximada": true,
+            "consumo": {
+              "entrada": null,
+              "cache": null,
+              "salida": null,
+              "costo_usd": null,
+              "parcial": true
+            },
+            "marcas": []
+          }
+        ]
+      }
+    }
+  ],
+  "calculado": "2026-03-10T18:00:00Z"
+}

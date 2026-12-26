@@ -129,6 +129,52 @@ export type BotStatus = {
   }[]
 }
 
+// Timeline contract: the JSON of `traza <intent path> --json`. A null is "no data", never zero.
+export type LineaConsumo = { entrada: number | null; cache: number | null; salida: number | null; costo_usd: number | null; parcial: boolean }
+
+export type LineaFase = {
+  fase: 'intent' | 'spec' | 'plan' | 'implementación'
+  estado: 'aceptada' | 'en curso' | 'pendiente' | 'no aplica'
+  fecha: string | null
+  duracion_s: number | null
+}
+
+export type LineaAgente = {
+  id: string
+  rol: 'orquestador' | 'worker' | 'concilio' | 'consulta' | 'prueba final'
+  titulo: string | null
+  estado: 'trabajando' | 'terminado' | 'sin_entregar' | 'en curso' | 'traspasada' | 'terminada' | null
+  inicio: string | null
+  duracion_s: number
+  aproximada: boolean
+  consumo: LineaConsumo
+  marcas: ('sin_entregar' | 'repetido')[]
+}
+
+export type LineaTrabajo = {
+  version: 1
+  run: string
+  intent: string
+  trace_id: string
+  estado: 'abierto' | 'terminado' | 'abandonado'
+  calculado: string
+  inicio: string
+  duracion_s: number
+  fase_actual: LineaFase['fase'] | null
+  fases: LineaFase[]
+  tiempos: { trabajando_s: number; respuesta_s: number; quieto_s: number; sin_causa_s: number; aproximado: boolean }
+  consumo: LineaConsumo
+  marcas: { sin_entregar: number; repetido: number }
+  agentes: LineaAgente[]
+}
+
+export type LineaFila = { project: string; projectName: string; run: string; intent: string; cerrado: string | null
+  trabajo?: LineaTrabajo; error?: string; calculando?: true }
+
+// `calculado`: start of the last full round. `error`: the Orca command is missing or a project could not be read (named);
+// the other rows still come. A row with an error keeps its last good `trabajo`, if it had one.
+export type Linea = { filas: LineaFila[]; calculado: string | null; error?: string }
+
 declare module 'orca' {
   interface PluginRequests {
     canales: { input: ChannelsInput; output: ChannelsView }
@@ -137,8 +183,10 @@ declare module 'orca' {
     responder: { input: ReplyInput; output: { ok: true; waiting?: true } | { ok: false; uncertain: true; message: string } | { ok: false; answered: true; message: string } }
     'ir-a-pestana': { input: { terminal: string }; output: { focused: boolean } }
     reabrir: { input: { project: string; run: string }; output: { opened: boolean; focused: boolean; notified?: false } }
+    linea: { input: Record<string, never>; output: Linea }
   }
   interface PluginPanelEvents {
     'pendientes.changed': { ok: boolean }
+    'linea.changed': { ok: boolean }
   }
 }
