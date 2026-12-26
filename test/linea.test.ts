@@ -900,7 +900,7 @@ test('a host read failure keeps the calculado of the last completed round', asyn
 const riegoItem = { run: 'run_riego', intent: 'intent/riego/intent.md', estado: 'abierto' as const, cerrado: null }
 const closedItem = { ...riegoItem, estado: 'terminado' as const, cerrado: '2026-03-10T17:00:00Z' }
 const closedDetail = () => trabajoJson({ ...baseClosed, run: 'run_riego', intent: 'intent/riego/intent.md' })
-const staleMessage = 'Es la última lectura de este proyecto.'
+const staleMessage = 'Datos de la última lectura buena.'
 type LoggedError = Record<string, unknown> & { code: string }
 
 // One reader over a fake clock; `round` runs one whole round with the given spec.

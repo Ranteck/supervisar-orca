@@ -27,7 +27,7 @@ const agentMarks = new Set<LineaAgente['marcas'][number]>(['sin_entregar', 'repe
 const cliMissingMessage = 'Se necesita una versión más nueva de Orca para mostrar la línea de tiempo.'
 const hostFailedMessage = 'No se pudieron leer los proyectos de Orca.'
 const roundFailedMessage = 'No se pudo leer la línea de tiempo.'
-const staleProjectMessage = 'Es la última lectura de este proyecto.'
+const staleProjectMessage = 'Datos de la última lectura buena.'
 const jobFailedMessage = 'No se pudo calcular este trabajo.'
 
 class ValidationError extends Error {
