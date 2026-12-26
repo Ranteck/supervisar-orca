@@ -160,10 +160,11 @@ test('a parked answer says it is saved and unread, and what to do', async () => 
   try {
     await ui.press(firstRow)
     await ui.press({ type: 'ListItem', text: 'a) CSV' })
-    const callout = ui.find({ type: 'Callout', text: /\. Quedó guardada, pero Orca todavía no le avisó\. Si no reacciona, abrí su pestaña; si está cerrada, reabrila desde «Cerrada, no sigue sola» o pedile al supervisor que lo retome/ })
+    const callout = ui.find({ type: 'Callout', text: /Quedó guardada/ })
     assert.ok(callout)
     assert.equal(callout.props.tone, 'warning')
     assert.equal(callout.props.title, 'Todavía sin leer')
+    assert.equal(callout.text, 'Todavía sin leer Enviado a orq-importar: «a) CSV». Quedó guardada, pero Orca todavía no le avisó. Si no reacciona, abrí su pestaña; si está cerrada, reabrila desde «Trabajos quietos» o pedile al supervisor que lo retome')
   } finally { ui.unmount() }
 })
 
@@ -4225,12 +4226,38 @@ test('REQ-3: under the longer unread lead a row hides only the question it shows
   ]
   for (const { question, whole } of cases) {
     const shown = whole ? question : question.slice(0, 199) + '…'
-    const row = makeFallen('run_cut', { te_toca: true, waiting_msg: asked.msg_id, questions: [{ ...asked, question }],
-      waiting: `Nadie leyó tu respuesta, hay que reabrir el trabajo: ${shown} (y 2 más)` })
-    const ui = await mount(panel, { host: groupsWith([row], []) })
+    for (const [field, label, lead] of [
+      ['caidos', 'Cerrada, no sigue sola · 1 · te toca 1', 'Nadie leyó tu respuesta, hay que reabrir el trabajo'],
+      ['dormidas', 'Dormida, se despierta sola · 1 · te toca 1', 'Nadie leyó tu respuesta, hay que despertar la pestaña']
+    ] as const) {
+      const row = makeFallen('run_cut', { te_toca: true, waiting_msg: asked.msg_id, questions: [{ ...asked, question }],
+        waiting: `${lead}: ${shown} (y 2 más)`,
+        ...(field === 'dormidas' ? { terminal: 'term_sleep' } : {}) })
+      const ui = await mount(panel, { host: field === 'caidos'
+        ? groupsWith([row], [])
+        : mockHost({ requests: { pendientes: () => ({ incomplete: false, complete: true, projects: [{ ...empty, dormidas: [row] }] }) } }) })
+      try {
+        await ui.toggle({ type: 'Collapsible', label })
+        assert.equal(ui.find({ type: 'Text', text: question }) === null, whole, `${field}:${question.length}`)
+      } finally {
+        ui.unmount()
+      }
+    }
+  }
+})
+
+test('FallenRow warns that questions reach no one only when at least one has no free_text', async () => {
+  const warning = 'Sus preguntas no le llegan a nadie hasta que se retome.'
+  const answered = { ...asked, msg_id: 'msg_ans', question: '¿Seguimos con esto?', free_text: 'sí, dale' }
+  const unanswered = { ...asked, msg_id: 'msg_open', question: '¿Cuál elegís?' }
+  for (const [name, questions, expected] of [
+    ['all answered', [answered], false],
+    ['one unanswered and one answered', [answered, unanswered], true]
+  ] as const) {
+    const ui = await mount(panel, { host: groupsWith([makeFallen('run_q', { questions })], []) })
     try {
-      await ui.toggle({ type: 'Collapsible', label: 'Cerrada, no sigue sola · 1 · te toca 1' })
-      assert.equal(ui.find({ type: 'Text', text: question }) === null, whole, String(question.length))
+      await ui.toggle({ type: 'Collapsible', label: 'Cerrada, no sigue sola · 1' })
+      assert.equal(ui.find({ type: 'Text', text: warning }) !== null, expected, name)
     } finally {
       ui.unmount()
     }
@@ -4474,6 +4501,29 @@ for (const [field, name, rows] of quietGroups) {
     } finally { ui.unmount() }
   })
 }
+
+test('REQ-11: with all four groups at once there is one box, one heading, and the four titles in order', async () => {
+  const ui = await mount(panel, { host: quietHost({
+    ...empty,
+    en_espera: [exporting],
+    caidos: [closedRow],
+    suspendidos: [closedRow],
+    dormidas: [{ ...closedRow, terminal: 'term_sleep' }]
+  }) })
+  try {
+    assert.equal(ui.findAll({ type: 'Heading', text: 'Trabajos quietos' }).length, 1)
+    const boxes = quietBox(ui.tree())
+    assert.equal(boxes.length, 1)
+    assert.deepEqual(groupTitles(boxes[0]), [
+      'En espera · 1',
+      'Cerrada, no sigue sola · 1',
+      'Suspendido · 1',
+      'Dormida, se despierta sola · 1'
+    ])
+    assert.deepEqual(ui.warnings, [])
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
 
 test('REQ-11: with none of the four groups there is no title and no box', async () => {
   const ui = await mount(panel, { host: quietHost(empty) })

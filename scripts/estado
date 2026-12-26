@@ -711,7 +711,8 @@ def question_line(question):
     return one_line(re.sub(mark, "", question, flags=re.IGNORECASE))
 
 
-def waiting_text(run_id, report, tasks, quiet_since, position, same_pane=(), unread=(), stale=None, marks=None):
+def waiting_text(run_id, report, tasks, quiet_since, position, same_pane=(), unread=(), stale=None, marks=None,
+                 dormant=False):
     """Qué espera un trabajo quieto: lo que depende de Denis gana sobre el motivo avisado.
 
     `unread` son las preguntas cuya respuesta nadie leyó, solo si el trabajo está cerrado o dormido.
@@ -728,8 +729,10 @@ def waiting_text(run_id, report, tasks, quiet_since, position, same_pane=(), unr
                if row["msg_id"] in conflicts or row["msg_id"] in unread or "free_text" not in row]
     if pending:
         oldest = pending[0]
+        unread_lead = ("Nadie leyó tu respuesta, hay que despertar la pestaña" if dormant
+                       else "Nadie leyó tu respuesta, hay que reabrir el trabajo")
         lead = ("Espera que elijas cuál de tus respuestas vale" if oldest["msg_id"] in conflicts
-                else "Nadie leyó tu respuesta, hay que reabrir el trabajo" if oldest["msg_id"] in unread
+                else unread_lead if oldest["msg_id"] in unread
                 else "Espera tu respuesta")
         more = f" (y {len(pending) - 1} más)" if len(pending) > 1 else ""
         marks.update(te_toca=True, waiting_msg=oldest["msg_id"])
@@ -1429,7 +1432,7 @@ def _snapshot(executor, pregunta=None):
                 question["terminal"] = panes[pane]
     position = {msg["id"]: index for index, msg in enumerate(messages)}
     handle_panes = {handle: pane for pane, handle in panes.items()}
-    # Se rearman acá: las de los caídos no están en las listas comunes, y `closed_questions` no guarda el texto.
+    # Se rearman acá porque las de los caídos, las huérfanas y las contestadas sin leer no están en las listas comunes.
     fallen_questions = [row for rows in fallen.values() for row in rows]
     pool = {
         "questions": report["questions"] + [row for row in fallen_questions if "answers" not in row],
@@ -1466,7 +1469,7 @@ def _snapshot(executor, pregunta=None):
         closed_unread = () if awake else unread
         text = waiting_text(
             run_id, pool if awake else dict(pool, questions=pool["questions"] + orphans + answered_unread),
-            tasks, since, position, same_pane, closed_unread, stale, marks,
+            tasks, since, position, same_pane, closed_unread, stale, marks, dormant=current and not awake,
         )
         if listed is not None:
             listed.update(waiting=text, **marks)

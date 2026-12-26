@@ -146,6 +146,8 @@ export default defineCheck({
       pendientes: snapshot(project('alpha', {
         caidos: [{ ...caido, te_toca: true, waiting: 'Nadie leyó tu respuesta, hay que reabrir el trabajo: ¿Retomamos la migración? (y 1 más)', waiting_msg: 'msg_caida' }],
         suspendidos: [{ ...caidoBloqueado, waiting: 'Espera la revisión del plan', waiting_at: hoursAgo(9) }],
+        dormidas: [{ ...caido, run: 'run_demo_dormida', intent: 'intent/dormida/intent.md', terminal: 'term_sleep', te_toca: true,
+          waiting: 'Nadie leyó tu respuesta, hay que despertar la pestaña: ¿Retomamos la migración?', waiting_msg: 'msg_caida' }],
         en_espera: [{ run: 'run_demo_respuesta', intent: 'intent/caido/intent.md', waiting: 'Espera tu respuesta: ¿Corriste el script?', te_toca: true }]
       }))
     }

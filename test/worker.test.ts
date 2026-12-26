@@ -5170,7 +5170,7 @@ if sys.argv[1:3] == ["terminal", "list"]:
       profile: 'claude', worktree: join(env.root, 'alpha'), status: 'inactive', intent: 'intent/sleep/intent.md',
       effort: 'medium', questions: [], terminal: 'term_sleep' }
     const waitUnread = { run: 'run_sleep', intent: 'intent/sleep/intent.md',
-      waiting: 'Nadie leyó tu respuesta, hay que reabrir el trabajo: ¿Listo?', te_toca: true, waiting_msg: 'msg_unread' }
+      waiting: 'Nadie leyó tu respuesta, hay que despertar la pestaña: ¿Listo?', te_toca: true, waiting_msg: 'msg_unread' }
     const waitOpenQ = { run: 'run_sleep', intent: 'intent/sleep/intent.md',
       waiting: 'Espera tu respuesta: ¿Importamos los datos?', te_toca: true, waiting_msg: alphaAsked.msg_id }
     const waitOpenC = { run: 'run_sleep', intent: 'intent/sleep/intent.md',
@@ -5180,7 +5180,7 @@ if sys.argv[1:3] == ["terminal", "list"]:
     const waitNoMsg = { run: 'run_sleep', intent: 'intent/sleep/intent.md',
       waiting: 'Espera tu respuesta', te_toca: true }
     const waitOther = { run: 'run_other', intent: 'intent/otro/intent.md',
-      waiting: 'Nadie leyó tu respuesta, hay que reabrir el trabajo: ¿Listo?', te_toca: true, waiting_msg: 'msg_unread' }
+      waiting: 'Nadie leyó tu respuesta, hay que despertar la pestaña: ¿Listo?', te_toca: true, waiting_msg: 'msg_unread' }
     writeFileSync(join(env.root, 'alpha/estado.json'), JSON.stringify({
       ...fixture.alpha, caidos: [], suspendidos: [], dormidas: [sleepRow],
       en_espera: [waitUnread, waitOpenQ, waitOpenC, waitNoMark, waitNoMsg, waitOther]

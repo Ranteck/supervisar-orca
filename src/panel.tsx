@@ -344,7 +344,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     const currentEntry = openEntries(read(view), []).find(candidate => candidate.id === id && Boolean(candidate.conflict) === Boolean(entry.conflict))
     const terminal = currentEntry ? currentEntry.item.terminal : entry.item.terminal
     const waiting = result.ok && result.waiting
-    const sentText = waiting ? `${baseNotice}. Quedó guardada, pero Orca todavía no le avisó. Si no reacciona, abrí su pestaña; si está cerrada, reabrila desde «Cerrada, no sigue sola» o pedile al supervisor que lo retome` : baseNotice
+    const sentText = waiting ? `${baseNotice}. Quedó guardada, pero Orca todavía no le avisó. Si no reacciona, abrí su pestaña; si está cerrada, reabrila desde «Trabajos quietos» o pedile al supervisor que lo retome` : baseNotice
     set(notice, {
       title: waiting ? 'Todavía sin leer' : 'Listo',
       tone: waiting ? 'warning' : 'success',
@@ -834,7 +834,7 @@ function FallenRow({ project, item, hint }: { project: ProjectView; item: PanelF
               {state.errorTone !== 'warning' && <Text muted size="sm">Tocá para reintentar.</Text>}
             </Stack>
               : <Text muted size="sm">{hint}</Text>}
-      {Boolean(item.questions?.length) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
+      {item.questions?.some(question => question.free_text === undefined) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
       {(item.questions ?? []).filter(question => question.msg_id !== item.waiting_msg || !shownIn(item.waiting, question.question)).map(question =>
         <Text key={question.msg_id}>{(question.free_text === undefined ? '' : 'Contestada: ') + withoutReplacement(question.question)}</Text>)}
       <Text muted size="sm">

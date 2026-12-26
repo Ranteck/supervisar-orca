@@ -85,7 +85,7 @@ test('REQ-2/REQ-4 e2e: a dormant job with an unread answer is marked in its grou
   const { ui, title, rows } = await panelRows(snapshot, /^Dormida/)
   try {
     assert.equal(title, 'Dormida, se despierta sola · 1 · te toca 1')
-    assert.ok(rows[0].text.includes('Nadie leyó tu respuesta, hay que reabrir el trabajo: ¿Dos?'))
+    assert.ok(rows[0].text.includes('Nadie leyó tu respuesta, hay que despertar la pestaña: ¿Dos?'))
   } finally {
     ui.unmount()
   }
