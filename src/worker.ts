@@ -10,8 +10,11 @@ import type { ChannelsInput, ChannelsState, ChannelsView, Snapshot } from './pro
 
 const minute = 60_000
 const debounce = 5_000
+// Events closer together than the debounce must not postpone the read forever.
+const debounceLimit = 15_000
 const startupWindow = 30_000
 const recheckDelay = 15_000
+const noticePoll = 4 * minute
 // Leave a margin before Orca's 30 s panel request timeout.
 const botResponseDeadline = 20_000
 // Reserve the rest of the response deadline for the save and refresh.
@@ -29,6 +32,8 @@ class PanelError extends Error {
   answerAttempted = false
   beforeTerminal = false
   uncertainDelivery = false
+  orcaCode?: string
+  orcaRequestId?: string
   constructor(
     readonly code: HostErrorCode,
     message: string,
@@ -55,6 +60,8 @@ function toPanelError(cause: unknown, fallbackOperation: string, fallbackMessage
     const error = new PanelError(code, cause.message, cause.code, cause.operation, cause)
     error.beforeTerminal = cause.beforeTerminal
     error.uncertainDelivery = cause.uncertainDelivery
+    error.orcaCode = cause.orcaCode
+    error.orcaRequestId = cause.orcaRequestId
     return error
   }
   const rawCode = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined
@@ -152,8 +159,12 @@ export default function activate(
   let recheckAt: number | undefined
   let stopped = false
   let dirty = false
+  let pendingSince: number | undefined
   let watchDeadline: number | undefined
   let botDeadline: number | undefined
+  // A tab's cartel emits no event, so while there are projects the next read cannot wait for one.
+  let hasProjects = false
+  let pollDeadline: number | undefined
   const own = new Set<string>()
   const answered = new Set<string>()
   // msg_ids whose conflict got a definitiva: or resuelta from the panel.
@@ -200,6 +211,7 @@ export default function activate(
     const early = started - activatedAt < startupWindow
     const rechecking = recheckAt !== undefined
     recheckAt = undefined
+    pendingSince = undefined
     // Reads never overlap, so every older one has finished: this one is authoritative.
     reopened.clear()
     const failures: { operation: string; code: string }[] = []
@@ -225,6 +237,7 @@ export default function activate(
             }))
           : source.projects
         recent = { view, complete: source.complete }
+        hasProjects = view.projects.length > 0
         orca.log(JSON.stringify({ event: 'panel.refresh', id, outcome: failures.length || view.incomplete ? 'degraded' : 'success',
           projects: view.projects.length, caidos: listed.projects.reduce((sum, project) => sum + project.caidos.length, 0),
           suspendidos: listed.projects.reduce((sum, project) => sum + project.suspendidos.length, 0),
@@ -259,6 +272,7 @@ export default function activate(
         throw error
       } finally {
         inflight = undefined
+        pollDeadline = hasProjects ? Date.now() + noticePoll : undefined
         scheduleNextRead()
       }
     })()
@@ -291,7 +305,7 @@ export default function activate(
   }
 
   function scheduleNextRead() {
-    const earliest = Math.min(watchDeadline ?? Infinity, botDeadline ?? Infinity)
+    const earliest = Math.min(watchDeadline ?? Infinity, botDeadline ?? Infinity, pollDeadline ?? Infinity)
     if (stopped) clearTimeout(timer)
     else if (recheckAt !== undefined) schedule(0)
     else if (dirty && !background) {
@@ -301,6 +315,7 @@ export default function activate(
   }
 
   function schedule(wait: number) {
+    if (stopped) return
     clearTimeout(timer)
     timer = setTimeout(() => {
       timer = undefined
@@ -444,6 +459,7 @@ export default function activate(
     let outcome: 'success' | 'rejected' | 'uncertain' | 'error' = 'rejected'
     let code = 'already_answered'
     let causeCode: string | undefined
+    let orcaRequestId: string | undefined
     let locked = false
     let attempted = false
     let definitive = false
@@ -507,14 +523,18 @@ export default function activate(
       const replyBody = definitive ? 'definitiva: ' + (body ?? '') : body
       operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
       attempted = true
-      const cleanupWarning = await sendPanelResponse(orca, workspaceId, own, action, msgId, replyBody, report.run, () => {
+      let waiting: string | undefined
+      const cleanupWarning = await sendPanelResponse(orca, workspaceId, own, action, msgId, replyBody, report.run, code => {
+        waiting = code
         markAnswered(Boolean(conflict))
       }, origin, projectPath, cliDirectory)
+      // The responder sends with `reply` or `send` and does not say which.
+      if (waiting) warnings.push({ level: 'warn', operation: 'orca orchestration', code: waiting })
       if (cleanupWarning) warnings.push({ level: 'warn', operation: cleanupWarning.operation, code: cleanupWarning.code })
       await publishAnswered()
       outcome = 'success'
       code = 'sent'
-      return { ok: true }
+      return waiting ? { ok: true, waiting: true } : { ok: true }
     } catch (cause) {
       const rawError = toPanelError(cause, operation, 'No se pudo enviar la respuesta en Orca.')
       // Pre-attempt timeout means nothing left Orca; post-attempt timeout makes delivery uncertain.
@@ -525,7 +545,8 @@ export default function activate(
       operation = error.operation
       const uncertain = origin === 'panel' && action === 'reply' && error.uncertainDelivery
       code = uncertain ? 'delivery_uncertain' : error.logCode
-      if (uncertain) causeCode = error.logCode
+      causeCode = error.orcaCode ?? (uncertain ? error.logCode : undefined)
+      orcaRequestId = error.orcaRequestId
       outcome = uncertain ? 'uncertain' : 'error'
       throw error
     } finally {
@@ -535,6 +556,7 @@ export default function activate(
         id, msg_id: msgId, action, outcome, operation, code,
         ...(origin === 'panel' ? { duration_ms: Math.round(performance.now() - receivedAt), transport } : {}),
         ...(causeCode ? { cause_code: causeCode } : {}),
+        ...(orcaRequestId ? { orca_request_id: orcaRequestId } : {}),
         ...(origin === 'panel' && attempted && action === 'reply' ? { definitive } : {}),
         ...(warnings.length ? { warnings } : {})
       }))
@@ -757,8 +779,9 @@ export default function activate(
       unsafe.set(event.terminalId, event.state === 'working' || event.state === 'blocked' ||
         main === 'working' || main === 'blocked')
     }
-    if (inflight) dirty = true
-    else schedule(debounce)
+    pendingSince ??= performance.now()
+    if (inflight || background) dirty = true
+    else schedule(Math.min(debounce, pendingSince + debounceLimit - performance.now()))
   })
   schedule(debounce)
   stop = async () => {

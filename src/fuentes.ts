@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AnswerOrigin, BotItem, Conflict, ConflictAnswer, Fallen, ProjectView, Question, Reason, Snapshot, Turn, WaitingFor } from './protocol'
+import type { AnswerOrigin, BotItem, Conflict, ConflictAnswer, Fallen, ProjectView, Question, Reason, Snapshot, TabNotice, Turn, WaitingFor } from './protocol'
 import type { Mail, Project } from './vigia'
 
 // Short ASCII lines survive PTY wrapping.
@@ -117,6 +117,11 @@ def read_project(root, marker):
                     if isinstance(item, dict) else None
                     for item in report["en_espera"]
                 ]} if "en_espera" in report else {}),
+                **({"avisos_pestana": [
+                    {field: item[field] for field in ("terminal", "name", "kind", "since") if field in item}
+                    if isinstance(item, dict) else None
+                    for item in report["avisos_pestana"]
+                ]} if "avisos_pestana" in report else {}),
                 **{field: report[field] for field in ("nivel", "control_ilegible") if field in report},
             )
             if reply_to:
@@ -435,6 +440,8 @@ print(batch + "_END 0", flush=True)`
 export class SourceError extends Error {
   beforeTerminal = false
   uncertainDelivery = false
+  orcaCode?: string
+  orcaRequestId?: string
   constructor(readonly operation: string, readonly code: string, message: string, cause?: unknown) {
     super(message, { cause })
   }
@@ -459,14 +466,14 @@ export function runProcess(args: string[], cliDirectory: string, operation: stri
   env.SUPERVISAR_FRAME_LIMIT = '500000'
   delete env.ORCA_TERMINAL_HANDLE
   if (terminalId !== undefined) env.ORCA_TERMINAL_HANDLE = terminalId
-  return new Promise<{ exitCode: number; stdout: string }>((resolve, reject) => {
+  return new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve, reject) => {
     const child = execFile(args[0], args.slice(1), {
       encoding: 'utf8', timeout, killSignal: 'SIGKILL',
       maxBuffer: 1_000_000 * Math.ceil(timeout / 23_000),
       env
-    }, (cause, stdout) => {
+    }, (cause, stdout, stderr) => {
       if (!cause || typeof cause.code === 'number') {
-        resolve({ exitCode: cause ? Number(cause.code) : 0, stdout })
+        resolve({ exitCode: cause ? Number(cause.code) : 0, stdout, stderr })
         return
       }
       const code = cause.code === 'ENOENT' ? 'command_not_found'
@@ -526,7 +533,7 @@ function question(row: Record<string, unknown>): Question {
   }
 }
 
-type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos' | 'suspendidos' | 'dormidas' | 'en_espera'> &
+type Report = Pick<ProjectView, 'questions' | 'conflicts' | 'caidos' | 'suspendidos' | 'dormidas' | 'en_espera' | 'avisos_pestana'> &
   { run?: string; vigia?: Omit<Project, 'id' | 'name' | 'agents'> }
 
 function missingFile(cause: unknown): boolean {
@@ -626,15 +633,24 @@ function conflictAnswer(value: unknown): ConflictAnswer {
   return { text: string(row.text), origin: answerOrigin(row.origin), label }
 }
 
+function tabNotice(row: Record<string, unknown>): TabNotice {
+  const { kind } = row
+  const name = string(row.name)
+  const since = string(row.since)
+  if ((kind !== 'permiso' && kind !== 'auto_mode' && kind !== 'sin_mandar') ||
+      !/^(sup|orq)-[^\x00-\x1f\x7f]+$/.test(name) || !Number.isFinite(Date.parse(since))) throw new TypeError('avisos_pestana')
+  return { terminal: identifier(row.terminal, /^term_/), name, kind, since }
+}
+
 function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) => void): Report {
-  function parseRows<T>(value: unknown, code: string, parse: (row: Record<string, unknown>) => T): T[] {
+  function parseRows<T>(value: unknown, code: string, parse: (row: Record<string, unknown>) => T, discard = onDiscard): T[] {
     return list(value).flatMap(row => {
       try {
         return [parse(record(row))]
       } catch (cause) {
         // The send preflight requires a trustworthy report before taking action.
-        if (!onDiscard || !(cause instanceof TypeError)) throw cause
-        onDiscard(code)
+        if (!discard || !(cause instanceof TypeError)) throw cause
+        discard(code)
         return []
       }
     })
@@ -670,6 +686,10 @@ function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) =
       ...(row.te_toca === true && { te_toca: true as const }),
       ...(isMessageId(row.waiting_msg) && { waiting_msg: row.waiting_msg })
     })) })
+  }
+  if (data.avisos_pestana !== undefined) {
+    // A notice is only shown: a bad one must not block the send preflight, and the panel read logs it.
+    report.avisos_pestana = parseRows(data.avisos_pestana, 'invalid_notice', tabNotice, onDiscard ?? (() => {}))
   }
   if (data.run !== undefined) {
     report.run = identifier(data.run, /^run_/)
@@ -801,7 +821,7 @@ const terminalCommandLimit = 4096
 function framedPythonCommand(script: string, marker: string, args: string[]): string {
   const code = deflateSync(script).toString('base64')
   // An inherited process limit would overflow the terminal scrollback.
-  const run = 'unset SUPERVISAR_FRAME_LIMIT; ' + ['python3', '-u', '-c', pythonBootstrap, code, ...args].map(quote).join(' ')
+  const run = 'unset SUPERVISAR_FRAME_LIMIT; ' + ['python3', '-I', '-u', '-c', pythonBootstrap, code, ...args].map(quote).join(' ')
   return 'sh -c ' + quote(run + ' || printf "\\n%s %s\\n" ' + quote(marker + '_END') + ' "$?"')
 }
 
@@ -809,7 +829,7 @@ async function readProjects(orca: OrcaWorkerApi, workspaceId: string, roots: str
   const marker = 'SUPERVISAR_' + randomUUID().replaceAll('-', '')
   const args = [estadoPath, bundledEstadoPath, marker, JSON.stringify(roots), watch ? '1' : '0', replyTo]
   if (cliDirectory) {
-    const result = await runProcess(['python3', '-u', '-c', readEstado, ...args], cliDirectory, 'leer estado', undefined, 23_000 * roots.length)
+    const result = await runProcess(['python3', '-I', '-u', '-c', readEstado, ...args], cliDirectory, 'leer estado', undefined, 23_000 * roots.length)
     const batch = parseFrames(result.stdout.split('\n'), marker, roots.length, 'leer estado')
     if (result.exitCode !== 0 || (batch.exitCode !== undefined && batch.exitCode !== 0)) {
       throw new SourceError('leer estado', 'process_failed', 'No se pudo ejecutar la lectura de estado.')
@@ -840,7 +860,7 @@ async function readMail(orca: OrcaWorkerApi, workspaceId: string, own: Set<strin
   const args = [marker, JSON.stringify(handles), JSON.stringify(free)]
   const batch = await (async () => {
     if (cliDirectory) {
-      const result = await runProcess(['python3', '-u', '-c', readVigiaMail, ...args], cliDirectory, operation)
+      const result = await runProcess(['python3', '-I', '-u', '-c', readVigiaMail, ...args], cliDirectory, operation)
       const batch = parseFrames(result.stdout.split('\n'), marker, 1, operation)
       if (result.exitCode !== 0 || batch.exitCode) {
         throw new SourceError(operation, 'process_failed', 'No se pudo ejecutar la lectura del correo del vigía.')
@@ -1090,7 +1110,7 @@ export async function sendWake(
     '--subject', subject, '--body', evidence.join(' '), '--json', '--full']
   const marker = 'VIGIA_' + randomUUID().replaceAll('-', '')
   const runCmd = args.map(quote).join(' ')
-  const encode = `python3 -c 'import base64,sys,textwrap; b=sys.stdin.buffer.read(); b and print(sys.argv[1]+"_BEGIN\\n"+"\\n".join(textwrap.wrap(base64.b64encode(b).decode(),60))+"\\n"+sys.argv[1]+"_END 0")' ${quote(marker + '_0')}`
+  const encode = `python3 -I -c 'import base64,sys,textwrap; b=sys.stdin.buffer.read(); b and print(sys.argv[1]+"_BEGIN\\n"+"\\n".join(textwrap.wrap(base64.b64encode(b).decode(),60))+"\\n"+sys.argv[1]+"_END 0")' ${quote(marker + '_0')}`
   const command = 'sh -c ' + quote(`out=$(${runCmd} 2>/dev/null); rc=$?; [ "$rc" -eq 0 ] && printf '%s' "$out" | ${encode}; printf '\\n%s %s\\n' ${quote(marker + '_END')} "$rc"`)
   let sent: WakeReceipt | undefined
   let exitCode: number | undefined
@@ -1131,16 +1151,43 @@ export async function sendWake(
   }
 }
 
+type ResponderIds = { code?: string; orcaCode?: string; orcaRequestId?: string }
+
+// Only codes and ids from the responder's last log line: no free text reaches the plugin log.
+function responderIds(stderr: string): ResponderIds {
+  const id = (value: unknown) => typeof value === 'string' && /^[\w-]{1,64}$/.test(value) ? value : undefined
+  try {
+    const event = record(JSON.parse(stderr.trim().split('\n').at(-1)!))
+    return { code: id(event.code), orcaCode: id(event.orca_code), orcaRequestId: id(event.orca_request_id) }
+  } catch {
+    // A crash leaves no log line, so there are no ids; the exit code still reports the failure.
+    return {}
+  }
+}
+
+function commandFailed(operation: string, action: 'reply' | 'resuelta', ids: ResponderIds, cause?: unknown) {
+  // Responder codes the owner can act on; their message and code reach the panel and its log.
+  const known = ids.code === 'tab_gone_without_run'
+    ? 'La pestaña que preguntó ya no existe. Pedile al supervisor que retome ese trabajo y repita la pregunta.'
+    : ids.code === 'question_closed' ? 'La pregunta ya está respondida, anulada o reemplazada; no se envió nada.'
+    : undefined
+  const message = known ?? (action === 'reply' ? 'No se pudo enviar la respuesta en Orca.'
+    : 'No se pudo marcar la pregunta como resuelta en Orca.')
+  const error = new SourceError(operation, known ? ids.code! : 'orca_command_failed', message, cause)
+  return Object.assign(error, { orcaCode: ids.orcaCode, orcaRequestId: ids.orcaRequestId })
+}
+
 export async function sendPanelResponse(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
   action: 'reply' | 'resuelta', msgId: string, body: string | undefined, supervisorRun: string | undefined,
-  onDelivered: () => void, origin: 'panel' | 'bot', projectPath: string, cliDirectory: string | null = null
+  onDelivered: (waitingCode?: string) => void, origin: 'panel' | 'bot', projectPath: string, cliDirectory: string | null = null
 ): Promise<SourceError | undefined> {
   const operation = action === 'reply' ? 'orca orchestration reply' : 'orca orchestration send'
   let delivered = false
   let terminalRequested = false
   let uncertain = false
   let failedExit = false
+  let ids: ResponderIds = {}
   let exitCode: number
   try {
     if (action === 'resuelta' && !supervisorRun) {
@@ -1161,18 +1208,24 @@ export async function sendPanelResponse(
             throw cause
           })
           failedExit = result.exitCode !== 0
+          if (failedExit && action === 'reply') ids = responderIds(result.stderr)
           uncertain = result.exitCode !== 1 && result.exitCode !== 2
+          let waiting: string | undefined
           if (result.exitCode === 0 && action === 'reply') {
             try {
               const receipt = record(JSON.parse(result.stdout))
               if (receipt.canal !== origin || typeof receipt.recorded !== 'boolean' ||
                   (receipt.reply_id !== null && typeof receipt.reply_id !== 'string')) throw new TypeError('receipt')
+              if (receipt.en_espera !== undefined) {
+                if (typeof receipt.en_espera !== 'string' || !/^\w{1,64}$/.test(receipt.en_espera)) throw new TypeError('en_espera')
+                waiting = receipt.en_espera
+              }
             } catch (cause) {
               throw new SourceError(operation, 'invalid_output', 'El proceso no confirmó el envío.', cause)
             }
           }
           if (result.exitCode === 0) {
-            onDelivered()
+            onDelivered(waiting)
             delivered = true
           }
           return result.exitCode
@@ -1192,14 +1245,7 @@ export async function sendPanelResponse(
   } catch (cause) {
     if (delivered && cause instanceof SourceError && cause.code === 'terminal_close_failed') return cause
     if (failedExit && cause instanceof SourceError && cause.code === 'terminal_close_failed' && !uncertain) {
-      throw new SourceError(
-        operation,
-        'orca_command_failed',
-        action === 'reply'
-          ? 'No se pudo enviar la respuesta en Orca.'
-          : 'No se pudo marcar la pregunta como resuelta en Orca.',
-        cause
-      )
+      throw commandFailed(operation, action, ids, cause)
     }
     if (cause instanceof SourceError) {
       if (!terminalRequested) cause.beforeTerminal = true
@@ -1213,13 +1259,7 @@ export async function sendPanelResponse(
       error.uncertainDelivery = true
       throw error
     }
-    throw new SourceError(
-      operation,
-      'orca_command_failed',
-      action === 'reply'
-        ? 'No se pudo enviar la respuesta en Orca.'
-        : 'No se pudo marcar la pregunta como resuelta en Orca.'
-    )
+    throw commandFailed(operation, action, ids)
   }
 }
 

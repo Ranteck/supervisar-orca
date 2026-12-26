@@ -8,7 +8,7 @@ import { botPaused, homeChat, identifier, noteBotItem, readBotItems, record, res
 import type { ClosedReason, readProjectState, snapshot } from './fuentes'
 import type { Activation, AnswerOrigin, BotItem, BotStatus, Channel, ChannelsState, ChannelStatus, Question, Reason } from './protocol'
 
-export type AnswerResult = { ok: true } | { busy: true } | { closed: ClosedReason | undefined; answers: string[]; origin?: AnswerOrigin }
+export type AnswerResult = { ok: true; waiting?: true } | { busy: true } | { closed: ClosedReason | undefined; answers: string[]; origin?: AnswerOrigin }
 export type AnswerQuestion = (project: string, msgId: string, action: 'reply' | 'resuelta',
   body: string | undefined, origin: 'panel' | 'bot') => Promise<AnswerResult>
 
@@ -565,7 +565,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
               await save(mark = previous)
               failure ??= error
               return now + minute
-            } else if (error.code === 'orca_command_failed' ||
+            } else if (['orca_command_failed', 'tab_gone_without_run', 'question_closed'].includes(error.code) ||
               (cause instanceof Error && 'beforeTerminal' in cause && cause.beforeTerminal === true)) {
               note = 'fallo_envio'
               await save(mark = { ...mark, answer: 'rechazada', reason: note })

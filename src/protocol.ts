@@ -51,6 +51,9 @@ export type Dormant = Fallen & { terminal: string }
 // A quiet job and what it waits for, only to be read; `waiting` comes written by `estado`.
 export type Waiting = Turn & { run: string; intent: string; waiting: string; waiting_msg?: string }
 
+// A tab of the flow that needs Denis and left no question to answer; it never carries the tab's text.
+export type TabNotice = { terminal: string; name: string; kind: 'permiso' | 'auto_mode' | 'sin_mandar'; since: string }
+
 export type ProjectView = {
   id: string
   name: string
@@ -60,6 +63,7 @@ export type ProjectView = {
   suspendidos: Fallen[]
   dormidas?: Dormant[]
   en_espera?: Waiting[]
+  avisos_pestana?: TabNotice[]
   error?: string
 }
 
@@ -130,7 +134,7 @@ declare module 'orca' {
     canales: { input: ChannelsInput; output: ChannelsView }
     bot: { input: { retry?: string; newChat?: true }; output: BotStatus }
     pendientes: { input: { refresh?: boolean }; output: Snapshot }
-    responder: { input: ReplyInput; output: { ok: true } | { ok: false; uncertain: true; message: string } | { ok: false; answered: true; message: string } }
+    responder: { input: ReplyInput; output: { ok: true; waiting?: true } | { ok: false; uncertain: true; message: string } | { ok: false; answered: true; message: string } }
     'ir-a-pestana': { input: { terminal: string }; output: { focused: boolean } }
     reabrir: { input: { project: string; run: string }; output: { opened: boolean; focused: boolean; notified?: false } }
   }

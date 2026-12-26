@@ -920,6 +920,7 @@ function mountReadHarness({ dryRun = false }) {
     dryRun,
     listFails: false,
     projects: names,
+    notices: undefined as unknown[] | undefined,
     supervisor: 'waiting' as 'waiting' | 'working' | 'absent',
     wake: 'ok' as 'ok' | 'rejected' | 'lost'
   }
@@ -966,7 +967,8 @@ function mountReadHarness({ dryRun = false }) {
           if (failure === 'missing') return [key + '_END 127']
           if (typeof failure === 'number' || failure === 'skip' || failure === 'missing-directory') return [key + '_END ' + failure]
           return frameMarker(key, { questions: [], conflicts: [], caidos: [],
-            vigia: { run: 'run_' + name, supervisor: 'term_' + name } })
+            vigia: { run: 'run_' + name, supervisor: 'term_' + name },
+            ...(state.notices && { avisos_pestana: state.notices }) })
         }), marker + '_END 0']
         return { terminalId: 'term_read' }
       },
@@ -1151,7 +1153,8 @@ test('a project removed from Orca leaves no failure and no rereading', () => wit
   await h.read()
   const before = h.refreshes()
   await advanceAndFlush(5 * minute)
-  assert.equal(h.refreshes(), before)
+  // Only the 4-minute notice poll: a failed-read retry would add one per minute.
+  assert.equal(h.refreshes(), before + 1)
 }))
 
 test('a refresh that ends in an exception still rereads a pending failure', () => withReads(async h => {
@@ -1171,7 +1174,8 @@ test('a logged failure asks for no rereading, and is notified once log-only is t
   await h.read(3)
   const before = h.refreshes()
   await advanceAndFlush(5 * minute)
-  assert.equal(h.refreshes(), before)
+  // Only the 4-minute notice poll: a failed-read retry would add one per minute.
+  assert.equal(h.refreshes(), before + 1)
   h.state.dryRun = false
   h.state.supervisor = 'working'
   await h.read()
@@ -1189,7 +1193,8 @@ for (const gone of ['missing-directory', 'skip'] as const) {
     await h.read()
     const before = h.refreshes()
     await advanceAndFlush(5 * minute)
-    assert.equal(h.refreshes(), before)
+    // Only the 4-minute notice poll: a failed-read retry would add one per minute.
+    assert.equal(h.refreshes(), before + 1)
   }))
 }
 
@@ -1666,3 +1671,34 @@ test('a provisional read keeps a stored fallen mark and the notice is not repeat
     clock.mock.restore()
   }
 })
+
+test('tab notices count in the status bar', () => withReads(async h => {
+  h.state.projects = ['alpha']
+  h.state.notices = [{ terminal: 'term_alpha', name: 'sup-alpha', kind: 'permiso', since: '2026-12-24T19:00:00Z' }]
+  await h.read()
+  assert.deepEqual(h.host.callsOf('statusBar.update').at(-1), {
+    id: 'preguntas', text: '1 pregunta', visible: true, tone: 'neutral'
+  })
+}))
+
+test('with projects it reads again 4 minutes after the last read without events, after a failed one too', () => withReads(async h => {
+  await h.read()
+  const first = h.refreshes()
+  await advanceAndFlush(4 * minute - 1)
+  assert.equal(h.refreshes(), first)
+  await advanceAndFlush(1)
+  assert.equal(h.refreshes(), first + 1)
+  h.state.listFails = true
+  await advanceAndFlush(4 * minute)
+  assert.equal(h.refreshes(), first + 2)
+  await advanceAndFlush(4 * minute)
+  assert.equal(h.refreshes(), first + 3)
+}))
+
+test('without projects it does not read again on its own', () => withReads(async h => {
+  h.state.projects = []
+  await h.read()
+  const first = h.refreshes()
+  await advanceAndFlush(20 * minute)
+  assert.equal(h.refreshes(), first)
+}))
