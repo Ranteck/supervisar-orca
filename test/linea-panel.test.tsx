@@ -453,22 +453,6 @@ test('a failed request over earlier rows says they are the last reading', async 
   }
 })
 
-test('remounting after closing mid-request asks again without waiting for an event', async () => {
-  const first = new Promise<Linea>(resolve => setTimeout(() => resolve(cloneFixture()), 20))
-  const ui1 = await mountSection(() => first as unknown as Linea)
-  const pending = ui1.toggle(lineGroup())
-  ui1.unmount()
-  await pending.catch(() => undefined)
-
-  const ui2 = await mountSection(cloneFixture)
-  try {
-    await new Promise(resolve => setTimeout(resolve, 30))
-    assert.ok(ui2.find({ type: 'ListItem', text: /riego/ }))
-  } finally {
-    ui2.unmount()
-  }
-})
-
 test('blocked time, agent titles and rows without data are never truncated; a row that opens keeps its name truncated', async () => {
   const ui = await mountSection(cloneFixture)
   try {

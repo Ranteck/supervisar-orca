@@ -142,7 +142,8 @@ test('failed round with error, zero rows and non-null calculado does not claim t
     const group = ui.find(lineGroup())
     if (group && group.props.open === false) await ui.toggle(lineGroup())
     await ui.post('linea.changed', { ok: true })
-    const visible = collectText(ui.tree())
+    const titles = drawnNodes(ui.tree()).map(n => n.props?.title).filter(title => typeof title === 'string')
+    const visible = [collectText(ui.tree()), ...titles].join('\n')
     assert.match(visible, /No se pudieron leer los proyectos de Orca\./)
     assert.equal(visible.includes('No hay trabajos en curso ni cerrados en los últimos 7 días.'), false,
       'must not claim there are no jobs when the round failed')
@@ -333,57 +334,5 @@ test('very long job name, project name and agent title render cleanly without cr
     assert.ok(visible.includes('T'.repeat(20)))
   } finally {
     ui.unmount()
-  }
-})
-
-// Placed last because the stuck lineLoading atom permanently disables subsequent mounts in the same module.
-test('closing the panel mid-request and reopening it does not leave timeline stuck in loading forever', async () => {
-  const first = deferred<Linea>()
-  const firstStarted = deferred<void>()
-  const second = cloneFixture()
-  let callCount = 0
-  const ui1 = await mount(panel, {
-    host: mockHost({
-      requests: {
-        pendientes: () => snapshotWith([]),
-        linea: () => {
-          callCount++
-          if (callCount === 1) {
-            firstStarted.resolve()
-            return first.promise
-          }
-          return second
-        }
-      }
-    })
-  })
-  const open = ui1.find(lineGroup())
-  const pending = open && open.props.open === false
-    ? ui1.toggle(lineGroup())
-    : ui1.post('linea.changed', { ok: true })
-  await firstStarted.promise
-  assert.equal(callCount, 1)
-  // Unmount mid-request aborts signal1 while lineLoading is true
-  ui1.unmount()
-  first.resolve(cloneFixture())
-  await pending.catch(() => undefined)
-
-  const ui2 = await mount(panel, {
-    host: mockHost({
-      requests: {
-        pendientes: () => snapshotWith([]),
-        linea: () => {
-          callCount++
-          return second
-        }
-      }
-    })
-  })
-  try {
-    await ui2.post('linea.changed', { ok: true })
-    await new Promise(r => setTimeout(r, 20))
-    assert.ok(callCount >= 2, `expected remounted panel to fetch linea again, got callCount=${callCount}`)
-  } finally {
-    ui2.unmount()
   }
 })

@@ -259,7 +259,6 @@ export function setupLine({ signal, subscriptions }: PanelContext): void {
   signal.addEventListener('abort', () => {
     lineSequence++
     lineChangedWhileLoading = false
-    set(lineLoading, false)
     if (lineSignal === signal) lineSignal = undefined
   }, { once: true })
   subscriptions.push(plugin.on('linea.changed', () => {
@@ -267,8 +266,6 @@ export function setupLine({ signal, subscriptions }: PanelContext): void {
     if (read(lineLoading)) lineChangedWhileLoading = true
     else void readLatestLine()
   }))
-  // The section can still be open from a panel closed before.
-  if (read(lineOpen)) void readLatestLine()
 }
 
 function toggleLine(open: boolean) {
