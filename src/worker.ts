@@ -6,6 +6,7 @@ import { updateQuestionsStatus, vigilar, readRetryAt } from './vigia-worker'
 import { botRelay, defaultStateDir, readChannelStatus, readChannels, readTelegramDelivery, telegramPublished, type AnswerQuestion, type AnswerResult } from './bot-worker'
 import { replyBodyError } from './bot'
 import { reopener } from './reabrir'
+import { lineReader } from './linea'
 import type { ChannelsInput, ChannelsState, ChannelsView, Snapshot } from './protocol'
 
 const minute = 60_000
@@ -152,7 +153,8 @@ export default function activate(
   orca: OrcaWorkerApi,
   estadoPath = fileURLToPath(new URL('../scripts/estado', import.meta.url)),
   stateDir = defaultStateDir(),
-  wait = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms) })
+  wait = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms) }),
+  trazaPath = fileURLToPath(new URL('../scripts/traza', import.meta.url))
 ) {
   const activatedAt = performance.now()
   let started = -Infinity
@@ -184,6 +186,7 @@ export default function activate(
   const transport = cliDirectory ? 'process' : 'terminal'
   const readState = (project: string, msgId: string) => readProjectState(orca, project, msgId, own, estadoPath, cliDirectory)
   const bot = botRelay(orca, own, answerQuestion, readState, answered, stateDir)
+  const line = lineReader(orca, trazaPath, cliDirectory)
 
   function visible(view: Snapshot): Snapshot {
     const filtered = filterSnapshot(view, answered, settled)
@@ -410,6 +413,8 @@ export default function activate(
       throw error
     }
   })
+
+  orca.panels.handle('linea', () => line.request())
 
   orca.panels.handle('pendientes', async input => {
     let view: Snapshot
@@ -787,6 +792,7 @@ export default function activate(
   stop = async () => {
     stopped = true
     clearTimeout(timer)
+    line.stop()
     await waitForRead()
   }
 }

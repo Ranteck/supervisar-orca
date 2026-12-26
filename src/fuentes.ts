@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { accessSync, constants, readdirSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -461,29 +461,128 @@ export function orcaCliDirectory(env = process.env): string | null {
   }
 }
 
-export function runProcess(args: string[], cliDirectory: string, operation: string, terminalId?: string, timeout = 23_000) {
+export function runProcess(
+  args: string[], cliDirectory: string, operation: string, terminalId?: string, timeout = 23_000, cwd?: string, signal?: AbortSignal
+) {
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: [cliDirectory, process.env.PATH].filter(Boolean).join(delimiter) }
   env.SUPERVISAR_FRAME_LIMIT = '500000'
   delete env.ORCA_TERMINAL_HANDLE
   if (terminalId !== undefined) env.ORCA_TERMINAL_HANDLE = terminalId
+  const maxBuffer = 1_000_000 * Math.ceil(timeout / 23_000)
+  if (cwd === undefined && signal === undefined) {
+    return new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = execFile(args[0], args.slice(1), {
+        encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer, env
+      }, (cause, stdout, stderr) => {
+        if (!cause || typeof cause.code === 'number') {
+          resolve({ exitCode: cause ? Number(cause.code) : 0, stdout, stderr })
+          return
+        }
+        const code = cause.code === 'ENOENT' ? 'command_not_found'
+          : cause.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'output_too_large'
+          : cause.killed ? 'process_timeout'
+          : cause.signal ? 'process_killed' : 'process_failed'
+        const error = new SourceError(operation, code,
+          child.pid === undefined ? 'No se pudo ejecutar el comando.' : 'El proceso no confirmó el resultado.', cause)
+        error.beforeTerminal = child.pid === undefined
+        reject(error)
+      })
+    })
+  }
   return new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = execFile(args[0], args.slice(1), {
-      encoding: 'utf8', timeout, killSignal: 'SIGKILL',
-      maxBuffer: 1_000_000 * Math.ceil(timeout / 23_000),
-      env
-    }, (cause, stdout, stderr) => {
-      if (!cause || typeof cause.code === 'number') {
-        resolve({ exitCode: cause ? Number(cause.code) : 0, stdout, stderr })
-        return
+    if (signal?.aborted) {
+      const error = new SourceError(operation, 'process_killed', 'El proceso no confirmó el resultado.')
+      error.beforeTerminal = true
+      reject(error)
+      return
+    }
+    const detached = process.platform !== 'win32'
+    const child = spawn(args[0], args.slice(1), {
+      cwd, env, detached, stdio: ['ignore', 'pipe', 'pipe']
+    })
+    const stdoutChunks: Buffer[] = []
+    const stderrChunks: Buffer[] = []
+    let stdoutBytes = 0
+    let stderrBytes = 0
+    let timedOut = false
+    let aborted = false
+    let overflowed = false
+    let settled = false
+    const killGroup = () => {
+      if (child.pid === undefined) return
+      if (detached) {
+        try {
+          process.kill(-child.pid, 'SIGKILL')
+          return
+        } catch (cause) {
+          if ((cause as NodeJS.ErrnoException)?.code === 'ESRCH') return
+        }
       }
-      const code = cause.code === 'ENOENT' ? 'command_not_found'
-        : cause.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'output_too_large'
-        : cause.killed ? 'process_timeout'
-        : cause.signal ? 'process_killed' : 'process_failed'
+      try { child.kill('SIGKILL') } catch { /* already exited */ }
+    }
+    const cleanup = () => {
+      clearTimeout(timeoutId)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const fail = (code: string, cause?: unknown) => {
+      if (settled) return
+      settled = true
+      cleanup()
       const error = new SourceError(operation, code,
         child.pid === undefined ? 'No se pudo ejecutar el comando.' : 'El proceso no confirmó el resultado.', cause)
       error.beforeTerminal = child.pid === undefined
       reject(error)
+    }
+    const onAbort = () => {
+      aborted = true
+      killGroup()
+    }
+    const timeoutId = setTimeout(() => {
+      timedOut = true
+      killGroup()
+    }, timeout)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdoutBytes += chunk.length
+      if (stdoutBytes > maxBuffer) {
+        if (!overflowed) {
+          overflowed = true
+          killGroup()
+        }
+        return
+      }
+      stdoutChunks.push(chunk)
+    })
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderrBytes += chunk.length
+      if (stderrBytes > maxBuffer) {
+        if (!overflowed) {
+          overflowed = true
+          killGroup()
+        }
+        return
+      }
+      stderrChunks.push(chunk)
+    })
+    child.on('error', (cause: NodeJS.ErrnoException) => {
+      fail(cause.code === 'ENOENT' ? 'command_not_found' : 'process_failed', cause)
+    })
+    child.on('close', (exitCode, killSignal) => {
+      if (settled) return
+      if (timedOut) { fail('process_timeout'); return }
+      if (aborted) { fail('process_killed'); return }
+      if (overflowed) { fail('output_too_large'); return }
+      if (typeof exitCode === 'number') {
+        settled = true
+        cleanup()
+        resolve({
+          exitCode,
+          stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+          stderr: Buffer.concat(stderrChunks).toString('utf8')
+        })
+        return
+      }
+      fail(killSignal ? 'process_killed' : 'process_failed')
     })
   })
 }
@@ -1305,7 +1404,7 @@ async function withTemporaryTerminal<T>(
   }
 }
 
-async function loadHostContext(orca: OrcaWorkerApi, includeStatus: boolean) {
+export async function loadHostContext(orca: OrcaWorkerApi, includeStatus: boolean) {
   const [{ projects: listedProjects, truncated }, { settings }, { workspaces, truncated: workspaceTruncated, statusTruncated }] = await Promise.all([
     orca.host.call('project.list', {}),
     orca.host.call('settings.get', {}),
