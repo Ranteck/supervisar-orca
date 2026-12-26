@@ -398,3 +398,235 @@ test('timeline errors leave questions and project groups untouched', async () =>
     withRequestError.unmount()
   }
 })
+
+const mountSection = (data: () => Linea) => mount({ default: () => <LineSection />, setup: setupLine }, {
+  host: mockHost({ requests: { linea: data } })
+})
+const textsOf = (tree: unknown) => drawnNodes(tree)
+  .filter(n => n.type === 'Text' || n.type === 'Heading' || n.type === 'Badge')
+  .map(n => (n.children ?? []).filter(c => typeof c === 'string').join(''))
+const openRow = (): LineaFila => structuredClone(fixture.filas[0])
+
+test('a read error without rows shows only the warning, with the sentence once as its title', async () => {
+  const sentence = 'No se pudieron leer los proyectos de Orca.'
+  const ui = await mountSection(() => ({ filas: [], calculado: '2026-03-10T18:00:00Z', error: sentence }))
+  try {
+    await ui.toggle(lineGroup())
+    assert.ok(ui.find(lineGroup()), 'title carries no count')
+    const callout = ui.find({ type: 'Callout' })
+    assert.equal(callout?.props.title, sentence)
+    assert.deepEqual(drawnNodes(ui.tree()).find(n => n.type === 'Callout')?.children ?? [], [])
+    assert.equal(ui.find({ type: 'Text', text: /Calculado|No hay trabajos/ }), null)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('a read error with rows keeps the count, the rows and the calculation time', async () => {
+  const data: Linea = { ...cloneFixture(), error: 'No se pudo leer la línea de tiempo de: taller.' }
+  const ui = await mountSection(() => data)
+  try {
+    await ui.toggle(lineGroup())
+    assert.ok(ui.find(lineGroup(4)))
+    assert.ok(ui.find({ type: 'ListItem', text: /riego/ }))
+    assert.ok(ui.find({ type: 'Text', text: /Calculado/ }))
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('a failed request over earlier rows says they are the last reading', async () => {
+  let fail = false
+  const ui = await mountSection(() => {
+    if (fail) throw hostError('action_failed', 'worker caído')
+    return cloneFixture()
+  })
+  try {
+    await ui.toggle(lineGroup())
+    assert.equal(ui.find({ type: 'Text', text: /Mostrando la última lectura/ }), null)
+    fail = true
+    await ui.post('linea.changed', { ok: false })
+    assert.ok(ui.find({ type: 'Text', text: 'Mostrando la última lectura.' }))
+    assert.ok(ui.find({ type: 'ListItem', text: /riego/ }))
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('remounting after closing mid-request asks again without waiting for an event', async () => {
+  const first = new Promise<Linea>(resolve => setTimeout(() => resolve(cloneFixture()), 20))
+  const ui1 = await mountSection(() => first as unknown as Linea)
+  const pending = ui1.toggle(lineGroup())
+  ui1.unmount()
+  await pending.catch(() => undefined)
+
+  const ui2 = await mountSection(cloneFixture)
+  try {
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.ok(ui2.find({ type: 'ListItem', text: /riego/ }))
+  } finally {
+    ui2.unmount()
+  }
+})
+
+test('blocked time, agent titles and rows without data are never truncated; a row that opens keeps its name truncated', async () => {
+  const ui = await mountSection(cloneFixture)
+  try {
+    await ui.toggle(lineGroup())
+    const texts = drawnNodes(ui.tree()).filter(n => n.type === 'Text')
+    const having = (part: string) => texts.filter(n => JSON.stringify(n.children).includes(part))
+    assert.ok(having('bloqueado').length > 0)
+    assert.ok(having('bloqueado').every(n => !n.props?.truncate))
+    assert.ok(having('poda').every(n => !n.props?.truncate))
+    assert.ok(having('riego').every(n => n.props?.truncate))
+  } finally {
+    ui.unmount()
+  }
+  const detail = await mount(() => <LineDetail fila={openRow()} />)
+  try {
+    const title = drawnNodes(detail.tree()).find(n => n.type === 'Text' && JSON.stringify(n.children).includes('sensor de humedad'))
+    assert.ok(title)
+    assert.ok(!title.props?.truncate)
+  } finally {
+    detail.unmount()
+  }
+})
+
+test('detail marks the working time as approximate, not the total, under a level 1 heading', async () => {
+  const ui = await mount(() => <LineDetail fila={openRow()} />)
+  try {
+    const texts = textsOf(ui.tree())
+    assert.ok(texts.includes('2 h 30 min · aproximada'), texts.join('\n'))
+    const summary = drawnNodes(ui.tree()).find(n => n.type === 'Text' && JSON.stringify(n.children).includes('calculado'))
+    assert.ok(summary)
+    assert.equal(JSON.stringify(summary.children).includes('aproximada'), false)
+    assert.equal(ui.find({ type: 'Heading', text: 'riego' })?.props.level, 1)
+    assert.equal(ui.find({ type: 'Heading', text: 'Fases' })?.props.level, 2)
+    assert.equal(ui.find({ type: 'Heading', text: /Agentes/ })?.props.level, 2)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('a null cost says sin datos without parcial', async () => {
+  const fila = openRow()
+  fila.trabajo!.consumo = { entrada: 1000, cache: 0, salida: 0, costo_usd: null, parcial: true }
+  fila.trabajo!.agentes = [{ ...fila.trabajo!.agentes[0], consumo: { ...fila.trabajo!.consumo } }]
+  const ui = await mount(() => <LineDetail fila={fila} />)
+  try {
+    const texts = textsOf(ui.tree())
+    assert.ok(texts.includes('sin datos'))
+    assert.ok(texts.includes('1 mil · sin datos'), texts.join('\n'))
+    assert.equal(texts.some(text => text.includes('parcial')), false)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('phases pending or not applicable show no duration; accepted or current ones without it say sin datos', async () => {
+  const fila = openRow()
+  fila.trabajo!.fases = [
+    { fase: 'intent', estado: 'aceptada', fecha: null, duracion_s: null },
+    { fase: 'spec', estado: 'en curso', fecha: null, duracion_s: null },
+    { fase: 'plan', estado: 'pendiente', fecha: null, duracion_s: null },
+    { fase: 'implementación', estado: 'no aplica', fecha: null, duracion_s: null }
+  ]
+  fila.trabajo!.agentes = []
+  const ui = await mount(() => <LineDetail fila={fila} />)
+  try {
+    assert.equal(textsOf(ui.tree()).filter(text => text === 'sin datos').length, 2)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('rounding moves to the next unit: 59.6 s is 1 min and 999500 tokens is 1 M', async () => {
+  const fila = openRow()
+  fila.trabajo!.duracion_s = 59.6
+  fila.trabajo!.consumo = { entrada: 999_500, cache: 0, salida: 0, costo_usd: 1, parcial: false }
+  const ui = await mount(() => <LineDetail fila={fila} />)
+  try {
+    const all = textsOf(ui.tree()).join('\n')
+    assert.match(all, /1 min/)
+    assert.match(all, /^1 M \(/m)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('a row error is a warning when the row keeps its job and danger when it has none', async () => {
+  const kept: LineaFila = { ...openRow(), error: 'viejo' }
+  const bare: LineaFila = { ...structuredClone(fixture.filas[2]), error: 'sin nada' }
+  const ui = await mountSection(() => ({ filas: [kept, bare], calculado: fixture.calculado }))
+  try {
+    await ui.toggle(lineGroup())
+    assert.equal(ui.find({ type: 'Text', text: 'viejo' })?.props.tone, 'warning')
+    assert.equal(ui.find({ type: 'Text', text: 'sin nada' })?.props.tone, 'danger')
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('an empty title counts as no title', async () => {
+  const fila = openRow()
+  fila.trabajo!.agentes = fila.trabajo!.agentes.map(agente => ({ ...agente, titulo: '' }))
+  const ui = await mount(() => <LineDetail fila={fila} />)
+  try {
+    const texts = textsOf(ui.tree())
+    assert.ok(texts.includes('Orquestador · última sesión'), texts.join('\n'))
+    assert.ok(texts.includes('Worker'))
+    assert.equal(texts.some(text => text.startsWith('worker · ')), false)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('detail shows the header counter next to Volver and follows the questions', async () => {
+  let questions = [] as (typeof question)[]
+  const snapshot = () => ({ ...baseSnapshot(), projects: [{ ...baseSnapshot().projects[0], questions }] })
+  const ui = await mount(panel, {
+    host: mockHost({ requests: { pendientes: snapshot, linea: cloneFixture } })
+  })
+  try {
+    await ui.toggle(lineGroup())
+    await ui.press({ type: 'ListItem', text: /riego/ })
+    assert.equal(ui.find({ type: 'Text', text: /Te necesita/ }), null)
+
+    questions = [question]
+    await ui.post('pendientes.changed', { ok: true })
+    assert.equal(ui.find({ type: 'Text', text: 'Te necesita 1' })?.props.tone, 'warning')
+
+    questions = [question, { ...question, msg_id: 'msg_q2' }]
+    await ui.post('pendientes.changed', { ok: true })
+    assert.ok(ui.find({ type: 'Text', text: 'Te necesitan 2' }))
+  } finally {
+    if (ui.find({ type: 'Button', text: /Volver/ })) await ui.press({ type: 'Button', text: /Volver/ })
+    ui.unmount()
+  }
+})
+
+test('long names and titles, two projects and both badges draw without warnings or errors', async () => {
+  const long = openRow()
+  long.projectName = 'proyecto-' + 'x'.repeat(120)
+  long.intent = `intent/${'segmento-largo-'.repeat(10)}/intent.md`
+  long.trabajo!.agentes = [{ ...long.trabajo!.agentes[2], titulo: 'T'.repeat(500), marcas: ['repetido', 'sin_entregar'] }]
+  const other: LineaFila = { ...structuredClone(fixture.filas[1]), project: 'proj-taller', projectName: 'taller' }
+  const section = await mountSection(() => ({ filas: [long, other], calculado: fixture.calculado }))
+  try {
+    await section.toggle(lineGroup())
+    assert.ok(section.find({ type: 'ListItem', text: /proyecto-xxx/ }))
+    assert.deepEqual(section.warnings, [])
+    assert.deepEqual(section.errors, [])
+  } finally {
+    section.unmount()
+  }
+  const detail = await mount(() => <LineDetail fila={long} showProject />)
+  try {
+    assert.ok(detail.find({ type: 'Badge', text: 'Repetido' }))
+    assert.ok(detail.find({ type: 'Badge', text: 'Sin entregar' }))
+    assert.deepEqual(detail.warnings, [])
+    assert.deepEqual(detail.errors, [])
+  } finally {
+    detail.unmount()
+  }
+})

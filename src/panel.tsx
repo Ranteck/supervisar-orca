@@ -3,7 +3,7 @@ import { atom, Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Field
   Switch, Text, Toolbar, update } from 'orca'
 import type { PanelContext, PluginRequests, Tone } from 'orca'
 import type { BotStatus, Channel, ChannelsInput, ChannelsView, Conflict, ProjectView, Question, Reason, ReplyInput, Snapshot, TabNotice } from './protocol'
-import { jobName, LineDetail, lineProjectCount, LineSection, selectedLineFila, setupLine } from './linea-panel'
+import { jobName, LineDetail, lineProjectCount, LineSection, needsYou, selectedLineFila, setupLine } from './linea-panel'
 import { until } from './wait'
 
 type PanelQuestion = Question & { recommended?: number | null; options_text?: string }
@@ -1207,12 +1207,12 @@ export default function Panel() {
   const retained = selectedId === null ? undefined
     : (form?.submittedEntry ?? (read(openEntry)?.id === selectedId ? read(openEntry) ?? undefined : undefined))
   if (retained) return <Detail entries={[retained]} index={0} outsideQueue={folded.includes(retained.project.id)} />
-  const lineFila = selectedLineFila()
-  if (lineFila) return <LineDetail fila={lineFila} showProject={lineProjectCount() > 1} />
   const noticeCount = (list: ProjectView[]) => list.reduce((sum, project) => sum + tabNoticesOf(project).length, 0)
   const hiddenNotices = noticeCount(projects.filter(project => folded.includes(project.id)))
   const total = entries.length + noticeCount(projects)
   const count = expanded.length + noticeCount(projects) - hiddenNotices
+  const lineFila = selectedLineFila()
+  if (lineFila) return <LineDetail fila={lineFila} showProject={lineProjectCount() > 1} pending={snapshot ? count : 0} />
   const hidden = entries.length - expanded.length + hiddenNotices
   const failed = projects.filter(project => project.error)
   // A provisional read is incomplete too; if Orca also truncated it, the recheck shows that.
@@ -1230,7 +1230,7 @@ export default function Panel() {
     <Stack gap="xs">
       <Row justify="between" align="center">
         <Heading level={1}>
-          {!snapshot || count === 0 ? 'Preguntas pendientes' : count === 1 ? 'Te necesita 1' : 'Te necesitan ' + count}
+          {!snapshot || count === 0 ? 'Preguntas pendientes' : needsYou(count)}
         </Heading>
         <Row gap="xs">
           <IconButton icon="refresh" label="Actualizar" variant="ghost" disabled={read(loading)}

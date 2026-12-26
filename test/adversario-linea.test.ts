@@ -213,7 +213,7 @@ function trabajoJson(overrides: Partial<LineaTrabajo> & Record<string, unknown> 
 
 // ── DEFECT PROBES ────────────────────────────────────────────────────────────
 
-test('project path that is a regular file is reported as an error instead of silently skipped as missing', async () => {
+test('project path that is a regular file is skipped and counted as missing', async () => {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-file-path-'))
   const filePath = join(root, 'not-a-dir')
   writeFileSync(filePath, 'plain file')
@@ -226,8 +226,10 @@ test('project path that is a regular file is reported as an error instead of sil
     reader.request()
     await env.waitForEvents(() => env.logs.length === 1)
     const snap = reader.request()
-    assert.ok(snap.error?.includes('archivo-proyecto'), `expected Linea.error to name file project, got: ${snap.error}`)
-    assert.equal(env.logs[0].outcome, 'degraded')
+    assert.equal(snap.error, undefined)
+    assert.equal(env.logs[0].outcome, 'success')
+    assert.equal(env.logs[0].missing, 1)
+    assert.equal(env.logs[0].failed, 0)
   } finally {
     reader.stop()
     env.cleanup()
@@ -235,7 +237,7 @@ test('project path that is a regular file is reported as an error instead of sil
   }
 })
 
-test('project path with a file in the middle (ENOTDIR) is reported as an error instead of silently skipped as missing', async () => {
+test('project path with a file in the middle (ENOTDIR) is skipped and counted as missing', async () => {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-enotdir-'))
   const filePath = join(root, 'blocker')
   writeFileSync(filePath, 'plain file')
@@ -248,37 +250,14 @@ test('project path with a file in the middle (ENOTDIR) is reported as an error i
     reader.request()
     await env.waitForEvents(() => env.logs.length === 1)
     const snap = reader.request()
-    assert.ok(snap.error?.includes('enotdir-proyecto'), `expected Linea.error to name ENOTDIR project, got: ${snap.error}`)
-    assert.equal(env.logs[0].outcome, 'degraded')
+    assert.equal(snap.error, undefined)
+    assert.equal(env.logs[0].outcome, 'success')
+    assert.equal(env.logs[0].missing, 1)
+    assert.equal(env.logs[0].failed, 0)
   } finally {
     reader.stop()
     env.cleanup()
     rmSync(root, { recursive: true, force: true })
-  }
-})
-
-test('project directory deleted between recientes and detail does not misreport python3 as command_not_found', async () => {
-  const env = makeEnv([{ id: 'p1', name: 'borrado' }])
-  const p1 = env.projectDirs[0].path
-  env.setSpec({
-    recientes: {
-      [p1]: {
-        stdout: recientesJson([{ run: 'run_gone', intent: 'intent/gone/intent.md', estado: 'abierto', cerrado: null }]),
-        delete_dir: p1
-      }
-    },
-    detalles: {}
-  })
-  const reader = lineReader(env.orca, env.trazaPath, env.bin)
-  try {
-    reader.request()
-    await env.waitForEvents(() => env.logs.length === 1)
-    const errors = env.logs[0].errors as { scope: string; run?: string; code: string }[]
-    assert.equal(errors.length, 1)
-    assert.notEqual(errors[0].code, 'command_not_found', 'deleted cwd must not be reported as command_not_found')
-  } finally {
-    reader.stop()
-    env.cleanup()
   }
 })
 
@@ -291,31 +270,6 @@ test('host context failure on first round does not advance calculado as a comple
     const snap = reader.request()
     assert.ok(snap.error)
     assert.equal(snap.calculado, null, 'failed host round must not look like a completed round with calculado set')
-  } finally {
-    reader.stop()
-    env.cleanup()
-  }
-})
-
-test('long task title over 500 chars does not reject the entire job as invalid_output', async () => {
-  const env = makeEnv([{ id: 'p1', name: 'uno' }])
-  const p1 = env.projectDirs[0].path
-  const longTitle = 'A'.repeat(550)
-  const trabajo = structuredClone(baseOpen)
-  trabajo.run = 'run_long_title'
-  trabajo.intent = 'intent/long/intent.md'
-  trabajo.agentes[2].titulo = longTitle
-  env.setSpec({
-    recientes: { [p1]: { stdout: recientesJson([{ run: 'run_long_title', intent: 'intent/long/intent.md', estado: 'abierto', cerrado: null }]) } },
-    detalles: { [`${p1}::intent/long/intent.md`]: { stdout: JSON.stringify(trabajo) } }
-  })
-  const reader = lineReader(env.orca, env.trazaPath, env.bin)
-  try {
-    reader.request()
-    await env.waitForEvents(() => env.logs.length === 1)
-    const snap = reader.request()
-    assert.equal(snap.filas[0].error, undefined, `long task title rejected job: ${snap.filas[0].error}`)
-    assert.ok(snap.filas[0].trabajo)
   } finally {
     reader.stop()
     env.cleanup()

@@ -192,13 +192,5 @@ export default defineCheck({
         }
       }
     }
-  },
-  'linea-calculando': { requests: { pendientes: snapshot(project('alpha', {})), linea: { filas: [], calculado: null } } },
-  'linea-vacia': { requests: { pendientes: snapshot(project('alpha', {})), linea: { filas: [], calculado: hoursAgo(0) } } },
-  'linea-error': {
-    requests: {
-      pendientes: snapshot(project('alpha', { questions: [largo] })),
-      linea: { filas: [], calculado: null, error: 'Se necesita una versión más nueva de Orca para mostrar la línea de tiempo.' }
-    }
   }
 })

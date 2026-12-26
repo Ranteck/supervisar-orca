@@ -862,3 +862,35 @@ test('existing project directory without python3 in PATH is still reported in Li
     env.cleanup()
   }
 })
+
+test('a host read failure keeps the calculado of the last completed round', async () => {
+  let fakeNow = Date.parse('2026-03-10T18:00:00Z')
+  const nowMock = mock.method(Date, 'now', () => fakeNow)
+  const env = makeEnv([{ id: 'huerta', name: 'huerta' }])
+  const call = env.orca.host.call.bind(env.orca.host)
+  let hostDown = false
+  env.orca.host.call = (async (...args: Parameters<typeof call>) => {
+    if (hostDown) throw new Error('host down')
+    return call(...args)
+  }) as typeof env.orca.host.call
+  const reader = lineReader(env.orca, env.trazaPath, env.bin)
+  const rounds = () => env.logs.filter(log => log.event === 'linea.refresh').length
+  try {
+    reader.request()
+    await env.waitForEvents(() => rounds() === 1)
+    const first = reader.request().calculado
+    assert.equal(first, '2026-03-10T18:00:00.000Z')
+
+    hostDown = true
+    fakeNow += 4 * minute
+    reader.request()
+    await env.waitForEvents(() => rounds() === 2)
+    const snap = reader.request()
+    assert.ok(snap.error)
+    assert.equal(snap.calculado, first)
+  } finally {
+    reader.stop()
+    nowMock.mock.restore()
+    env.cleanup()
+  }
+})

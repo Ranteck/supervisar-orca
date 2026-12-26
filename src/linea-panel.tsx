@@ -36,6 +36,8 @@ let lineChangedWhileLoading = false
 
 export const lineKey = (fila: Pick<LineaFila, 'project' | 'run'>) => JSON.stringify([fila.project, fila.run])
 
+export const needsYou = (count: number) => count === 1 ? 'Te necesita 1' : 'Te necesitan ' + count
+
 export function jobName(projectName: string, intent: string): string {
   return intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || projectName
 }
@@ -79,7 +81,7 @@ function formatDuration(seconds: number | null): string {
   if (seconds === null) return 'sin datos'
   const rounded = Math.max(0, Math.round(seconds))
   if (rounded < 60) return `${rounded} s`
-  const whole = Math.floor(Math.max(0, seconds))
+  const whole = rounded
   if (whole < 3600) return `${Math.floor(whole / 60)} min`
   if (whole < 86_400) {
     const hours = Math.floor(whole / 3600)
@@ -96,7 +98,7 @@ function formatDecimal(value: number, digits: number): string {
 }
 
 function formatTokens(count: number): string {
-  if (count >= 1_000_000) return `${formatDecimal(count / 1_000_000, 1)} M`
+  if (count >= 999_500) return `${formatDecimal(count / 1_000_000, 1)} M`
   if (count >= 100_000) return `${Math.round(count / 1_000)} mil`
   if (count >= 1_000) return `${formatDecimal(count / 1_000, 1)} mil`
   return String(Math.round(count))
@@ -107,8 +109,8 @@ function formatUsd(usd: number): string {
 }
 
 function formatCost(consumo: LineaConsumo): string {
-  const base = consumo.costo_usd === null ? 'sin datos' : formatUsd(consumo.costo_usd)
-  return consumo.parcial ? `${base} · parcial` : base
+  if (consumo.costo_usd === null) return 'sin datos'
+  return consumo.parcial ? `${formatUsd(consumo.costo_usd)} · parcial` : formatUsd(consumo.costo_usd)
 }
 
 function formatTokenSummary(consumo: LineaConsumo): string {
@@ -125,8 +127,7 @@ function formatAgentCost(consumo: LineaConsumo): string {
   const missingTokens = consumo.entrada === null || consumo.salida === null
   if (missingTokens && consumo.costo_usd === null) return 'sin datos'
   const tokens = missingTokens ? 'sin datos' : formatTokens(consumo.entrada! + consumo.salida!)
-  const cost = consumo.costo_usd === null ? 'sin datos' : formatUsd(consumo.costo_usd)
-  return `${tokens} · ${cost}${consumo.parcial ? ' · parcial' : ''}`
+  return `${tokens} · ${formatCost(consumo)}`
 }
 
 function formatShortDate(iso: string): string {
@@ -156,17 +157,17 @@ function rowDisplayName(fila: LineaFila, showProject: boolean): string {
 
 function agentTitle(agente: LineaAgente): string {
   if (agente.rol === 'orquestador') {
-    return `${agente.titulo ?? 'Orquestador'}${agente.estado === 'en curso' ? ' · última sesión' : ''}`
+    return `${agente.titulo || 'Orquestador'}${agente.estado === 'en curso' ? ' · última sesión' : ''}`
   }
   if (agente.rol === 'consulta') {
-    return `${agente.titulo ?? 'Consulta'} · sesión entera`
+    return `${agente.titulo || 'Consulta'} · sesión entera`
   }
-  return agente.titulo ?? agente.rol.charAt(0).toUpperCase() + agente.rol.slice(1)
+  return agente.titulo || agente.rol.charAt(0).toUpperCase() + agente.rol.slice(1)
 }
 
 function agentMeta(agente: LineaAgente): string {
   const parts: string[] = []
-  if (agente.titulo !== null) parts.push(agente.rol)
+  if (agente.titulo) parts.push(agente.rol)
   const state = agente.estado === null ? '' : AGENT_STATE_LABEL[agente.estado]
   if (state) parts.push(state)
   if (agente.duracion_s === null) {
@@ -189,11 +190,11 @@ function TimeValue({ iso, prefix }: { iso: string | null; prefix: string }): Orc
 function StateLine({ fila, trabajo, suffix }: { fila: LineaFila; trabajo: LineaTrabajo; suffix?: string }): OrcaNode {
   const tail = suffix ? ` · ${suffix}` : ''
   if (trabajo.estado === 'abierto') {
-    return <Text muted size="xs" truncate>{`${trabajo.fase_actual ?? 'sin datos'}${tail}`}</Text>
+    return <Text muted size="xs">{`${trabajo.fase_actual ?? 'sin datos'}${tail}`}</Text>
   }
   const verb = trabajo.estado === 'terminado' ? 'cerrado' : 'abandonado'
   const at = fila.cerrado ? Date.parse(fila.cerrado) : NaN
-  return <Text muted size="xs" truncate>
+  return <Text muted size="xs">
     {verb}
     {Number.isFinite(at) ? <> <RelativeTime at={at} format="long" muted /></> : null}
     {tail}
@@ -232,6 +233,8 @@ async function refreshLine(signal: AbortSignal | undefined) {
     if (signal?.aborted || sequence !== lineSequence) return
     set(lineData, result)
     set(lineError, '')
+    // A job that left the list is forgotten, so it does not reopen by itself if it comes back.
+    if (!selectedLineFila()) set(lineSelectedKey, null)
   } catch (cause) {
     if (signal?.aborted || sequence !== lineSequence) return
     set(lineError, cause instanceof Error ? cause.message : 'No se pudo leer la línea de tiempo.')
@@ -256,6 +259,7 @@ export function setupLine({ signal, subscriptions }: PanelContext): void {
   signal.addEventListener('abort', () => {
     lineSequence++
     lineChangedWhileLoading = false
+    set(lineLoading, false)
     if (lineSignal === signal) lineSignal = undefined
   }, { once: true })
   subscriptions.push(plugin.on('linea.changed', () => {
@@ -263,6 +267,8 @@ export function setupLine({ signal, subscriptions }: PanelContext): void {
     if (read(lineLoading)) lineChangedWhileLoading = true
     else void readLatestLine()
   }))
+  // The section can still be open from a panel closed before.
+  if (read(lineOpen)) void readLatestLine()
 }
 
 function toggleLine(open: boolean) {
@@ -298,7 +304,7 @@ function LineRow({ fila, showProject }: { fila: LineaFila; showProject: boolean 
   if (!trabajo) {
     return <ListItem disabled>
       <Box gap="xs" grow minWidth={0}>
-        <Text size="xs" weight="medium" truncate>{name}</Text>
+        <Text size="xs" weight="medium">{name}</Text>
         {fila.error
           ? <Text size="xs" tone="danger">{fila.error}</Text>
           : fila.calculando
@@ -323,7 +329,7 @@ function LineRow({ fila, showProject }: { fila: LineaFila; showProject: boolean 
       </Box>
       {marks && <Text size="xs" tone="warning">{marks}</Text>}
       {fila.calculando && <Text muted size="xs">Calculando…</Text>}
-      {fila.error && <Text size="xs" tone="danger">{fila.error}</Text>}
+      {fila.error && <Text size="xs" tone="warning">{fila.error}</Text>}
     </Box>
   </ListItem>
 }
@@ -332,7 +338,9 @@ export function LineSection(): OrcaNode {
   const open = read(lineOpen)
   const data = read(lineData)
   const err = read(lineError)
-  const title = data && (data.calculado !== null || data.filas.length > 0)
+  // A failed read with nothing to show says only that it failed.
+  const failedEmpty = Boolean(data?.error) && data!.filas.length === 0
+  const title = data && !failedEmpty && (data.calculado !== null || data.filas.length > 0)
     ? `Línea de tiempo · ${data.filas.length}`
     : 'Línea de tiempo'
   const showProject = data ? new Set(data.filas.map(fila => fila.project)).size > 1 : false
@@ -340,13 +348,16 @@ export function LineSection(): OrcaNode {
 
   return <Collapsible title={title} open={open} onChange={toggleLine}>
     {open && <Stack gap="xs">
-      {err && <Callout tone="danger" title="No se pudo leer la línea de tiempo"><Text size="xs">{err}</Text></Callout>}
-      {data?.error && <Callout tone={data.filas.length > 0 ? 'warning' : 'danger'} title="No se pudo leer la línea de tiempo">
-        <Text size="xs">{data.error}</Text>
+      {err && <Callout tone="danger" title="No se pudo leer la línea de tiempo">
+        <Stack gap="xs">
+          <Text size="xs">{err}</Text>
+          {data && data.filas.length > 0 && <Text muted size="xs">Mostrando la última lectura.</Text>}
+        </Stack>
       </Callout>}
+      {data?.error && <Callout tone={data.filas.length > 0 ? 'warning' : 'danger'} title={data.error} />}
       {calculating && <Spinner label="Calculando…" />}
-      {data && data.calculado !== null && <TimeValue iso={data.calculado} prefix="Calculado" />}
-      {data && data.filas.length === 0 && data.calculado !== null && !err &&
+      {data && !failedEmpty && data.calculado !== null && <TimeValue iso={data.calculado} prefix="Calculado" />}
+      {data && data.filas.length === 0 && data.calculado !== null && !data.error && !err &&
         <Text muted size="xs">No hay trabajos en curso ni cerrados en los últimos 7 días.</Text>}
       {data && data.filas.length > 0 && <>
         <Legend />
@@ -365,20 +376,22 @@ function MetricRow({ label, value }: { label: string; value: string }): OrcaNode
   </Box>
 }
 
-export function LineDetail({ fila, onBack, showProject = false }: {
+export function LineDetail({ fila, onBack, showProject = false, pending = 0 }: {
   fila: LineaFila
   onBack?: () => void
   showProject?: boolean
+  pending?: number
 }): OrcaNode {
   const name = rowDisplayName(fila, showProject)
   const trabajo = fila.trabajo
   const back = <Toolbar label="Navegación">
     <Button variant="ghost" onPress={onBack ?? closeLineDetail}>← Volver</Button>
+    {pending > 0 && <Text size="xs" tone="warning">{needsYou(pending)}</Text>}
   </Toolbar>
   if (!trabajo) {
     return <Stack gap="sm">
       {back}
-      <Heading level={2}>{name}</Heading>
+      <Heading level={1}>{name}</Heading>
       {fila.error
         ? <Text size="xs" tone="danger">{fila.error}</Text>
         : fila.calculando
@@ -387,7 +400,7 @@ export function LineDetail({ fila, onBack, showProject = false }: {
     </Stack>
   }
   const calcAt = Date.parse(trabajo.calculado)
-  const durationLabel = formatDuration(trabajo.duracion_s) + (trabajo.tiempos.aproximado ? ' · aproximada' : '')
+  const durationLabel = formatDuration(trabajo.duracion_s)
   const stateWord = trabajo.estado === 'abierto'
     ? (trabajo.fase_actual ?? 'sin datos')
     : trabajo.estado === 'terminado' ? 'cerrado' : 'abandonado'
@@ -397,7 +410,7 @@ export function LineDetail({ fila, onBack, showProject = false }: {
     <Box grow scroll="y" gap="sm">
       {back}
       <Stack gap="xs">
-        <Heading level={2}>{name}</Heading>
+        <Heading level={1}>{name}</Heading>
         <Text muted size="xs">
           {stateWord}
           {Number.isFinite(closedAt) ? <> <RelativeTime at={closedAt} format="long" muted /></> : null}
@@ -408,7 +421,8 @@ export function LineDetail({ fila, onBack, showProject = false }: {
       {fila.error && <Callout tone="warning" title="No se pudo actualizar este trabajo"><Text size="xs">{fila.error}</Text></Callout>}
       <TimeBar tiempos={trabajo.tiempos} duracion_s={trabajo.duracion_s} />
       <Stack gap="xs">
-        <MetricRow label="Trabajando" value={formatDuration(trabajo.tiempos.trabajando_s)} />
+        <MetricRow label="Trabajando"
+          value={formatDuration(trabajo.tiempos.trabajando_s) + (trabajo.tiempos.aproximado ? ' · aproximada' : '')} />
         <MetricRow label="Espera respuesta" value={formatDuration(trabajo.tiempos.respuesta_s)} />
         <MetricRow label="Quieto" value={formatDuration(trabajo.tiempos.quieto_s)} />
         <MetricRow label="Sin causa" value={formatDuration(trabajo.tiempos.sin_causa_s)} />
@@ -427,7 +441,8 @@ export function LineDetail({ fila, onBack, showProject = false }: {
                 {fase.fecha ? ` · ${formatShortDate(fase.fecha)}` : ''}
               </Text>
             </Box>
-            <Box shrink={false}><Text size="xs">{formatDuration(fase.duracion_s)}</Text></Box>
+            {(fase.estado === 'aceptada' || fase.estado === 'en curso') &&
+              <Box shrink={false}><Text size="xs">{formatDuration(fase.duracion_s)}</Text></Box>}
           </Box>
         )}
       </Stack>
@@ -441,7 +456,7 @@ export function LineDetail({ fila, onBack, showProject = false }: {
             <Box gap="xs" grow minWidth={0}>
               <Box direction="row" justify="between" align="center" gap="xs" minWidth={0}>
                 <Box grow minWidth={0}>
-                  <Text size="xs" weight="medium" truncate>{agentTitle(agente)}</Text>
+                  <Text size="xs" weight="medium">{agentTitle(agente)}</Text>
                 </Box>
                 {(isRepeated || isUndelivered) && <Box shrink={false}>
                   <Row gap="xs" align="center">

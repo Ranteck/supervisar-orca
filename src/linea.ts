@@ -507,7 +507,7 @@ export function lineReader(
         if (abortController === controller) abortController = undefined
         running = false
         if (!signal.aborted && !stopped) {
-          calculado = roundStartIso
+          if (!hostFailed) calculado = roundStartIso
           lastError = hostFailed
             ? hostFailedMessage
             : failedProjects.length
