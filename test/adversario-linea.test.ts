@@ -527,3 +527,75 @@ test('decoys in extra JSON fields, stderr messages, intent paths and task titles
     env.cleanup()
   }
 })
+
+const riego = { run: 'run_riego', intent: 'intent/riego/intent.md', estado: 'abierto' as const, cerrado: null as string | null }
+
+// One reader over a fake clock; `round` runs one whole round with the given items and detail.
+async function withRounds(
+  projects: { id: string; name: string }[],
+  body: (env: ReturnType<typeof makeEnv>, round: (spec: FakeSpec) => Promise<Linea>) => Promise<void>
+) {
+  let fakeNow = Date.parse('2026-03-10T18:00:00Z')
+  const nowMock = mock.method(Date, 'now', () => fakeNow)
+  const env = makeEnv(projects)
+  const reader = lineReader(env.orca, env.trazaPath, env.bin)
+  const done = () => env.logs.filter(log => log.event === 'linea.refresh').length
+  try {
+    await body(env, async spec => {
+      env.setSpec(spec)
+      const before = done()
+      reader.request()
+      await env.waitForEvents(() => done() > before)
+      const snap = reader.request()
+      fakeNow += 4 * 60_000
+      return snap
+    })
+  } finally {
+    reader.stop()
+    nowMock.mock.restore()
+    env.cleanup()
+  }
+}
+
+const specOf = (path: string, item: typeof riego | { run: string; intent: string; estado: 'terminado'; cerrado: string },
+  detail: FakeEntry): FakeSpec => ({
+  recientes: { [path]: { stdout: recientesJson([item]) } },
+  detalles: { [riego.intent]: detail }
+})
+
+const detailOf = (overrides: Record<string, unknown>) =>
+  ({ stdout: trabajoJson({ run: riego.run, intent: riego.intent, ...overrides }) })
+
+test('a job reopened and closed again, with a failed round in between, shows the new numbers and no error', () =>
+  withRounds([{ id: 'huerta', name: 'huerta' }], async (env, round) => {
+    const path = env.projectDirs[0].path
+    const closed = (cerrado: string) => ({ ...riego, estado: 'terminado' as const, cerrado })
+    await round(specOf(path, closed('2026-03-10T10:00:00Z'), detailOf({ estado: 'terminado', duracion_s: 1 })))
+    const failed = await round(specOf(path, riego, { exit: 1 }))
+    assert.ok(failed.filas[0].error)
+    const again = await round(specOf(path, closed('2026-03-10T17:00:00Z'), detailOf({ estado: 'terminado', duracion_s: 2 })))
+    assert.equal(again.filas[0].trabajo?.duracion_s, 2)
+    assert.equal(again.filas[0].error, undefined)
+  }))
+
+test('after a project failure clears, a job that still fails shows its own error again', () =>
+  withRounds([{ id: 'huerta', name: 'huerta' }], async (env, round) => {
+    const path = env.projectDirs[0].path
+    const spec = specOf(path, riego, { exit: 1 })
+    const own = (await round(spec)).filas[0].error
+    const stale = await round({ recientes: { [path]: { exit: 1 } }, detalles: {} })
+    assert.notEqual(stale.filas[0].error, own)
+    const back = await round(spec)
+    assert.equal(back.filas[0].error, own)
+    assert.equal(back.filas[0].calculando, undefined)
+    assert.equal(back.error, undefined)
+  }))
+
+test('a title with emoji is cut at 500 without leaving half a character', () =>
+  withRounds([{ id: 'huerta', name: 'huerta' }], async (env, round) => {
+    const path = env.projectDirs[0].path
+    const read = async (titulo: string) => (await round(specOf(path, riego,
+      detailOf({ agentes: [{ ...baseOpen.agentes[2], titulo }] })))).filas[0].trabajo!.agentes[0].titulo
+    assert.equal(await read('a'.repeat(499) + '🚰'), 'a'.repeat(499))
+    assert.equal(await read('🚰'.repeat(300)), '🚰'.repeat(250))
+  }))
