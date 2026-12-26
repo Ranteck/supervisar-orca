@@ -78,6 +78,14 @@ La lectura de estado agrupa los proyectos Git locales en un solo proceso, con el
 
 El pedido `reabrir` busca la sesión activa en los workspaces locales del proyecto y vuelve a comprobar el estado antes de crear una pestaña con la sesión y el perfil guardados. Si falta la carpeta, usa la principal y avisa al orquestador. Una fila de **Dormida** despierta su propia pestaña con el CLI y, si no vuelve en 30 segundos, pide abrirla en Orca. En **Cerrada** y **Suspendido**, antes de crear una pestaña busca por nombre una que haya quedado dormida (por ejemplo, tras reiniciar la PC): la despierta y le escribe el pedido; si no vuelve en 30 segundos o hay varias con ese nombre, no crea nada y pide cerrarlas en Orca. El evento `panel.reopen` registra el run, el resultado, si abrió y enfocó la pestaña y si usó la carpeta principal por ausencia de la original; también si despertó una pestaña y si el mensaje quedó confirmado; ante un fallo agrega la operación y el código.
 
+## Línea de tiempo
+
+Al final del panel, plegada al empezar, aparece la sección **Línea de tiempo**. Mientras está plegada no pide datos; al abrirla consulta al worker los trabajos en curso o cerrados en los últimos 7 días (incluidos los archivados) y se actualiza cada vez que el worker emite `linea.changed` (una vuelta cada 4 minutos). Si no hay filas, `calculado: null` y ningún error, muestra «Calculando…»; con `calculado` y sin filas indica que no hay trabajos en curso ni cerrados en los últimos 7 días.
+
+Cada fila muestra el nombre (con el proyecto si hay más de uno), la duración, la barra repartida entre **trabajando** (`success`), **espera respuesta** (`warning`), **quieto** (`danger`) y **sin causa** (`muted`, con borde en cada tramo), la fase actual o «cerrado hace…», el tiempo bloqueado (`espera respuesta` + `quieto`), el costo y, si corresponde, la cantidad de repetidos y sin entregar. Con duración 0 no se dibuja barra. Si una fila tiene error conserva su último cálculo bueno junto con el mensaje de error; si falla la línea de tiempo, las preguntas y los grupos siguen igual.
+
+Al tocar una fila con datos se abre su detalle, solo de lectura: los cuatro tiempos, tokens (`entrada + salida`, con la caché aparte), costo, fases con estado, fecha y duración, y agentes con rol, título o etiqueta («última sesión», «sesión entera», «entre altas»), estado (sin repetir «sin entregar» cuando lleva la insignia), duración, tokens, costo y marcas (**Repetido** y **Sin entregar**). Los valores faltantes dicen «sin datos» (nunca 0), los totales incompletos dicen «parcial» y las duraciones sin telemetría dicen «aproximada». **Volver** regresa a la lista.
+
 ## Pruebas
 
 ```sh

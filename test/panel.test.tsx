@@ -324,7 +324,7 @@ test('counts questions and conflicts across projects, leaves out empty groups an
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
     assert.equal(ui.findAll({ type: 'EmptyState' }).length, 0)
-    assert.equal(ui.findAll({ type: 'Collapsible' }).length, 0)
+    assert.deepEqual(ui.findAll({ type: 'Collapsible' }).map(node => node.props.title), ['Línea de tiempo'])
     assert.ok(ui.find({ text: 'Vacío · No se pudo consultar Vacío.' }))
     assert.ok(ui.find({ text: /lista incompleta/ }))
   } finally {
@@ -4132,7 +4132,7 @@ test('REQ-7: an estado without en_espera, or with none waiting, draws no group a
   }) } }) })
   try {
     const before = groupTitles(ui.tree())
-    assert.deepEqual(before, ['alpha · 2', 'Cerrada, no sigue sola · 1'])
+    assert.deepEqual(before, ['alpha · 2', 'Cerrada, no sigue sola · 1', 'Línea de tiempo'])
     assert.equal(ui.find({ type: 'Callout' }), null)
     extra = { en_espera: [] }
     await ui.post('pendientes.changed', { ok: true })
@@ -4180,9 +4180,9 @@ test('REQ-4: each group title says how many marks it has, folded or open', async
   const ui = await mount(panel, { host: groupsWith([marked, paused], [{ ...exporting, te_toca: true }, rootJob]) })
   try {
     const titles = ['En espera · 2 · te toca 1', 'Cerrada, no sigue sola · 2 · te toca 1', 'Suspendido · 2 · te toca 1', 'Dormida, se despierta sola · 2 · te toca 1']
-    assert.deepEqual(groupTitles(ui.tree()), titles)
+    assert.deepEqual(groupTitles(ui.tree()), [...titles, 'Línea de tiempo'])
     for (const label of titles) await ui.toggle({ type: 'Collapsible', label })
-    assert.deepEqual(groupTitles(ui.tree()), titles)
+    assert.deepEqual(groupTitles(ui.tree()), [...titles, 'Línea de tiempo'])
   } finally {
     ui.unmount()
   }
@@ -4288,7 +4288,7 @@ test('REQ-10: rows without the new fields keep today\'s titles and content', asy
   const ui = await mount(panel, { host: groupsWith([makeFallen('run_old', { questions: [asked] })], [exporting]) })
   try {
     const titles = ['En espera · 1', 'Cerrada, no sigue sola · 1', 'Suspendido · 1', 'Dormida, se despierta sola · 1']
-    assert.deepEqual(groupTitles(ui.tree()), titles)
+    assert.deepEqual(groupTitles(ui.tree()), [...titles, 'Línea de tiempo'])
     for (const label of titles) await ui.toggle({ type: 'Collapsible', label })
     assert.equal(ui.find({ type: 'Badge' }), null)
     assert.equal(ui.findAll({ type: 'ListItem', text: /¿Corriste el script\?/ }).length, 3)
@@ -4495,7 +4495,7 @@ for (const [field, name, rows] of quietGroups) {
       assert.equal(first.type, 'Heading')
       assert.equal(first.props?.level, 1)
       assert.deepEqual(groupTitles(boxes[0]), [name + ' · 1'])
-      assert.deepEqual(groupTitles(ui.tree()), ['beta · 1', name + ' · 1'])
+      assert.deepEqual(groupTitles(ui.tree()), ['beta · 1', name + ' · 1', 'Línea de tiempo'])
       assert.deepEqual(ui.warnings, [])
       assert.deepEqual(ui.errors, [])
     } finally { ui.unmount() }

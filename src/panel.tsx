@@ -3,6 +3,7 @@ import { atom, Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Field
   Switch, Text, Toolbar, update } from 'orca'
 import type { PanelContext, PluginRequests, Tone } from 'orca'
 import type { BotStatus, Channel, ChannelsInput, ChannelsView, Conflict, ProjectView, Question, Reason, ReplyInput, Snapshot, TabNotice } from './protocol'
+import { jobName, LineDetail, lineProjectCount, LineSection, selectedLineFila, setupLine } from './linea-panel'
 import { until } from './wait'
 
 type PanelQuestion = Question & { recommended?: number | null; options_text?: string }
@@ -203,7 +204,8 @@ async function refresh(signal: AbortSignal, requested = false) {
 }
 
 let manual: () => Promise<void>
-export function setup({ signal, subscriptions }: PanelContext) {
+export function setup(ctx: PanelContext) {
+  const { signal, subscriptions } = ctx
   let changedWhileLoading = false
   async function readLatest(requested = false) {
     do {
@@ -219,6 +221,7 @@ export function setup({ signal, subscriptions }: PanelContext) {
     if (read(loading)) changedWhileLoading = true
     else void readLatest()
   }))
+  setupLine(ctx)
   void readLatest()
 }
 
@@ -869,7 +872,7 @@ async function reopenFallen(project: ProjectView, item: PanelFallen) {
 }
 
 function fallenName(project: ProjectView, item: { intent: string }) {
-  return item.intent.replace(/^intent\//, '').replace(/\/?intent\.md$/, '') || project.name
+  return jobName(project.name, item.intent)
 }
 
 const marked = (title: string, rows: { item: { te_toca?: true } }[]) => {
@@ -1204,6 +1207,8 @@ export default function Panel() {
   const retained = selectedId === null ? undefined
     : (form?.submittedEntry ?? (read(openEntry)?.id === selectedId ? read(openEntry) ?? undefined : undefined))
   if (retained) return <Detail entries={[retained]} index={0} outsideQueue={folded.includes(retained.project.id)} />
+  const lineFila = selectedLineFila()
+  if (lineFila) return <LineDetail fila={lineFila} showProject={lineProjectCount() > 1} />
   const noticeCount = (list: ProjectView[]) => list.reduce((sum, project) => sum + tabNoticesOf(project).length, 0)
   const hiddenNotices = noticeCount(projects.filter(project => folded.includes(project.id)))
   const total = entries.length + noticeCount(projects)
@@ -1317,5 +1322,6 @@ export default function Panel() {
         </List>}
       </Collapsible>}
     </Box>}
+    <LineSection />
   </Stack>
 }
