@@ -145,7 +145,7 @@ export type LineaAgente = {
   titulo: string | null
   estado: 'trabajando' | 'terminado' | 'sin_entregar' | 'en curso' | 'traspasada' | 'terminada' | null
   inicio: string | null
-  duracion_s: number
+  duracion_s: number | null
   aproximada: boolean
   consumo: LineaConsumo
   marcas: ('sin_entregar' | 'repetido')[]

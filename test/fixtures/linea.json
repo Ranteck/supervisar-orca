@@ -243,8 +243,8 @@
           },
           {
             "fase": "implementación",
-            "estado": "no aplica",
-            "fecha": null,
+            "estado": "aceptada",
+            "fecha": "2026-03-08T14:00:00Z",
             "duracion_s": 7200
           }
         ],
@@ -327,13 +327,13 @@
         "calculado": "2026-03-10T18:00:00Z",
         "inicio": "2026-03-10T17:50:00Z",
         "duracion_s": 600,
-        "fase_actual": null,
+        "fase_actual": "intent",
         "fases": [
           {
             "fase": "intent",
-            "estado": "pendiente",
+            "estado": "en curso",
             "fecha": null,
-            "duracion_s": null
+            "duracion_s": 600
           },
           {
             "fase": "spec",
@@ -379,7 +379,7 @@
             "titulo": null,
             "estado": null,
             "inicio": null,
-            "duracion_s": 0,
+            "duracion_s": null,
             "aproximada": true,
             "consumo": {
               "entrada": null,
