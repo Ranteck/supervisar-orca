@@ -2365,13 +2365,10 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         )
 
 
-def _resolver_destino_export(root, toplevel):
-    """Resuelve endpoint y cabeceras desde Langfuse .env o colector local."""
-    candidatos = [toplevel / "supervisar/langfuse/.env"]
-    if root != toplevel:
-        candidatos.append(root / "supervisar/langfuse/.env")
-    env_path = next((p for p in candidatos if p.is_file()), None)
-    if env_path is not None:
+def _resolver_destino_export(root):
+    """Resuelve endpoint y cabeceras desde el .env de Langfuse de la carpeta principal o el colector local."""
+    env_path = root / "supervisar/langfuse/.env"
+    if env_path.is_file():
         cfg = _leer_env_file(env_path)
         url_base = cfg.get("SUPERVISAR_LANGFUSE_URL", "").strip()
         pk = cfg.get("SUPERVISAR_LANGFUSE_PUBLIC_KEY", "").strip()
@@ -2411,12 +2408,15 @@ def _resolver_destino_export(root, toplevel):
     return f"http://127.0.0.1:{puerto}/v1/traces", {}, "colector"
 
 
-def _exportar_otlp(payload, root, toplevel):
-    endpoint, extra_headers, destino = _resolver_destino_export(root, toplevel)
+def _exportar_otlp(payload, root):
+    endpoint, extra_headers, destino = _resolver_destino_export(root)
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     headers = {"Content-Type": "application/json", **extra_headers}
     req = urllib.request.Request(endpoint, data=raw, headers=headers, method="POST")
-    opener = urllib.request.build_opener(_NoRedirectHandler)
+    handlers = [_NoRedirectHandler]
+    if _es_host_loopback(urllib.parse.urlsplit(endpoint).hostname):
+        handlers.append(urllib.request.ProxyHandler({}))  # loopback va directo, sin proxies del entorno
+    opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(req, timeout=15) as resp:
             status = resp.status
@@ -2482,7 +2482,7 @@ def main(argv=None):
                 trabajos=len(salida_recientes["trabajos"]),
             )
             return 0
-        root, toplevel, _, _ = _resolver_repo()
+        root, _, _, _ = _resolver_repo()
         modelo = _construir_modelo_traza(args.slug)
         trace_id = modelo["trace_id"]
         salida = (
@@ -2508,7 +2508,7 @@ def main(argv=None):
         )
         if args.exportar:
             payload = construir_otlp_payload(modelo)
-            destino, _, status = _exportar_otlp(payload, root, toplevel)
+            destino, _, status = _exportar_otlp(payload, root)
             spans = len(payload["resourceSpans"][0]["scopeSpans"][0]["spans"])
             _log(
                 logging.INFO,
