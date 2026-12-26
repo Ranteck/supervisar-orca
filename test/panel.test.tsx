@@ -80,7 +80,7 @@ for (const count of [1, 3]) {
       assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 2' }))
       assert.equal(ui.find(hidden)?.text, count === 1 ? '1 plegada' : '3 plegadas')
       assert.equal(ui.find(hidden)?.props.muted, true)
-      assert.equal(ui.find(hidden)?.props.size, 'sm')
+      assert.equal(ui.find(hidden)?.props.size, 'xs')
       await ui.toggle(group)
       assert.equal(ui.find(hidden), null)
     } finally { ui.unmount() }
@@ -823,7 +823,7 @@ test('F1 rows put the question first and the orchestrator without orq- in muted 
     assert.doesNotMatch(row.text, /orq-|●/)
     const who = ui.find({ type: 'Text', text: 'importar' })
     assert.equal(who?.props.muted, true)
-    assert.equal(who?.props.size, 'sm')
+    assert.equal(who?.props.size, 'xs')
     assert.equal(who?.props.truncate, true)
     assert.equal(ui.find({ type: 'Text', text: '¿Cuándo hacemos backup?' })?.props.truncate, undefined)
   } finally {
@@ -1106,7 +1106,7 @@ test('F6 F7 F8 F12 F13 F16 F19 refresh chrome, read errors, fallen description, 
     await ui.toggle(fallen)
     const meta = ui.find({ type: 'Text', text: 'alpha · run_lost · session-1 · claude' })
     assert.equal(meta?.props.muted, true)
-    assert.equal(meta?.props.size, 'sm')
+    assert.equal(meta?.props.size, 'xs')
     await ui.press({ type: 'ListItem', text: /^Una pregunta muy larga/ })
     const heading = ui.find({ type: 'Heading' })
     assert.equal(heading?.props.level, 2)
@@ -2307,7 +2307,7 @@ test('REQ-4 renders two-line rows with up to 90 characters without truncate and 
     assert.equal(rowTitle.props.truncate, undefined)
     const who = ui.find({ type: 'Text', text: 'demo' })
     assert.equal(who?.props.muted, true)
-    assert.equal(who?.props.size, 'sm')
+    assert.equal(who?.props.size, 'xs')
     assert.equal(who?.props.truncate, true)
     assert.equal(ui.find({ type: 'Badge', text: 'Conflicto' })?.props.tone, 'danger')
     const rel = ui.findAll({ type: 'RelativeTime' }).find(node => node.props.format === 'duration')
@@ -4330,7 +4330,7 @@ test('REQ-9: marked rows below replace Nadie te necesita without changing the he
   }
 })
 
-test('TurnLine labels waiting_at as Avisado and FallenRow hints are muted and sm', async () => {
+test('TurnLine labels waiting_at as Avisado and FallenRow hints are muted and xs', async () => {
   const ui = await mount(panel, { host: groupsWith([paused], []) })
   try {
     for (const label of ['Cerrada, no sigue sola · 1', 'Suspendido · 1', 'Dormida, se despierta sola · 1']) {
@@ -4340,12 +4340,12 @@ test('TurnLine labels waiting_at as Avisado and FallenRow hints are muted and sm
     assert.equal(avisados.length, 3)
     for (const node of avisados) {
       assert.equal(node.props.muted, true)
-      assert.equal(node.props.size, 'sm')
+      assert.equal(node.props.size, 'xs')
     }
     for (const hint of [reopenHint, suspendedHint, 'Tocá para despertarla: retoma el trabajo sola y gasta cuota.']) {
       const node = ui.find({ type: 'Text', text: hint })
       assert.equal(node?.props.muted, true, hint)
-      assert.equal(node?.props.size, 'sm', hint)
+      assert.equal(node?.props.size, 'xs', hint)
     }
   } finally {
     ui.unmount()
@@ -4468,7 +4468,7 @@ test('En espera keeps the order of the projects, whichever has the oldest questi
   }
 })
 
-const quietBox = (tree: unknown) => drawnNodes(tree).filter(node => node.type === 'Box' && node.props?.background === 'card')
+const quietBox = (tree: unknown) => drawnNodes(tree).filter(node => node.type === 'Box' && node.props?.background === 'muted')
 const quietRow = { ...exporting, te_toca: true as const }
 const closedRow = { ...alpha.caidos[0], questions: [] }
 const quietGroups = [
@@ -4490,7 +4490,7 @@ for (const [field, name, rows] of quietGroups) {
       assert.equal(boxes.length, 1)
       const { background, border, radius, paddingX, paddingY, gap } = boxes[0].props!
       assert.deepEqual({ background, border, radius, paddingX, paddingY, gap },
-        { background: 'card', border: true, radius: 'md', paddingX: 'xs', paddingY: 'md', gap: 'md' })
+        { background: 'muted', border: true, radius: 'md', paddingX: 'md', paddingY: 'lg', gap: 'md' })
       const first = boxes[0].children![0] as DrawnNode
       assert.equal(first.type, 'Heading')
       assert.equal(first.props?.level, 1)
@@ -4567,6 +4567,57 @@ const tabNotices = [
   { terminal: 'term_text', name: 'orq-exportar', kind: 'sin_mandar' as const, since }
 ]
 const permissionRow = { type: 'ListItem', text: /Frenada por un permiso/ }
+
+test('header details and every text in a quiet group are as small as the question rows', async () => {
+  const rows = [
+    { ...paused, te_toca: true as const, questions: [first] },
+    makeFallen('run_blocked', { blocked: 'sin_sesion' })
+  ]
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ incomplete: false, complete: true, channels: channelFixture({ kind: 'panel', defaulted: true }), projects: [{
+      ...empty, id: 'alpha', name: 'alpha', caidos: rows, suspendidos: rows,
+      dormidas: rows.map(item => ({ ...item, terminal: 'term_sleep' })), en_espera: [{ ...exporting, te_toca: true as const }]
+    }] }),
+    reabrir: () => ({ opened: true, focused: false })
+  } }) })
+  const sizes = (node: unknown) => drawnNodes(node).filter(item => item.type === 'Text').map(item => item.props?.size)
+  try {
+    for (const text of [/^Actualizado/, /^Avisos por:/]) assert.equal(ui.find({ type: 'Text', text })?.props.size, 'xs')
+    for (const label of ['En espera · 1 · te toca 1', 'Cerrada, no sigue sola · 2 · te toca 1', 'Suspendido · 2 · te toca 1',
+      'Dormida, se despierta sola · 2 · te toca 1']) await ui.toggle({ type: 'Collapsible', label })
+    const check = (minimum: number) => {
+      const found = sizes(quietBox(ui.tree())[0])
+      assert.ok(found.length >= minimum, String(found.length))
+      assert.deepEqual(found, found.map(() => 'xs'))
+    }
+    check(30)
+    await ui.press({ type: 'ListItem', text: /run_reason/ })
+    assert.ok(ui.find({ type: 'Text', text: /no se pudo ir a ella/ }))
+    check(30)
+  } finally { ui.unmount() }
+})
+
+// Orca draws a Collapsible title at 14 px, the same as size "sm", so rows at that size read like the project name.
+test('every text in a project list, age included, is smaller than the project name', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ projects: [{ ...alpha, avisos_pestana: tabNotices.slice(0, 1) }], incomplete: false, complete: true }),
+    'ir-a-pestana': () => ({ focused: false })
+  } }) })
+  try {
+    await ui.press(permissionRow)
+    const list = drawnNodes(ui.tree()).find(node => node.type === 'List' && node.props?.label === 'alpha')
+    const rows = drawnNodes(list).filter(node => node.type === 'ListItem')
+    assert.equal(rows.length, 3)
+    for (const row of rows) {
+      const texts = drawnNodes(row).filter(node => node.type === 'Text')
+      assert.ok(texts.length >= 3)
+      assert.deepEqual(texts.map(node => node.props?.size), texts.map(() => 'xs'))
+      const ages = drawnNodes(row).filter(node => node.type === 'RelativeTime')
+      assert.equal(ages.length, 1)
+      assert.ok(texts.some(node => drawnNodes(node).includes(ages[0])), 'the age takes its size from a Text around it')
+    }
+  } finally { ui.unmount() }
+})
 
 test('tab notices head their project list with a "?" badge and add to every counter', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
@@ -4671,7 +4722,7 @@ test('a tab notice beside a "te toca" row replaces the empty state and stays out
   try {
     const check = () => {
       assert.equal(ui.find({ type: 'EmptyState' }), null)
-      const box = drawnNodes(ui.tree()).find(node => node.type === 'Box' && node.props?.background === 'card')
+      const box = drawnNodes(ui.tree()).find(node => node.type === 'Box' && node.props?.background === 'muted')
       assert.ok(JSON.stringify(box).includes('Trabajos quietos'))
       assert.ok(!JSON.stringify(box).includes('Frenada por un permiso'))
     }

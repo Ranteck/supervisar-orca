@@ -687,19 +687,24 @@ function ChannelSettings({ channels, bot, entries }: { channels: ChannelsView; b
   </Card>
 }
 
+// Rows use xs, also in the quiet groups: Orca draws a Collapsible title at 14 px, the same as sm, and it cannot be enlarged.
+function RowAge({ at }: { at: number }) {
+  return <Text size="xs"><RelativeTime at={at} format="duration" tone={isOld(at) ? 'warning' : undefined} /></Text>
+}
+
 function QuestionRow({ entry }: { entry: Entry }) {
   const { item, conflict, id } = entry
   const at = Date.parse(item.created_at)
   return <ListItem current={read(lastOpened) === id} onPress={() => go(id)}>
     <Box gap="xs" grow minWidth={0}>
-      <Text>{title(item.question, 90)}</Text>
+      <Text size="xs">{title(item.question, 90)}</Text>
       <Box direction="row" align="center" gap="xs" minWidth={0}>
         <Box grow minWidth={0}>
-          <Text muted size="sm" truncate>{item.orchestrator.replace(/^orq-/, '')}</Text>
+          <Text muted size="xs" truncate>{item.orchestrator.replace(/^orq-/, '')}</Text>
         </Box>
         {conflict && <Box shrink={false}><Badge tone="danger">Conflicto</Badge></Box>}
         <Box shrink={false}>
-          <RelativeTime at={at} format="duration" tone={isOld(at) ? 'warning' : undefined} />
+          <RowAge at={at} />
         </Box>
       </Box>
     </Box>
@@ -728,17 +733,17 @@ function TabNoticeRow({ item }: { item: TabNotice }) {
     <Box gap="xs" grow minWidth={0}>
       <Box direction="row" align="center" gap="xs" minWidth={0}>
         <Box shrink={false}><Badge tone="warning">?</Badge></Box>
-        <Box grow minWidth={0}><Text>{tabNoticeText[item.kind]}</Text></Box>
+        <Box grow minWidth={0}><Text size="xs">{tabNoticeText[item.kind]}</Text></Box>
       </Box>
       <Box direction="row" align="center" gap="xs" minWidth={0}>
         <Box grow minWidth={0}>
-          <Text muted size="sm" truncate>{`${item.name.replace(/^orq-/, '')} · ir a la pestaña`}</Text>
+          <Text muted size="xs" truncate>{`${item.name.replace(/^orq-/, '')} · ir a la pestaña`}</Text>
         </Box>
         <Box shrink={false}>
-          <RelativeTime at={at} format="duration" tone={isOld(at) ? 'warning' : undefined} />
+          <RowAge at={at} />
         </Box>
       </Box>
-      {failed && <Text size="sm" tone="danger">{failed}</Text>}
+      {failed && <Text size="xs" tone="danger">{failed}</Text>}
     </Box>
   </ListItem>
 }
@@ -809,7 +814,7 @@ function TurnLine({ turn, since }: { turn?: true; since?: string }) {
   if (!turn && !since) return null
   return <Row gap="xs" align="center" wrap>
     {turn && <Badge tone="warning">Te toca</Badge>}
-    {since && <Text muted size="sm">Avisado <RelativeTime at={Date.parse(since)} format="long" muted /></Text>}
+    {since && <Text muted size="xs">Avisado <RelativeTime at={Date.parse(since)} format="long" muted /></Text>}
   </Row>
 }
 
@@ -821,23 +826,23 @@ function FallenRow({ project, item, hint }: { project: ProjectView; item: PanelF
     disabled={Boolean(blocked)}
     onPress={blocked ? undefined : () => void reopenFallen(project, item)}>
     <Box gap="xs" grow minWidth={0}>
-      <Text weight="medium">{name}</Text>
+      <Text size="xs" weight="medium">{name}</Text>
       <TurnLine turn={item.te_toca} since={item.waiting_at} />
-      {item.waiting && <Text>{item.waiting}</Text>}
-      {blocked ? <Text>{blocked}</Text>
+      {item.waiting && <Text size="xs">{item.waiting}</Text>}
+      {blocked ? <Text size="xs">{blocked}</Text>
         : state?.opening ? <Spinner label={hint === DORMANT_HINT ? "Despertando…" : "Abriendo…"} />
-          : state?.info ? <Text size="sm" tone="warning">{state.info}</Text>
+          : state?.info ? <Text size="xs" tone="warning">{state.info}</Text>
             : state?.error ? <Stack gap="xs">
-              <Text size="sm" tone={state.errorTone ?? 'danger'}>
+              <Text size="xs" tone={state.errorTone ?? 'danger'}>
                 {state.error}
               </Text>
-              {state.errorTone !== 'warning' && <Text muted size="sm">Tocá para reintentar.</Text>}
+              {state.errorTone !== 'warning' && <Text muted size="xs">Tocá para reintentar.</Text>}
             </Stack>
-              : <Text muted size="sm">{hint}</Text>}
-      {item.questions?.some(question => question.free_text === undefined) && <Text>Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
+              : <Text muted size="xs">{hint}</Text>}
+      {item.questions?.some(question => question.free_text === undefined) && <Text size="xs">Sus preguntas no le llegan a nadie hasta que se retome.</Text>}
       {(item.questions ?? []).filter(question => question.msg_id !== item.waiting_msg || !shownIn(item.waiting, question.question)).map(question =>
-        <Text key={question.msg_id}>{(question.free_text === undefined ? '' : 'Contestada: ') + withoutReplacement(question.question)}</Text>)}
-      <Text muted size="sm">
+        <Text size="xs" key={question.msg_id}>{(question.free_text === undefined ? '' : 'Contestada: ') + withoutReplacement(question.question)}</Text>)}
+      <Text muted size="xs">
         {project.name} · {item.run} · {item.session ?? 'sin sesión'} · {item.profile ?? 'sin perfil'}
       </Text>
     </Box>
@@ -1156,9 +1161,9 @@ export default function Panel() {
             onPress={() => { set(settingsOpen, !read(settingsOpen)); set(notice, null) }} />
         </Row>
       </Row>
-      {hidden > 0 && <Text muted size="sm">{hidden} {hidden === 1 ? 'plegada' : 'plegadas'}</Text>}
-      {at !== null && <Text muted size="sm">Actualizado <RelativeTime at={at} muted /></Text>}
-      {channels && <Text muted size="sm">{channelLine(channels)}</Text>}
+      {hidden > 0 && <Text muted size="xs">{hidden} {hidden === 1 ? 'plegada' : 'plegadas'}</Text>}
+      {at !== null && <Text muted size="xs">Actualizado <RelativeTime at={at} muted /></Text>}
+      {channels && <Text muted size="xs">{channelLine(channels)}</Text>}
       {channels && read(settingsOpen) && <ChannelSettings channels={channels} bot={snapshot?.bot} entries={entries} />}
     </Stack>
     {!snapshot && read(loading) && <Spinner label="Leyendo proyectos" />}
@@ -1194,9 +1199,9 @@ export default function Panel() {
         </List>}
       </Collapsible>
     })}
-    {/* card: muted matches a hovered row in the light theme; xs: sm cuts «te toca N» at 320 px. */}
+    {/* muted: card is the panel's own color in many themes. Under about 340 px, paddingX="md" cuts «te toca N» in Dormida. */}
     {[waiting, fallen, suspended, dormant].some(rows => rows.length > 0) &&
-    <Box background="card" border radius="md" paddingX="xs" paddingY="md" gap="md">
+    <Box background="muted" border radius="md" paddingX="md" paddingY="lg" gap="md">
       <Heading level={1}>Trabajos quietos</Heading>
       {waiting.length > 0 && <Collapsible title={marked('En espera', waiting)}
         open={read(waitingOpen)} onChange={open => { set(notice, null); set(waitingOpen, open) }}>
@@ -1204,9 +1209,9 @@ export default function Panel() {
           {waiting.map(({ project, item }) =>
             <ListItem key={fallenKey(project.id, item.run)}>
               <Box gap="xs" grow minWidth={0}>
-                <Text weight="medium">{fallenName(project, item)}</Text>
+                <Text size="xs" weight="medium">{fallenName(project, item)}</Text>
                 <TurnLine turn={item.te_toca} />
-                <Text>{item.waiting}</Text>
+                <Text size="xs">{item.waiting}</Text>
               </Box>
             </ListItem>
           )}

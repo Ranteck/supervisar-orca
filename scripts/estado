@@ -122,6 +122,24 @@ def fields(body):
             for key, sep, value in [part.partition(":")] if sep}
 
 
+def alta_path(intent, data):
+    """Carpeta de un alta válida, sin resolver; None si el alta no vale."""
+    path = Path(data.get("proyecto", ""))
+    if path.parts[:1] == ("~",):
+        try:
+            path = path.expanduser()
+        except RuntimeError:
+            # Sin home resoluble, la validación de ruta registra el alta inválida.
+            pass
+    route = PurePosixPath(intent)
+    if (not re.fullmatch(r"run_[\w-]+", data.get("run", "")) or not data.get("rama")
+            or not path.is_absolute()
+            or route.parts[:1] != ("intent",) or route.name != "intent.md"
+            or ".." in route.parts):
+        return None
+    return path
+
+
 def identify(messages):
     registrations = {}
     by_handle = {}
@@ -140,18 +158,8 @@ def identify(messages):
             run_id = data.get("run", "")
             if re.fullmatch(r"run_[\w-]+", run_id):
                 latest_alta[run_id] = msg
-            path = Path(data.get("proyecto", ""))
-            if path.parts[:1] == ("~",):
-                try:
-                    path = path.expanduser()
-                except RuntimeError:
-                    # Sin home resoluble, la validación de ruta registra el alta inválida.
-                    pass
-            intent = PurePosixPath(value)
-            if (not re.fullmatch(r"run_[\w-]+", run_id) or not data.get("rama")
-                    or not path.is_absolute()
-                    or intent.parts[:1] != ("intent",) or intent.name != "intent.md"
-                    or ".." in intent.parts):
+            path = alta_path(value, data)
+            if path is None:
                 invalid.append(dict(msg_id=msg["id"], code="invalid_registration"))
                 continue
             if "perfil" in data and data["perfil"] not in {"claude", "claude-personal"}:
@@ -906,6 +914,47 @@ def debt(root):
     return dict(open=len(pending), top=pending[:3], invalid=invalid)
 
 
+def not_started(root, mail, supervisor, folders):
+    """Intents de la carpeta principal que ninguna alta del proyecto, viva o cerrada, nombra."""
+    altas = []
+    for msg in mail:
+        kind, _, value = msg["subject"].partition(": ")
+        if kind == "alta" and (path := alta_path(value, fields(msg["body"]))):
+            altas.append((str(PurePosixPath(value)), path.resolve(), msg["to_handle"]))
+    # El inbox es de todos los proyectos. Son de este el buzón de su supervisor y el de cualquier
+    # anterior que tenga un alta en sus carpetas: así cuentan las de worktrees ya borrados.
+    boxes = {f"run:{supervisor}"} | {box for _, path, box in altas if path in folders}
+    registered = {intent for intent, _, box in altas if box in boxes}
+    rows, unreadable, errors = [], [], []
+    # walk y no glob: glob se traga una carpeta sin permiso y su intent desaparece.
+    found = [Path(folder) / "intent.md" for folder, dirs, files in os.walk(root / "intent", onerror=errors.append)
+             if "intent.md" in dirs + files]
+    for error in errors:
+        folder = Path(error.filename).relative_to(root).as_posix() + "/"
+        if not isinstance(error, FileNotFoundError) and not folder.startswith("intent/archivo/"):
+            unreadable.append(folder + "intent.md")
+            rows.append(dict(intent=folder + "intent.md", detail="carpeta ilegible"))
+    for file in sorted(found):
+        intent = file.relative_to(root).as_posix()
+        if intent == "intent/intent.md" or intent.startswith("intent/archivo/") or intent in registered:
+            continue
+        text, code = _read_state_file(file, 1_048_576, "invalid_intent")
+        if code is not None:
+            unreadable.append(intent)
+            # Sin permiso de paso, la carpeta se lista pero su archivo no se abre.
+            blocked = "archivo" if os.access(file.parent, os.X_OK) else "carpeta"
+            rows.append(dict(intent=intent, detail=f"{blocked} ilegible"))
+            continue
+        header = re.split(r"(?m)^## ", text, maxsplit=1)[0]
+        state = re.search(r"(?m)(?:^|·)[ \t]*Estado:[ \t]*(aceptado|borrador|descartado)[ \t]*(?=·|\(|\r?$)", header)
+        if state and state[1] == "descartado":
+            continue
+        detail = ({"aceptado": "aceptado, sin orquestador", "borrador": "borrador, sin aceptar"}[state[1]]
+                  if state else "`Estado:` ausente o no reconocido")
+        rows.append(dict(intent=intent, detail=detail))
+    return rows, unreadable
+
+
 def intent_slug(intent, project):
     if not intent:
         return "?"
@@ -1479,6 +1528,9 @@ def _snapshot(executor, pregunta=None):
                                    if marks.get("te_toca") else {})))
     if waiting:
         report["en_espera"] = waiting
+    unstarted, unreadable_intents = ([], []) if pregunta is not None else not_started(root, mail, supervisor, paths)
+    if unstarted:
+        report["sin_arrancar"] = unstarted
     tab_code = None
     if pregunta is None:
         own = supervisor_handle
@@ -1502,7 +1554,8 @@ def _snapshot(executor, pregunta=None):
         messages, report["questions"], report["conflicts"], fallen, report["closed_questions"]
     )
     report["debt"] = None if pregunta is not None else debt(root)
-    return report, len(unreadable), invalid, nivel_code, pausas_code, guardia_code, tab_code, pilot_code, pilot_notice_info
+    return (report, len(unreadable), invalid, nivel_code, pausas_code, guardia_code, tab_code, pilot_code,
+            pilot_notice_info, unreadable_intents)
 
 
 def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot_code=None):
@@ -1608,6 +1661,9 @@ def markdown(report, nivel_code=None, pausas_code=None, guardia_code=None, pilot
     section("En espera", [
         f"- `{row['run']}` ({row['intent']}){waits(row)}" for row in report.get("en_espera", ())
     ])
+    section("Sin arrancar", [
+        f"- `{PurePosixPath(row['intent']).parent}/` · {row['detail']}" for row in report.get("sin_arrancar", ())
+    ])
     section("Duplicados y bloqueos", [f"- {item}" for item in report["duplicates_and_blocks"]])
     section("Avisos", [f"- {item}" for item in report["notices"]])
     undelivered_rows = []
@@ -1652,7 +1708,7 @@ def main():
     event = {"event": "estado", "pid": os.getpid()}
     try:
         (report, unreadable, invalid, nivel_code, pausas_code, guardia_code, tab_code, pilot_code,
-         pilot_notice_info) = snapshot(args.pregunta)
+         pilot_notice_info, unreadable_intents) = snapshot(args.pregunta)
     except (ReadError, OSError, UnicodeError, KeyError, TypeError, ValueError,
             subprocess.TimeoutExpired) as error:
         event.update(outcome="error")
@@ -1687,12 +1743,13 @@ def main():
     debt = report["debt"] or {}
     unreadable_debt = debt.get("invalid", [])
     degraded = bool(unreadable or invalid or unreadable_debt or debt.get("unreadable")
-                    or nivel_code or pausas_code or guardia_code or tab_code or pilot_code)
+                    or nivel_code or pausas_code or guardia_code or tab_code or pilot_code or unreadable_intents)
     event.update(outcome="degraded" if degraded else "success", nivel=report["nivel"],
                  runs=len(report["orchestrators"]), questions=len(report["questions"]),
                  conflicts=len(report["conflicts"]), caidos=len(report["caidos"]),
                  suspendidos=len(report["suspendidos"]), dormidas=len(report["dormidas"]),
                  en_espera=len(report.get("en_espera", ())),
+                 sin_arrancar=len(report.get("sin_arrancar", ())),
                  avisos_pestana=len(report.get("avisos_pestana", ())),
                  unreadable_notices=unreadable,
                  undelivered_notices=len(report["undelivered_notices"]))
@@ -1728,6 +1785,10 @@ def main():
         event.setdefault("operation", "leer deuda")
         event.setdefault("code", "unreadable_debt_file")
         event["debt_code"] = "unreadable_debt_file"
+    if unreadable_intents:
+        event.setdefault("operation", "leer intent")
+        event.setdefault("code", "unreadable_intent")
+        event["unreadable_intents"] = unreadable_intents
     logging.log(logging.WARNING if degraded else logging.INFO,
                 json.dumps(event, separators=(",", ":")))
     return 0
