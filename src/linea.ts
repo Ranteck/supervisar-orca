@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { directoryExists, loadHostContext, runProcess, SourceError } from './fuentes'
 import type { Linea, LineaAgente, LineaConsumo, LineaFase, LineaFila, LineaTrabajo } from './protocol'
@@ -11,6 +11,7 @@ const runPattern = /^run_[A-Za-z0-9_-]+$/
 const intentPattern = /^intent\/(?:[^/\x00-\x1f\x7f]+\/)*intent\.md$/
 const traceIdPattern = /^[0-9a-f]{32}$/
 const codePattern = /^[\w-]{1,64}$/
+const repoIdPattern = /^repo:[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i
 // traza's operation is a short phrase; no slashes, so never a path.
 const operationPattern = /^[\p{L}\p{N} _.-]{1,64}$/u
 
@@ -26,7 +27,8 @@ const agentMarks = new Set<LineaAgente['marcas'][number]>(['sin_entregar', 'repe
 const cliMissingMessage = 'Se necesita una versión más nueva de Orca para mostrar la línea de tiempo.'
 const hostFailedMessage = 'No se pudieron leer los proyectos de Orca.'
 const roundFailedMessage = 'No se pudo leer la línea de tiempo.'
-const staleProjectMessage = 'No se pudo actualizar: es la última lectura de este proyecto.'
+const staleProjectMessage = 'Es la última lectura de este proyecto.'
+const jobFailedMessage = 'No se pudo calcular este trabajo.'
 
 class ValidationError extends Error {
   constructor(readonly code: 'invalid_json' | 'unsupported_version' | 'detail_mismatch' | 'invalid_output') {
@@ -250,7 +252,7 @@ function jobErrorMessage(code: string): string {
   if (code === 'unsupported_version') return 'La versión de los datos no es compatible.'
   if (code === 'detail_mismatch') return 'Los datos recibidos no corresponden a este trabajo.'
   if (code === 'invalid_json' || code === 'invalid_output') return 'No se pudieron interpretar los datos de este trabajo.'
-  return 'No se pudo calcular este trabajo.'
+  return jobFailedMessage
 }
 
 function roundError(scope: RoundError['scope'], cause: unknown, projectId: string, run?: string): RoundError {
@@ -258,7 +260,10 @@ function roundError(scope: RoundError['scope'], cause: unknown, projectId: strin
     scope,
     ...(run !== undefined ? { run } : {}),
     code: errorCodeOf(cause),
-    ...(codePattern.test(projectId) ? { project: projectId } : {}),
+    // A github: id carries owner and repo names, which the log must not hold, so it is hashed.
+    project: codePattern.test(projectId) || repoIdPattern.test(projectId)
+      ? projectId
+      : 'sha256:' + createHash('sha256').update(projectId).digest('hex').slice(0, 12),
     ...(cause instanceof TrazaExit ? cause.fields : {})
   }
 }
@@ -455,7 +460,10 @@ export function lineReader(
             failedProjects.push(project.name)
             errors.push(roundError('recientes', cause, project.id))
             const kept = rowsByProject.get(project.id)
-            if (kept) rowsByProject.set(project.id, kept.map(({ calculando, ...row }) => ({ ...row, error: staleProjectMessage })))
+            if (kept) {
+              rowsByProject.set(project.id, kept.map(({ calculando, ...row }) =>
+                ({ ...row, error: row.trabajo ? staleProjectMessage : row.error ?? jobFailedMessage })))
+            }
           }
           let exists: boolean
           try {

@@ -582,6 +582,7 @@ test('after a project failure clears, a job that still fails shows its own error
   withRounds([{ id: 'huerta', name: 'huerta' }], async (env, round) => {
     const path = env.projectDirs[0].path
     const spec = specOf(path, riego, { exit: 1 })
+    await round(specOf(path, riego, detailOf({})))
     const own = (await round(spec)).filas[0].error
     const stale = await round({ recientes: { [path]: { exit: 1 } }, detalles: {} })
     assert.notEqual(stale.filas[0].error, own)

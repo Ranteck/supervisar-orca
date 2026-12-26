@@ -686,7 +686,7 @@ test('sesión entera goes only with an untitled consultation', async () => {
 })
 
 test('the detail of a row kept from an earlier round says it is the last reading', async () => {
-  const message = 'No se pudo actualizar: es la última lectura de este proyecto.'
+  const message = 'Es la última lectura de este proyecto.'
   const texts = await detailTexts({ ...openRow(), error: message })
   assert.ok(texts.includes(message), texts.join('\n'))
 })

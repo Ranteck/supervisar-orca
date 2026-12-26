@@ -1,5 +1,6 @@
 import './isolated-orca.fixture.ts'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -899,7 +900,7 @@ test('a host read failure keeps the calculado of the last completed round', asyn
 const riegoItem = { run: 'run_riego', intent: 'intent/riego/intent.md', estado: 'abierto' as const, cerrado: null }
 const closedItem = { ...riegoItem, estado: 'terminado' as const, cerrado: '2026-03-10T17:00:00Z' }
 const closedDetail = () => trabajoJson({ ...baseClosed, run: 'run_riego', intent: 'intent/riego/intent.md' })
-const staleMessage = 'No se pudo actualizar: es la última lectura de este proyecto.'
+const staleMessage = 'Es la última lectura de este proyecto.'
 type LoggedError = Record<string, unknown> & { code: string }
 
 // One reader over a fake clock; `round` runs one whole round with the given spec.
@@ -1079,6 +1080,25 @@ test('a failed --recientes after a good round keeps the row and its job', () =>
     const snap = await round({ recientes: { [path]: { exit: 1 } }, detalles: {} })
     assert.equal(snap.filas.length, 1)
     assert.deepEqual(snap.filas[0].trabajo, baseOpen)
+  }))
+
+test('a never read row keeps its own error when --recientes fails later', () =>
+  withReader(huerta, async ({ env, round }) => {
+    const path = env.projectDirs[0].path
+    const first = await round(specFor(path, [riegoItem], { exit: 1 }))
+    assert.equal(first.filas[0].trabajo, undefined)
+    const snap = await round({ recientes: { [path]: { exit: 1 } }, detalles: {} })
+    assert.equal(snap.filas[0].error, 'No se pudo calcular este trabajo.')
+    assert.equal(snap.filas[0].calculando, undefined)
+  }))
+
+test('a github: project is logged as a hash of its id, never by owner or repo', () =>
+  withReader([{ id: 'huerta', name: 'huerta' }], async ({ env, round, refreshes }) => {
+    env.projectDirs[0].id = 'github:CANARY_OWNER/CANARY_REPO'
+    await round({ recientes: { [env.projectDirs[0].path]: { exit: 1 } }, detalles: {} })
+    const hash = createHash('sha256').update('github:CANARY_OWNER/CANARY_REPO').digest('hex').slice(0, 12)
+    assert.equal((refreshes()[0].errors as LoggedError[])[0].project, 'sha256:' + hash)
+    assert.equal(env.rawLogs.join('\n').includes('CANARY'), false)
   }))
 
 test('each traza process gets 60 s, and the row says when it ran out', async () => {
