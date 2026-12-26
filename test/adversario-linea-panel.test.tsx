@@ -60,6 +60,132 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+// ── DEFECT PROBES ────────────────────────────────────────────────────────────
+
+test('when the job open in detail disappears from the list, returning and later reappearing does not hijack the view', async () => {
+  let currentData = cloneFixture()
+  const ui = await mount(panel, {
+    host: mockHost({
+      requests: {
+        pendientes: () => snapshotWith([]),
+        linea: () => currentData
+      }
+    })
+  })
+  try {
+    const closedGroup = ui.find(lineGroup())
+    if (closedGroup && closedGroup.props.open === false) await ui.toggle(lineGroup())
+    await ui.post('linea.changed', { ok: true })
+    await ui.press({ type: 'ListItem', text: /riego/ })
+    assert.ok(ui.find({ type: 'Button', text: /Volver/ }), 'detail opened')
+
+    // Job disappears from list
+    currentData = { ...cloneFixture(), filas: cloneFixture().filas.slice(1) }
+    await ui.post('linea.changed', { ok: true })
+    assert.equal(ui.find({ type: 'Button', text: /Volver/ }), null, 'fell back to list')
+
+    // Later, job reappears in the list — panel must NOT jump back into LineDetail unasked
+    currentData = cloneFixture()
+    await ui.post('linea.changed', { ok: true })
+    assert.equal(ui.find({ type: 'Button', text: /Volver/ }), null, 'reappearing job must not hijack view into detail')
+  } finally {
+    if (ui.find({ type: 'Button', text: /Volver/ })) await ui.press({ type: 'Button', text: /Volver/ })
+    ui.unmount()
+  }
+})
+
+test('a new pending question arriving while viewing LineDetail is still surfaced to the user', async () => {
+  let currentQuestions: (typeof question)[] = []
+  const data = cloneFixture()
+  const ui = await mount(panel, {
+    host: mockHost({
+      requests: {
+        pendientes: () => snapshotWith(currentQuestions),
+        linea: () => data
+      }
+    })
+  })
+  try {
+    const group = ui.find(lineGroup())
+    if (group && group.props.open === false) await ui.toggle(lineGroup())
+    await ui.post('linea.changed', { ok: true })
+    await ui.press({ type: 'ListItem', text: /riego/ })
+    assert.ok(ui.find({ type: 'Button', text: /Volver/ }), 'detail opened')
+
+    // Brand new question arrives while Denis is looking at LineDetail
+    currentQuestions = [question]
+    await ui.post('pendientes.changed', { ok: true })
+    const visible = collectText(ui.tree())
+    assert.match(visible, /Te necesita|pregunta|pendiente|¿Aprobamos el riego\?/i,
+      'LineDetail hides incoming pending questions with zero visible notice')
+  } finally {
+    if (ui.find({ type: 'Button', text: /Volver/ })) await ui.press({ type: 'Button', text: /Volver/ })
+    ui.unmount()
+  }
+})
+
+test('failed round with error, zero rows and non-null calculado does not claim there are no recent jobs', async () => {
+  const errData: Linea = {
+    filas: [],
+    calculado: '2026-03-10T18:00:00Z',
+    error: 'No se pudieron leer los proyectos de Orca.'
+  }
+  const ui = await mount(panel, {
+    host: mockHost({
+      requests: {
+        pendientes: () => snapshotWith([]),
+        linea: () => errData
+      }
+    })
+  })
+  try {
+    const group = ui.find(lineGroup())
+    if (group && group.props.open === false) await ui.toggle(lineGroup())
+    await ui.post('linea.changed', { ok: true })
+    const visible = collectText(ui.tree())
+    assert.match(visible, /No se pudieron leer los proyectos de Orca\./)
+    assert.equal(visible.includes('No hay trabajos en curso ni cerrados en los últimos 7 días.'), false,
+      'must not claim there are no jobs when the round failed')
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('formatDuration does not render 59.6 seconds as 0 min', async () => {
+  const fila: LineaFila = {
+    ...structuredClone(fixture.filas[1]),
+    trabajo: {
+      ...structuredClone(fixture.filas[1].trabajo!),
+      duracion_s: 59.6,
+      tiempos: { trabajando_s: 59.6, respuesta_s: 0, quieto_s: 0, sin_causa_s: 0, aproximado: false }
+    }
+  }
+  const ui = await mount(() => <LineDetail fila={fila} />)
+  try {
+    const visible = collectText(ui.tree())
+    assert.equal(/\b0 min\b/.test(visible), false, `59.6s rendered as "0 min":\n${visible}`)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('formatTokens does not render 999950 tokens as 1000 mil', async () => {
+  const fila: LineaFila = {
+    ...structuredClone(fixture.filas[1]),
+    trabajo: {
+      ...structuredClone(fixture.filas[1].trabajo!),
+      consumo: { entrada: 999_950, cache: 0, salida: 0, costo_usd: 1, parcial: false }
+    }
+  }
+  const ui = await mount(() => <LineDetail fila={fila} />)
+  try {
+    const visible = collectText(ui.tree())
+    assert.equal(visible.includes('1000 mil'), false, `999950 rendered as "1000 mil":\n${visible}`)
+  } finally {
+    ui.unmount()
+  }
+})
+
 // ── COVERAGE / INVARIANTS THAT SHOULD HOLD ───────────────────────────────────
 
 test('linea.changed arriving mid-request triggers one follow-up fetch with fresh data', async () => {
@@ -210,3 +336,54 @@ test('very long job name, project name and agent title render cleanly without cr
   }
 })
 
+// Placed last because the stuck lineLoading atom permanently disables subsequent mounts in the same module.
+test('closing the panel mid-request and reopening it does not leave timeline stuck in loading forever', async () => {
+  const first = deferred<Linea>()
+  const firstStarted = deferred<void>()
+  const second = cloneFixture()
+  let callCount = 0
+  const ui1 = await mount(panel, {
+    host: mockHost({
+      requests: {
+        pendientes: () => snapshotWith([]),
+        linea: () => {
+          callCount++
+          if (callCount === 1) {
+            firstStarted.resolve()
+            return first.promise
+          }
+          return second
+        }
+      }
+    })
+  })
+  const open = ui1.find(lineGroup())
+  const pending = open && open.props.open === false
+    ? ui1.toggle(lineGroup())
+    : ui1.post('linea.changed', { ok: true })
+  await firstStarted.promise
+  assert.equal(callCount, 1)
+  // Unmount mid-request aborts signal1 while lineLoading is true
+  ui1.unmount()
+  first.resolve(cloneFixture())
+  await pending.catch(() => undefined)
+
+  const ui2 = await mount(panel, {
+    host: mockHost({
+      requests: {
+        pendientes: () => snapshotWith([]),
+        linea: () => {
+          callCount++
+          return second
+        }
+      }
+    })
+  })
+  try {
+    await ui2.post('linea.changed', { ok: true })
+    await new Promise(r => setTimeout(r, 20))
+    assert.ok(callCount >= 2, `expected remounted panel to fetch linea again, got callCount=${callCount}`)
+  } finally {
+    ui2.unmount()
+  }
+})
