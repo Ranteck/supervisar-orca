@@ -1215,6 +1215,7 @@ export default function Panel() {
   if (lineFila) return <LineDetail fila={lineFila} showProject={lineProjectCount() > 1} pending={snapshot ? count : 0} />
   const hidden = entries.length - expanded.length + hiddenNotices
   const failed = projects.filter(project => project.error)
+  const shownGroups = groups.filter(group => group.entries.length + tabNoticesOf(group.project).length > 0)
   // A provisional read is incomplete too; if Orca also truncated it, the recheck shows that.
   const truncated = Boolean(snapshot?.incomplete && !snapshot.checking)
   const partial = truncated || failed.length > 0
@@ -1268,20 +1269,26 @@ export default function Panel() {
     {snapshot && total === 0 && !partial && !snapshot.checking && !read(error) && (hasTurnBelow
       ? <EmptyState icon="bell" title="Te toca algo más abajo" description="Abrí los grupos que dicen «te toca»." />
       : <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />)}
-    {groups.filter(group => group.entries.length + tabNoticesOf(group.project).length > 0).map(({ project, entries }) => {
-      const open = !folded.includes(project.id)
-      return <Stack key={project.id} gap="xs">
-        <Row justify="between" align="center">
-          <Heading level={3}>{`${project.name} · ${tabNoticesOf(project).length + entries.length}`}</Heading>
-          <IconButton icon={open ? 'collapse' : 'expand'} size="sm" variant="ghost"
-            label={`${open ? 'Plegar' : 'Desplegar'} ${project.name}`} onPress={() => setProjectExpanded(project.id, !open)} />
-        </Row>
-        {open && <List label={project.name}>
-          {tabNoticesOf(project).map(item => <TabNoticeRow key={tabNoticeKey(item)} item={item} />)}
-          {entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}
-        </List>}
-      </Stack>
-    })}
+    {shownGroups.length > 0 && <Stack gap="lg">
+      {shownGroups.map(({ project, entries }) => {
+        const open = !folded.includes(project.id)
+        // Orca does not break long words, so an unbroken run would be drawn over the fold button.
+        const label = project.name.replace(/[^\s-]{25,}/g, run => `${safeSlice(run, 23)}…`)
+        return <Stack key={project.id} gap="xs">
+          <Row justify="between" align="center">
+            <Box grow minWidth={0}>
+              <Heading level={3}>{`${label} · ${tabNoticesOf(project).length + entries.length}`}</Heading>
+            </Box>
+            <IconButton icon={open ? 'collapse' : 'expand'} size="sm" variant="ghost"
+              label={`${open ? 'Plegar' : 'Desplegar'} ${project.name}`} onPress={() => setProjectExpanded(project.id, !open)} />
+          </Row>
+          {open && <List label={project.name}>
+            {tabNoticesOf(project).map(item => <TabNoticeRow key={tabNoticeKey(item)} item={item} />)}
+            {entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}
+          </List>}
+        </Stack>
+      })}
+    </Stack>}
     {/* muted: card is the panel's own color in many themes. Under about 340 px, paddingX="md" cuts «te toca N» in Dormida. */}
     {[waiting, fallen, suspended, dormant].some(rows => rows.length > 0) &&
     <Box background="muted" border radius="md" paddingX="md" paddingY="lg" gap="md">

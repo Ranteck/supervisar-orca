@@ -4795,6 +4795,35 @@ test('a line separates the header from the list', async () => {
   } finally { ui.unmount() }
 })
 
+test('the project groups share one widely spaced stack, which is not drawn without groups', async () => {
+  const stacks = (tree: unknown) => drawnNodes(tree).filter(node => node.type === 'Stack' && node.props?.gap === 'lg')
+  const ui = await mount(panel, { host: projectHost() })
+  try {
+    const [stack, ...others] = stacks(ui.tree())
+    assert.equal(others.length, 0)
+    assert.equal(stack?.children?.length, 2)
+    for (const name of ['alpha', 'beta']) assert.ok(projectList(stack, name))
+  } finally { ui.unmount() }
+  const empty = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({ projects: [], incomplete: false, complete: true }) } }) })
+  try {
+    assert.equal(stacks(empty.tree()).length, 0)
+  } finally { empty.unmount() }
+})
+
+test('a long name with nowhere to wrap is shortened in the project label only', async () => {
+  const unbroken = 'mi_proyecto_de_observabilidad_con_nombre_largo'
+  const hyphenated = 'mi-proyecto-de-observabilidad-con-nombre-largo'
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
+    incomplete: false, complete: true, projects: [{ ...alpha, name: unbroken }, { ...beta, name: hyphenated }]
+  }) } }) })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: 'mi_proyecto_de_observab… · 2' }))
+    assert.ok(ui.find({ type: 'IconButton', label: `Plegar ${unbroken}` }))
+    assert.ok(projectList(ui.tree(), unbroken))
+    assert.ok(ui.find({ type: 'Heading', text: `${hyphenated} · 1` }))
+  } finally { ui.unmount() }
+})
+
 test('every row, question, tab notice and the four quiet groups, has the same vertical air', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
     incomplete: false, complete: true, projects: [{
