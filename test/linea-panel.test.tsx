@@ -372,7 +372,7 @@ test('timeline errors leave questions and project groups untouched', async () =>
   try {
     await withRowError.toggle(lineGroup())
     assert.ok(withRowError.find({ type: 'Heading', text: 'Te necesita 1' }))
-    assert.ok(withRowError.find({ type: 'Collapsible', label: 'huerta · 1' }))
+    assert.ok(withRowError.find({ type: 'Heading', text: 'huerta · 1' }))
     assert.ok(withRowError.find({ type: 'ListItem', text: /¿Aprobamos el riego\?/ }))
     assert.ok(withRowError.find({ type: 'ListItem', text: /poda/ }))
   } finally {
@@ -390,7 +390,7 @@ test('timeline errors leave questions and project groups untouched', async () =>
   try {
     await withRequestError.toggle(lineGroup())
     assert.ok(withRequestError.find({ type: 'Heading', text: 'Te necesita 1' }))
-    assert.ok(withRequestError.find({ type: 'Collapsible', label: 'huerta · 1' }))
+    assert.ok(withRequestError.find({ type: 'Heading', text: 'huerta · 1' }))
     assert.ok(withRequestError.find({ type: 'ListItem', text: /¿Aprobamos el riego\?/ }))
     assert.ok(withRequestError.find({ type: 'Callout', text: /worker caído/ }))
     assert.equal(withRequestError.find({ type: 'Callout', label: 'No se pudo actualizar' }), null)

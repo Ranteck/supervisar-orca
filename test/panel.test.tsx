@@ -1,4 +1,5 @@
 import { channelFixture } from './channel-fixture'
+import { projectOpen, toggleProject } from './project-fixture'
 import { assert, hostError, mockHost, mount, test } from 'orca/testing'
 import * as panel from '../src/panel'
 import type { BotStatus, Channel, ChannelsView, ReplyInput } from '../src/protocol'
@@ -41,8 +42,6 @@ type Found = { props: Readonly<Record<string, unknown>> } | null
 const hasItems = (nodes: Found[], items: unknown) =>
   nodes.some(node => JSON.stringify(node?.props.items) === JSON.stringify(items))
 
-const alphaGroup = { type: 'Collapsible', label: 'alpha · 2' }
-const betaGroup = { type: 'Collapsible', label: 'beta · 1' }
 const projectSnapshot = () => ({ projects: [alpha, beta], incomplete: false, complete: true })
 const foldedAlpha = { plugin: { foldedProjects: ['alpha'] } }
 const projectHost = () => mockHost({ requests: { pendientes: projectSnapshot } })
@@ -51,12 +50,12 @@ test('a project header hides its questions and conflicts and restores both on th
   const ui = await mount(panel, { host: projectHost() })
   const conflictRow = { type: 'ListItem', text: /¿Mostramos el aviso\?/ }
   try {
-    await ui.toggle(alphaGroup)
-    assert.equal(ui.find(alphaGroup)?.props.open, false)
+    await toggleProject(ui, 'alpha')
+    assert.equal(projectOpen(ui, 'alpha', 2), false)
     assert.equal(ui.find(firstRow), null)
     assert.equal(ui.find(conflictRow), null)
     assert.ok(ui.find(secondRow))
-    await ui.toggle(alphaGroup)
+    await toggleProject(ui, 'alpha')
     assert.ok(ui.find(firstRow))
     assert.ok(ui.find(conflictRow))
     assert.ok(ui.find(secondRow))
@@ -75,13 +74,13 @@ for (const count of [1, 3]) {
     const hidden = { type: 'Text', text: /^\d+ plegadas?$/ }
     try {
       assert.equal(ui.find(hidden), null)
-      const group = { type: 'Collapsible', label: 'alpha · ' + count }
-      await ui.toggle(group)
+      projectOpen(ui, 'alpha', count)
+      await toggleProject(ui, 'alpha')
       assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 2' }))
       assert.equal(ui.find(hidden)?.text, count === 1 ? '1 plegada' : '3 plegadas')
       assert.equal(ui.find(hidden)?.props.muted, true)
       assert.equal(ui.find(hidden)?.props.size, 'xs')
-      await ui.toggle(group)
+      await toggleProject(ui, 'alpha')
       assert.equal(ui.find(hidden), null)
     } finally { ui.unmount() }
   })
@@ -90,8 +89,8 @@ for (const count of [1, 3]) {
 test('all project groups start expanded with no saved fold state', async () => {
   const ui = await mount(panel, { host: projectHost() })
   try {
-    assert.equal(ui.find(alphaGroup)?.props.open, true)
-    assert.equal(ui.find(betaGroup)?.props.open, true)
+    assert.equal(projectOpen(ui, 'alpha', 2), true)
+    assert.equal(projectOpen(ui, 'beta', 1), true)
     assert.ok(ui.find(firstRow))
     assert.ok(ui.find(secondRow))
   } finally { ui.unmount() }
@@ -102,15 +101,15 @@ test('remount restores the project folded by the user and leaves the other proje
   const ui = await mount(panel, { host })
   let persisted
   try {
-    await ui.toggle(alphaGroup)
+    await toggleProject(ui, 'alpha')
     persisted = ui.persisted
   } finally { ui.unmount() }
   const reopened = await mount(panel, { host, persisted })
   try {
-    assert.equal(reopened.find(alphaGroup)?.props.open, false)
+    assert.equal(projectOpen(reopened, 'alpha', 2), false)
     assert.equal(reopened.find(firstRow), null)
     assert.ok(reopened.find(secondRow))
-    await reopened.toggle(alphaGroup)
+    await toggleProject(reopened, 'alpha')
     assert.deepEqual(reopened.persisted.plugin.foldedProjects, [])
   } finally { reopened.unmount() }
 })
@@ -125,7 +124,7 @@ test('a fresh read increases the count of a folded project without expanding it'
   try {
     projects = [{ ...alpha, questions: [...alpha.questions, incoming] }, beta]
     await ui.post('pendientes.changed', { ok: true })
-    assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 3' })?.props.open, false)
+    assert.equal(projectOpen(ui, 'alpha', 3), false)
     assert.equal(ui.find({ type: 'ListItem', text: /¿Actualizamos el índice\?/ }), null)
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
   } finally { ui.unmount() }
@@ -135,7 +134,7 @@ test('the title counts only questions and conflicts in expanded projects', async
   const ui = await mount(panel, { host: projectHost(), persisted: foldedAlpha })
   try {
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
-    await ui.toggle(alphaGroup)
+    await toggleProject(ui, 'alpha')
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 3' }))
   } finally { ui.unmount() }
 })
@@ -147,7 +146,7 @@ test('all projects folded shows the pending heading and project count without th
   })
   try {
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    assert.equal(ui.find(alphaGroup)?.props.open, false)
+    assert.equal(projectOpen(ui, 'alpha', 2), false)
     assert.equal(ui.find({ type: 'EmptyState' }), null)
   } finally { ui.unmount() }
 })
@@ -188,7 +187,7 @@ test('reply advances and numbers only expanded questions, then dismissing the la
     await ui.press({ type: 'Button', text: 'Ya resuelta' })
     await ui.press({ type: 'Button', text: 'Sacar sin avisar' })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    assert.equal(ui.find(alphaGroup)?.props.open, false)
+    assert.equal(projectOpen(ui, 'alpha', 2), false)
   } finally { ui.unmount() }
 })
 
@@ -197,8 +196,8 @@ test('folding and expanding project groups sends no requests to the worker', asy
   const ui = await mount(panel, { host })
   try {
     const calls = [...host.calls]
-    await ui.toggle(alphaGroup)
-    await ui.toggle(alphaGroup)
+    await toggleProject(ui, 'alpha')
+    await toggleProject(ui, 'alpha')
     assert.deepEqual(host.calls, calls)
   } finally { ui.unmount() }
 })
@@ -213,7 +212,7 @@ test('a saved selection in a folded project still opens its question', async () 
   try {
     assert.ok(ui.find({ type: 'Heading', text: firstTitle }))
     await ui.press({ type: 'Button', text: '← Pendientes' })
-    assert.equal(ui.find(alphaGroup)?.props.open, false)
+    assert.equal(projectOpen(ui, 'alpha', 2), false)
     assert.equal(ui.find(firstRow), null)
   } finally { ui.unmount() }
 })
@@ -252,7 +251,7 @@ test('REQ-7: replying to the last question of a project skips folded groups and 
       persisted: { plugin: { foldedProjects: [beta.id] } }
     })
     try {
-      assert.equal(ui.find(betaGroup)?.props.open, false)
+      assert.equal(projectOpen(ui, 'beta', 1), false)
       await ui.press({ type: 'ListItem', text: /¿Terminamos la importación\?/ })
       await ui.press({ type: 'ListItem', text: 'a) CSV' })
       assert.ok(ui.find({ type: 'Heading', text: followUp.question }), `Expected gamma with beta created at ${foldedAt}`)
@@ -282,7 +281,7 @@ test('REQ-7: replying from the bot notice returns to the list when every project
     assert.equal(ui.find(nextButton), null)
     await ui.press({ type: 'ListItem', text: 'a) CSV' })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
-    assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 1' })?.props.open, false)
+    assert.equal(projectOpen(ui, 'alpha', 1), false)
     assert.equal(ui.find({ type: 'Callout', text: /^Listo Enviado a orq-importar: «a\) CSV»$/ })?.props.tone, 'success')
     assert.ok(ui.find({ type: 'IconButton', label: 'Ir a la pestaña contestada' }))
   } finally { ui.unmount() }
@@ -319,7 +318,7 @@ test('counts questions and conflicts across projects, leaves out empty groups an
   } }) })
   try {
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 3' }))
-    assert.equal(ui.find({ type: 'Collapsible', label: /^Vacío/ }), null)
+    assert.equal(ui.find({ type: 'Heading', text: /^Vacío/ }), null)
     projects = [{ ...empty, error: 'No se pudo consultar Vacío.' }]
     await ui.post('pendientes.changed', { ok: true })
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
@@ -736,7 +735,7 @@ test('renders a compact list and opens details for questions and conflicts', asy
     pendientes: () => ({ projects: [alpha, beta], incomplete: false, complete: true })
   } }) })
   try {
-    assert.ok(ui.find(alphaGroup))
+    projectOpen(ui, 'alpha', 2)
     assert.equal(ui.findAll({ type: 'ListItem' }).length, 3)
     assert.equal(ui.find(firstRow)?.props.title, undefined)
     assert.equal(ui.find({ type: 'Text', text: '¿Importamos los datos? La pregunta completa incluye esta segunda línea.' })?.props.truncate, undefined)
@@ -2329,7 +2328,7 @@ test('configuration is beside refresh and opens above the queue', async () => {
   } }) })
   try {
     const buttons = ui.findAll({ type: 'IconButton' })
-    assert.deepEqual(buttons.map(node => node.props.label), ['Actualizar', 'Configuración'])
+    assert.deepEqual(buttons.map(node => node.props.label), ['Actualizar', 'Configuración', 'Plegar Demo'])
     assert.equal(ui.find(restartButton), null)
     await ui.press(settingsButton)
     assert.equal(ui.findAll({ type: 'Switch' }).length, 3)
@@ -4058,8 +4057,12 @@ const drawnNodes = (node: unknown): DrawnNode[] => !node || typeof node !== 'obj
   : [node as DrawnNode, ...((node as DrawnNode).children ?? []).flatMap(drawnNodes)]
 const drawnGroup = (tree: unknown, title: string) =>
   drawnNodes(tree).find(node => node.type === 'Collapsible' && String(node.props?.title).startsWith(title))
-const groupTitles = (tree: unknown) =>
-  drawnNodes(tree).flatMap(node => node.type === 'Collapsible' ? [String(node.props?.title)] : [])
+// Project labels and foldable groups, in the order they are drawn.
+const groupTitles = (tree: unknown) => drawnNodes(tree).flatMap(node => node.type === 'Collapsible' ? [String(node.props?.title)]
+  : node.type === 'Heading' && node.props?.level === 3 && textOf(node) !== 'Trabajos quietos' ? [textOf(node)] : [])
+const textOf = (node: DrawnNode) => (node.children ?? []).filter(child => typeof child === 'string').join('')
+const projectList = (tree: unknown, name: string) =>
+  drawnNodes(tree).find(node => node.type === 'List' && node.props?.label === name)
 
 test('REQ-1: waiting jobs sit in a folded group before the closed tabs, each a name and a text with nothing to tap', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
@@ -4493,7 +4496,7 @@ for (const [field, name, rows] of quietGroups) {
         { background: 'muted', border: true, radius: 'md', paddingX: 'md', paddingY: 'lg', gap: 'md' })
       const first = boxes[0].children![0] as DrawnNode
       assert.equal(first.type, 'Heading')
-      assert.equal(first.props?.level, 1)
+      assert.equal(first.props?.level, 3)
       assert.deepEqual(groupTitles(boxes[0]), [name + ' · 1'])
       assert.deepEqual(groupTitles(ui.tree()), ['beta · 1', name + ' · 1', 'Línea de tiempo'])
       assert.deepEqual(ui.warnings, [])
@@ -4568,7 +4571,7 @@ const tabNotices = [
 ]
 const permissionRow = { type: 'ListItem', text: /Frenada por un permiso/ }
 
-test('header details and every text in a quiet group are as small as the question rows', async () => {
+test('header details and every text in a quiet group are 12 px', async () => {
   const rows = [
     { ...paused, te_toca: true as const, questions: [first] },
     makeFallen('run_blocked', { blocked: 'sin_sesion' })
@@ -4597,8 +4600,8 @@ test('header details and every text in a quiet group are as small as the questio
   } finally { ui.unmount() }
 })
 
-// Orca draws a Collapsible title at 14 px, the same as size "sm", so rows at that size read like the project name.
-test('every text in a project list, age included, is smaller than the project name', async () => {
+// The project name is an 11 px label (Heading 3), so the question can be 14 px and the rest of the row 12 px.
+test('a project list draws the question or notice at 14 px and every other text, age included, at 12 px', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ projects: [{ ...alpha, avisos_pestana: tabNotices.slice(0, 1) }], incomplete: false, complete: true }),
     'ir-a-pestana': () => ({ focused: false })
@@ -4611,7 +4614,7 @@ test('every text in a project list, age included, is smaller than the project na
     for (const row of rows) {
       const texts = drawnNodes(row).filter(node => node.type === 'Text')
       assert.ok(texts.length >= 3)
-      assert.deepEqual(texts.map(node => node.props?.size), texts.map(() => 'xs'))
+      assert.deepEqual(texts.map(node => node.props?.size), texts.map((_, i) => i ? 'xs' : 'sm'))
       const ages = drawnNodes(row).filter(node => node.type === 'RelativeTime')
       assert.equal(ages.length, 1)
       assert.ok(texts.some(node => drawnNodes(node).includes(ages[0])), 'the age takes its size from a Text around it')
@@ -4625,8 +4628,8 @@ test('tab notices head their project list with a "?" badge and add to every coun
   }) } }) })
   try {
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 6' }))
-    const group = { type: 'Collapsible', label: 'alpha · 5' }
-    const drawn = drawnNodes(drawnGroup(ui.tree(), 'alpha'))
+    projectOpen(ui, 'alpha', 5)
+    const drawn = drawnNodes(projectList(ui.tree(), 'alpha'))
     const rows = drawn.filter(node => node.type === 'ListItem').map(node => JSON.stringify(node))
     assert.equal(rows.length, 5)
     for (const [index, text, name] of [
@@ -4638,7 +4641,7 @@ test('tab notices head their project list with a "?" badge and add to every coun
       assert.ok(rows[index].includes(name), rows[index])
     }
     assert.equal(ui.findAll({ type: 'Badge', text: '?' }).length, 3)
-    await ui.toggle(group)
+    await toggleProject(ui, 'alpha')
     assert.equal(ui.find(permissionRow), null)
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
     assert.equal(ui.find({ type: 'Text', text: /plegadas/ })?.text, '5 plegadas')
@@ -4655,8 +4658,8 @@ test('tab notices go from oldest to newest and place their project by the oldest
     ] }], incomplete: false, complete: true
   }) } }) })
   try {
-    assert.equal(ui.findAll({ type: 'Collapsible' })[0].props.title, 'Vacío · 2')
-    const rows = drawnNodes(drawnGroup(ui.tree(), 'Vacío')).filter(node => node.type === 'ListItem').map(node => JSON.stringify(node))
+    assert.equal(groupTitles(ui.tree())[0], 'Vacío · 2')
+    const rows = drawnNodes(projectList(ui.tree(), 'Vacío')).filter(node => node.type === 'ListItem').map(node => JSON.stringify(node))
     assert.match(rows[0], /Frenada por el cartel de modo automático/)
     assert.match(rows[1], /Frenada por un permiso/)
     assert.match(rows[0], /sup-alpha · ir a la pestaña/)
@@ -4708,7 +4711,7 @@ test('a project with only tab notices replaces Nadie te necesita, and without th
     await ui.post('pendientes.changed', { ok: true })
     assert.equal(ui.find({ type: 'EmptyState' }), null)
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
-    assert.ok(ui.find({ type: 'Collapsible', label: 'Vacío · 1' }))
+    projectOpen(ui, 'Vacío', 1)
     assert.ok(ui.find(permissionRow))
   } finally { ui.unmount() }
 })
@@ -4728,7 +4731,7 @@ test('a tab notice beside a "te toca" row replaces the empty state and stays out
     }
     check()
     assert.ok(ui.find(permissionRow))
-    await ui.toggle({ type: 'Collapsible', label: 'Vacío · 1' })
+    await toggleProject(ui, 'Vacío')
     check()
   } finally { ui.unmount() }
 })
@@ -4739,11 +4742,72 @@ test('a failed project beside a folded one with only a tab notice keeps the quie
     { ...empty, id: 'rota', name: 'Rota', error: 'No se pudo leer' }
   ], incomplete: false, complete: true }) } }) })
   try {
-    await ui.toggle({ type: 'Collapsible', label: 'Vacío · 1' })
+    await toggleProject(ui, 'Vacío')
     assert.equal(ui.find({ type: 'EmptyState' }), null)
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
     assert.ok(ui.find({ type: 'Text', text: '1 plegada' }))
     assert.ok(ui.find({ type: 'Callout', text: /Rota · No se pudo leer/ }))
     assert.ok(ui.find({ type: 'Heading', text: 'Trabajos quietos' }))
+  } finally { ui.unmount() }
+})
+
+test('a project is a small label with its count and a button that folds it; tapping the name does nothing', async () => {
+  const ui = await mount(panel, { host: projectHost() })
+  try {
+    const label = ui.find({ type: 'Heading', text: 'alpha · 2' })
+    assert.equal(label?.props.level, 3)
+    assert.equal(label?.props.onPress, undefined)
+    const drawn = (name: string) => {
+      const button = ui.find({ type: 'IconButton', label: name })
+      return [button?.props.icon, button?.props.size, button?.props.variant]
+    }
+    assert.deepEqual(drawn('Plegar alpha'), ['collapse', 'sm', 'ghost'])
+    await toggleProject(ui, 'alpha')
+    assert.deepEqual(drawn('Desplegar alpha'), ['expand', 'sm', 'ghost'])
+    assert.deepEqual(ui.persisted.plugin.foldedProjects, ['alpha'])
+    assert.equal(projectList(ui.tree(), 'alpha'), undefined)
+    assert.ok(projectList(ui.tree(), 'beta'))
+  } finally { ui.unmount() }
+})
+
+test('a question row has the agent icon and a tab notice row the terminal icon, with its "?" at the right of the first line', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
+    projects: [{ ...beta, avisos_pestana: tabNotices.slice(0, 1) }], incomplete: false, complete: true
+  }) } }) })
+  try {
+    assert.equal(ui.find(secondRow)?.props.icon, 'agent')
+    assert.equal(ui.find(permissionRow)?.props.icon, 'terminal')
+    const row = drawnNodes(ui.tree()).find(node => node.type === 'ListItem' && node.props?.icon === 'terminal')
+    const [text, mark] = drawnNodes(row).filter(node => node.type === 'Box' && node.props?.direction === 'row')[0].children as DrawnNode[]
+    // The text takes the free space and can shrink, so a long one wraps instead of pushing the mark out.
+    assert.deepEqual([text.props?.grow, text.props?.minWidth, textOf(drawnNodes(text)[1])], [true, 0, 'Frenada por un permiso'])
+    assert.deepEqual([mark.props?.shrink, drawnNodes(mark)[1].type], [false, 'Badge'])
+  } finally { ui.unmount() }
+})
+
+test('a line separates the header from the list', async () => {
+  const ui = await mount(panel, { host: projectHost() })
+  try {
+    const top = (ui.tree() as DrawnNode).children as DrawnNode[]
+    const header = top.findIndex(node => drawnNodes(node).some(child => child.type === 'IconButton' && child.props?.label === 'Actualizar'))
+    assert.ok(header >= 0)
+    assert.equal(top[header + 1]?.type, 'Separator')
+  } finally { ui.unmount() }
+})
+
+test('every row, question, tab notice and the four quiet groups, has the same vertical air', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({
+    incomplete: false, complete: true, projects: [{
+      ...beta, avisos_pestana: tabNotices.slice(0, 1), en_espera: [exporting], caidos: [closedRow], suspendidos: [closedRow],
+      dormidas: [{ ...closedRow, terminal: 'term_sleep' }]
+    }]
+  }) } }) })
+  try {
+    for (const name of ['En espera', 'Cerrada, no sigue sola', 'Suspendido', 'Dormida, se despierta sola']) {
+      await ui.toggle({ type: 'Collapsible', label: name + ' · 1' })
+    }
+    const rows = drawnNodes(ui.tree()).filter(node => node.type === 'ListItem')
+    assert.equal(rows.length, 6)
+    assert.deepEqual(rows.map(row => (row.children?.[0] as DrawnNode).props?.paddingY), rows.map(() => 'xs'))
   } finally { ui.unmount() }
 })
