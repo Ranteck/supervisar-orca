@@ -226,7 +226,7 @@ def _fases_git(root, intent_path, rama, trace_id):
 
     res = estado.run([
         "git", "-C", str(root), "log", "--reverse", "--no-merges",
-        "-p", "-U0", "--format=@@@COMMIT %H %aI %s", ref, "--", *rutas_buscar,
+        "-p", "-U0", "--src-prefix=a/", "--dst-prefix=b/", "--format=@@@COMMIT %H %aI %s", ref, "--", *rutas_buscar,
     ])
     if res.returncode != 0:
         raise TrazaError("leer fases git", "git_failed", "no se pudo consultar el historial", trace_id=trace_id)
@@ -388,38 +388,42 @@ def _cargar_telemetria(otel_dir, inicio_ventana, fin_ventana, *, filtrar_ventana
         if dia_archivo is not None and (dia_archivo < dia_ini or dia_archivo > dia_fin):
             continue
         try:
-            archivo = path.open("r", encoding="utf-8")
+            with path.open("r", encoding="utf-8", errors="surrogateescape") as archivo:
+                for linea_raw in archivo:
+                    if not linea_raw.strip():
+                        continue
+                    try:
+                        linea_raw.encode("utf-8")  # falla con los bytes ilegibles que dejó surrogateescape
+                        dato = json.loads(linea_raw)
+                    except ValueError:
+                        lineas_invalidas += 1
+                        continue
+                    if not isinstance(dato, dict):
+                        lineas_invalidas += 1
+                        continue
+                    recurso = dato.get("recurso") if isinstance(dato.get("recurso"), dict) else {}
+                    if dato.get("servicio") == SERVICIO_TRAZA or recurso.get("service.name") == SERVICIO_TRAZA:
+                        continue
+                    raw_fin = dato.get("fin")
+                    raw_ini = dato.get("inicio")
+                    raw_ts = raw_fin or raw_ini or dato.get("recibido")
+                    try:
+                        ts = _parsear_fecha(raw_ts, "telemetria")
+                        if ts is not None:
+                            dato["_ts_inicio"] = ts if raw_ini == raw_ts else _parsear_fecha(raw_ini, "telemetria.inicio")
+                            dato["_ts_fin"] = ts if raw_fin == raw_ts else _parsear_fecha(raw_fin, "telemetria.fin")
+                    except (TrazaError, ValueError, OverflowError):
+                        ts = None
+                    if ts is None:
+                        lineas_invalidas += 1
+                        continue
+                    if filtrar_ventana and (ts < inicio_ventana or ts > fin_ventana):
+                        continue
+                    dato["_ts"] = ts
+                    eventos.append(dato)
         except OSError as error:
             raise TrazaError("leer telemetría", "telemetry_read_failed",
                              f"no se pudo leer {path.name}") from error
-        with archivo:
-            for linea_raw in archivo:
-                if not linea_raw.strip():
-                    continue
-                try:
-                    dato = json.loads(linea_raw)
-                except ValueError:
-                    lineas_invalidas += 1
-                    continue
-                if not isinstance(dato, dict):
-                    lineas_invalidas += 1
-                    continue
-                recurso = dato.get("recurso") if isinstance(dato.get("recurso"), dict) else {}
-                if dato.get("servicio") == SERVICIO_TRAZA or recurso.get("service.name") == SERVICIO_TRAZA:
-                    continue
-                raw_fin = dato.get("fin")
-                raw_ini = dato.get("inicio")
-                raw_ts = raw_fin or raw_ini or dato.get("recibido")
-                ts = _parsear_fecha(raw_ts, "telemetria")
-                if ts is None:
-                    lineas_invalidas += 1
-                    continue
-                if filtrar_ventana and (ts < inicio_ventana or ts > fin_ventana):
-                    continue
-                dato["_ts"] = ts
-                dato["_ts_inicio"] = ts if raw_ini == raw_ts else _parsear_fecha(raw_ini, "telemetria.inicio")
-                dato["_ts_fin"] = ts if raw_fin == raw_ts else _parsear_fecha(raw_fin, "telemetria.fin")
-                eventos.append(dato)
     return eventos, lineas_invalidas
 
 
@@ -1025,7 +1029,8 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
     if cierre_msg is None:
         for msg in reversed(sup_messages):
             kind, _, val = msg["subject"].partition(": ")
-            if kind == "cierre" and val == intent_path and msg["from_handle"] in {m["from_handle"] for m, _ in altas_run}:
+            if (kind == "cierre" and val == intent_path and msg["from_handle"] in {m["from_handle"] for m, _ in altas_run}
+                    and estado.order(msg) > estado.order(alta_principal)):
                 cierre_msg = msg
                 break
 
