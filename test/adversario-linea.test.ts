@@ -599,3 +599,13 @@ test('a title with emoji is cut at 500 without leaving half a character', () =>
     assert.equal(await read('a'.repeat(499) + '🚰'), 'a'.repeat(499))
     assert.equal(await read('🚰'.repeat(300)), '🚰'.repeat(250))
   }))
+
+test('an error of a repo: project, an Orca id without names or paths, can be located in the log', () => {
+  const id = 'repo:00000000-0000-4000-8000-00000000000a'
+  return withRounds([{ id, name: 'CANARY_NAME' }], async (env, round) => {
+    await round({ recientes: { [env.projectDirs[0].path]: { exit: 1 } }, detalles: {} })
+    const errors = env.logs[0].errors as Record<string, unknown>[]
+    assert.equal(errors[0].project, id)
+    assert.equal(env.rawLogs.join('\n').includes('CANARY_NAME'), false)
+  })
+})
