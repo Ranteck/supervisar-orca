@@ -4631,3 +4631,18 @@ test('a tab notice beside a "te toca" row replaces the empty state and stays out
     check()
   } finally { ui.unmount() }
 })
+
+test('a failed project beside a folded one with only a tab notice keeps the quiet box and claims nothing', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({ projects: [
+    { ...empty, avisos_pestana: tabNotices.slice(0, 1), en_espera: [{ run: 'run_wait', intent: 'intent/exportar/intent.md', waiting: 'No avisó qué espera' }] },
+    { ...empty, id: 'rota', name: 'Rota', error: 'No se pudo leer' }
+  ], incomplete: false, complete: true }) } }) })
+  try {
+    await ui.toggle({ type: 'Collapsible', label: 'Vacío · 1' })
+    assert.equal(ui.find({ type: 'EmptyState' }), null)
+    assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
+    assert.ok(ui.find({ type: 'Text', text: '1 plegada' }))
+    assert.ok(ui.find({ type: 'Callout', text: /Rota · No se pudo leer/ }))
+    assert.ok(ui.find({ type: 'Heading', text: 'Trabajos quietos' }))
+  } finally { ui.unmount() }
+})

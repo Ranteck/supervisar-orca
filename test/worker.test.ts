@@ -5290,3 +5290,36 @@ test('a panel reply that stays unread warns about it and takes its waiting row a
     } finally { ui.unmount() }
   })
 })
+
+test('a read already under way when the reply goes out does not bring the waiting row back', async () => {
+  await withWaiting({ conflicts: [], en_espera: [waitingRow('run_wait', alphaAsked.msg_id)] }, async (env, worker) => {
+    await worker.request('pendientes')
+    const hold = join(env.root, 'hold')
+    const held = join(env.root, 'held')
+    // The full read takes the report first and answers only once released.
+    const estado = join(env.root, 'scripts/estado')
+    writeFileSync(estado, readFileSync(estado, 'utf8').replace('print(pathlib.Path("estado.json").read_text())', `import time
+report = pathlib.Path("estado.json").read_text()
+if args == ["--json"] and os.path.exists(${JSON.stringify(hold)}):
+    pathlib.Path(${JSON.stringify(held)}).touch()
+    while os.path.exists(${JSON.stringify(hold)}): time.sleep(0.02)
+print(report)`))
+    writeFileSync(hold, '')
+    const later = performance.now() + 61_000
+    const clock = mock.method(performance, 'now', () => later)
+    const reread = worker.request('pendientes', { refresh: true })
+    try {
+      const limit = Date.now() + 20_000
+      while (!existsSync(held) && Date.now() < limit) await new Promise(resolve => setImmediate(resolve))
+      assert.ok(existsSync(held), 'the reread is waiting on its report')
+      assert.deepEqual(await worker.request('responder', { project: 'alpha', msg_id: alphaAsked.msg_id, action: 'reply', body: 'a) CSV' }), { ok: true })
+    } finally {
+      rmSync(hold, { force: true })
+      clock.mock.restore()
+    }
+    for (const view of [await reread, await worker.request('pendientes')]) {
+      assert.deepEqual(view.projects[0].questions, [])
+      assert.deepEqual(view.projects[0].en_espera, [])
+    }
+  })
+})
