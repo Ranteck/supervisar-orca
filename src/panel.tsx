@@ -756,7 +756,7 @@ function ChannelSettings({ channels, bot, entries }: { channels: ChannelsView; b
   </Card>
 }
 
-// Rows use xs, also in the quiet groups: Orca draws a Collapsible title at 14 px, the same as sm, and it cannot be enlarged.
+// The question or notice is sm and the rest of a row xs; quiet groups stay xs, under their 14 px Collapsible titles.
 function RowAge({ at }: { at: number }) {
   return <Text size="xs"><RelativeTime at={at} format="duration" tone={isOld(at) ? 'warning' : undefined} /></Text>
 }
@@ -764,9 +764,9 @@ function RowAge({ at }: { at: number }) {
 function QuestionRow({ entry }: { entry: Entry }) {
   const { item, conflict, id } = entry
   const at = Date.parse(item.created_at)
-  return <ListItem current={read(lastOpened) === id} onPress={() => go(id)}>
-    <Box gap="xs" grow minWidth={0}>
-      <Text size="xs">{title(item.question, 90)}</Text>
+  return <ListItem icon="agent" current={read(lastOpened) === id} onPress={() => go(id)}>
+    <Box gap="xs" paddingY="xs" grow minWidth={0}>
+      <Text size="sm">{title(item.question, 90)}</Text>
       <Box direction="row" align="center" gap="xs" minWidth={0}>
         <Box grow minWidth={0}>
           <Text muted size="xs" truncate>{item.orchestrator.replace(/^orq-/, '')}</Text>
@@ -798,11 +798,11 @@ function TabNoticeRow({ item }: { item: TabNotice }) {
     const message = await focusTerminal(item.terminal, key)
     if (message) update(tabNoticeErrors, previous => ({ ...previous, [key]: message }))
   }
-  return <ListItem onPress={focus}>
-    <Box gap="xs" grow minWidth={0}>
+  return <ListItem icon="terminal" onPress={focus}>
+    <Box gap="xs" paddingY="xs" grow minWidth={0}>
       <Box direction="row" align="center" gap="xs" minWidth={0}>
+        <Box grow minWidth={0}><Text size="sm">{tabNoticeText[item.kind]}</Text></Box>
         <Box shrink={false}><Badge tone="warning">?</Badge></Box>
-        <Box grow minWidth={0}><Text size="xs">{tabNoticeText[item.kind]}</Text></Box>
       </Box>
       <Box direction="row" align="center" gap="xs" minWidth={0}>
         <Box grow minWidth={0}>
@@ -896,7 +896,7 @@ function FallenRow({ project, item, hint }: { project: ProjectView; item: PanelF
   return <ListItem
     disabled={Boolean(blocked)}
     onPress={blocked ? undefined : () => void reopenFallen(project, item)}>
-    <Box gap="xs" grow minWidth={0}>
+    <Box gap="xs" paddingY="xs" grow minWidth={0}>
       <Text size="xs" weight="medium">{name}</Text>
       <TurnLine turn={item.te_toca} since={item.waiting_at} />
       {item.waiting && <Text size="xs">{item.waiting}</Text>}
@@ -1215,6 +1215,7 @@ export default function Panel() {
   if (lineFila) return <LineDetail fila={lineFila} showProject={lineProjectCount() > 1} pending={snapshot ? count : 0} />
   const hidden = entries.length - expanded.length + hiddenNotices
   const failed = projects.filter(project => project.error)
+  const shownGroups = groups.filter(group => group.entries.length + tabNoticesOf(group.project).length > 0)
   // A provisional read is incomplete too; if Orca also truncated it, the recheck shows that.
   const truncated = Boolean(snapshot?.incomplete && !snapshot.checking)
   const partial = truncated || failed.length > 0
@@ -1244,6 +1245,7 @@ export default function Panel() {
       {channels && <Text muted size="xs">{channelLine(channels)}</Text>}
       {channels && read(settingsOpen) && <ChannelSettings channels={channels} bot={snapshot?.bot} entries={entries} />}
     </Stack>
+    <Separator />
     {!snapshot && read(loading) && <Spinner label="Leyendo proyectos" />}
     {read(error) && <Callout tone="danger" title="No se pudo actualizar">
       <Stack gap="xs">
@@ -1267,26 +1269,36 @@ export default function Panel() {
     {snapshot && total === 0 && !partial && !snapshot.checking && !read(error) && (hasTurnBelow
       ? <EmptyState icon="bell" title="Te toca algo más abajo" description="Abrí los grupos que dicen «te toca»." />
       : <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />)}
-    {groups.filter(group => group.entries.length + tabNoticesOf(group.project).length > 0).map(({ project, entries }) => {
-      const open = !folded.includes(project.id)
-      return <Collapsible key={project.id} title={`${project.name} · ${tabNoticesOf(project).length + entries.length}`} open={open}
-        onChange={expanded => setProjectExpanded(project.id, expanded)}>
-        {open && <List label={project.name}>
-          {tabNoticesOf(project).map(item => <TabNoticeRow key={tabNoticeKey(item)} item={item} />)}
-          {entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}
-        </List>}
-      </Collapsible>
-    })}
+    {shownGroups.length > 0 && <Stack gap="lg">
+      {shownGroups.map(({ project, entries }) => {
+        const open = !folded.includes(project.id)
+        // Orca does not break long words, so an unbroken run would be drawn over the fold button.
+        const label = project.name.replace(/[^\s-]{25,}/g, run => `${safeSlice(run, 23)}…`)
+        return <Stack key={project.id} gap="xs">
+          <Row justify="between" align="center">
+            <Box grow minWidth={0}>
+              <Heading level={3}>{`${label} · ${tabNoticesOf(project).length + entries.length}`}</Heading>
+            </Box>
+            <IconButton icon={open ? 'collapse' : 'expand'} size="sm" variant="ghost"
+              label={`${open ? 'Plegar' : 'Desplegar'} ${project.name}`} onPress={() => setProjectExpanded(project.id, !open)} />
+          </Row>
+          {open && <List label={project.name}>
+            {tabNoticesOf(project).map(item => <TabNoticeRow key={tabNoticeKey(item)} item={item} />)}
+            {entries.map(entry => <QuestionRow key={entry.id} entry={entry} />)}
+          </List>}
+        </Stack>
+      })}
+    </Stack>}
     {/* muted: card is the panel's own color in many themes. Under about 340 px, paddingX="md" cuts «te toca N» in Dormida. */}
     {[waiting, fallen, suspended, dormant].some(rows => rows.length > 0) &&
     <Box background="muted" border radius="md" paddingX="md" paddingY="lg" gap="md">
-      <Heading level={1}>Trabajos quietos</Heading>
+      <Heading level={3}>Trabajos quietos</Heading>
       {waiting.length > 0 && <Collapsible title={marked('En espera', waiting)}
         open={read(waitingOpen)} onChange={open => { set(notice, null); set(waitingOpen, open) }}>
         {read(waitingOpen) && <List label="Trabajos en espera">
           {waiting.map(({ project, item }) =>
             <ListItem key={fallenKey(project.id, item.run)}>
-              <Box gap="xs" grow minWidth={0}>
+              <Box gap="xs" paddingY="xs" grow minWidth={0}>
                 <Text size="xs" weight="medium">{fallenName(project, item)}</Text>
                 <TurnLine turn={item.te_toca} />
                 <Text size="xs">{item.waiting}</Text>

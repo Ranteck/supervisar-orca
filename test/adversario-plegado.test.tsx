@@ -1,4 +1,5 @@
 import { channelFixture } from './channel-fixture'
+import { projectOpen, toggleProject } from './project-fixture'
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from '../src/panel'
 import type { Conflict, ProjectView, Question, ReplyInput, Snapshot } from '../src/protocol'
@@ -114,10 +115,10 @@ test('REQ-1 REQ-3 REQ-4: handles corrupt, non-array, non-string, duplicate, and 
   for (const corrupt of ['alpha', 123, null, { alpha: true }]) {
     const ui = await mount(panel, { host, persisted: { plugin: { foldedProjects: corrupt } } })
     try {
-      assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 1' })?.props.open, true)
-      assert.equal(ui.find({ type: 'Collapsible', label: 'beta · 1' })?.props.open, true)
+      assert.equal(projectOpen(ui, 'alpha', 1), true)
+      assert.equal(projectOpen(ui, 'beta', 1), true)
       assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 2' }))
-      await ui.toggle({ type: 'Collapsible', label: 'alpha · 1' })
+      await toggleProject(ui, 'alpha')
       assert.deepEqual(ui.persisted.plugin.foldedProjects, ['alpha'])
     } finally {
       ui.unmount()
@@ -129,13 +130,13 @@ test('REQ-1 REQ-3 REQ-4: handles corrupt, non-array, non-string, duplicate, and 
     persisted: { plugin: { foldedProjects: ['alpha', 42, null, { id: 'beta' }, 'fantasma', 'alpha'] } }
   })
   try {
-    assert.equal(uiMixed.find({ type: 'Collapsible', label: 'alpha · 1' })?.props.open, false)
-    assert.equal(uiMixed.find({ type: 'Collapsible', label: 'beta · 1' })?.props.open, true)
+    assert.equal(projectOpen(uiMixed, 'alpha', 1), false)
+    assert.equal(projectOpen(uiMixed, 'beta', 1), true)
     assert.ok(uiMixed.find({ type: 'Heading', text: 'Te necesita 1' }))
 
     // Unfolding alpha removes all duplicate entries of 'alpha'.
-    await uiMixed.toggle({ type: 'Collapsible', label: 'alpha · 1' })
-    assert.equal(uiMixed.find({ type: 'Collapsible', label: 'alpha · 1' })?.props.open, true)
+    await toggleProject(uiMixed, 'alpha')
+    assert.equal(projectOpen(uiMixed, 'alpha', 1), true)
     assert.ok(uiMixed.find({ type: 'Heading', text: 'Te necesitan 2' }))
     assert.equal((uiMixed.persisted.plugin.foldedProjects as string[]).includes('alpha'), false)
   } finally {
@@ -157,14 +158,14 @@ test('REQ-3 REQ-4 REQ-5: folded project keeps its fold state across disappear, r
     persisted: { plugin: { foldedProjects: ['alpha'] } }
   })
   try {
-    assert.equal(ui.find({ type: 'Collapsible', label: 'alfa · 1' })?.props.open, false)
+    assert.equal(projectOpen(ui, 'alfa', 1), false)
 
     // Alpha disappears completely; beta is folded while alpha is gone.
     projects = [makeProject('beta', { name: 'beta', questions: [betaQ] })]
     await ui.post('pendientes.changed', { ok: true })
-    assert.equal(ui.find({ type: 'Collapsible', label: /^alfa/ }), null)
-    await ui.toggle({ type: 'Collapsible', label: 'beta · 1' })
-    assert.equal(ui.find({ type: 'Collapsible', label: 'beta · 1' })?.props.open, false)
+    assert.equal(ui.find({ type: 'Heading', text: /^alfa/ }), null)
+    await toggleProject(ui, 'beta')
+    assert.equal(projectOpen(ui, 'beta', 1), false)
 
     // Alpha returns with the same id, a new name, and a new question: stays folded.
     projects = [
@@ -172,7 +173,7 @@ test('REQ-3 REQ-4 REQ-5: folded project keeps its fold state across disappear, r
       makeProject('beta', { name: 'beta', questions: [betaQ] })
     ]
     await ui.post('pendientes.changed', { ok: true })
-    assert.equal(ui.find({ type: 'Collapsible', label: 'alfa-renombrado · 1' })?.props.open, false)
+    assert.equal(projectOpen(ui, 'alfa-renombrado', 1), false)
     assert.equal(ui.find({ type: 'ListItem', text: /¿Alpha nueva\?/ }), null)
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
 
@@ -182,7 +183,7 @@ test('REQ-3 REQ-4 REQ-5: folded project keeps its fold state across disappear, r
       makeProject('beta', { name: 'beta', questions: [betaQ] })
     ]
     await ui.post('pendientes.changed', { ok: true })
-    assert.equal(ui.find({ type: 'Collapsible', label: 'alfa-renombrado · 1' })?.props.open, true)
+    assert.equal(projectOpen(ui, 'alfa-renombrado', 1), true)
     assert.ok(ui.find({ type: 'ListItem', text: /¿Alpha nueva\?/ }))
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesita 1' }))
   } finally {
@@ -229,7 +230,7 @@ test('REQ-1 REQ-2 REQ-6 REQ-7: conflicts in folded groups count in group header,
   })
   try {
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 2' }))
-    assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 2' })?.props.open, false)
+    assert.equal(projectOpen(ui, 'alpha', 2), false)
     assert.equal(ui.find({ type: 'Collapsible', label: 'Cerrada, no sigue sola · 1' })?.props.open, false)
     assert.equal(ui.find({ type: 'ListItem', text: /¿Alpha conflicto\?/ }), null)
 
@@ -242,10 +243,10 @@ test('REQ-1 REQ-2 REQ-6 REQ-7: conflicts in folded groups count in group header,
     await ui.press(confirmResolvedSel)
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
     assert.equal(ui.find({ type: 'EmptyState' }), null)
-    assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 2' })?.props.open, false)
+    assert.equal(projectOpen(ui, 'alpha', 2), false)
     assert.equal(ui.find({ type: 'Callout', text: /Ahora:/ }), null)
 
-    await ui.toggle({ type: 'Collapsible', label: 'alpha · 2' })
+    await toggleProject(ui, 'alpha')
     assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 2' }))
     assert.ok(ui.find({ type: 'ListItem', text: /¿Alpha pregunta\?/ }))
     assert.ok(ui.find({ type: 'ListItem', text: /¿Alpha conflicto\?/ }))
@@ -345,16 +346,16 @@ test('REQ-6 REQ-8: with all projects folded, BotPending retries and opens questi
   try {
     assert.ok(ui.find({ type: 'Heading', text: 'Preguntas pendientes' }))
     assert.equal(ui.find({ type: 'EmptyState' }), null)
-    assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 1' })?.props.open, false)
+    assert.equal(projectOpen(ui, 'alpha', 1), false)
     assert.equal(ui.findAll({ type: 'ListItem', text: /¿Retomamos el deploy\?/ }).length, 1)
 
     await ui.press({ type: 'Button', text: 'Reintentar' })
     assert.deepEqual(retryCalls, [{ retry: alphaQ.msg_id }])
-    assert.equal(ui.find({ type: 'Collapsible', label: 'alpha · 1' })?.props.open, false)
+    assert.equal(projectOpen(ui, 'alpha', 1), false)
 
     const callsBeforeToggle = [...host.calls]
-    await ui.toggle({ type: 'Collapsible', label: 'alpha · 1' })
-    await ui.toggle({ type: 'Collapsible', label: 'alpha · 1' })
+    await toggleProject(ui, 'alpha')
+    await toggleProject(ui, 'alpha')
     assert.deepEqual(host.calls, callsBeforeToggle)
   } finally {
     ui.unmount()
