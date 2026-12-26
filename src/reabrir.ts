@@ -3,6 +3,7 @@ import { basename } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { directoryExists, identifier, quote, record, reopenBlocked, runProcess, SourceError, unsafeReopen } from './fuentes'
 import type { Dormant, Fallen, Snapshot } from './protocol'
+import { until } from './wait'
 
 type Result = { opened: boolean; focused: boolean; notified?: false }
 type Wait = (ms: number) => Promise<void>
@@ -143,12 +144,9 @@ async function resume(orca: OrcaWorkerApi, wait: Wait, terminalId: string, messa
     ;({ focused } = await orca.host.call('terminal.focus', { terminalId }))
     if (!focused) return failed('not_focused')
     operation = 'workspace.readContext'
-    for (let attempt = 0; ; attempt++) {
-      const context = await orca.host.call('workspace.readContext', {})
-      if (context?.terminals.some(terminal => terminal.id === terminalId)) break
-      if (attempt === 50) return failed('workspace_not_active')
-      await wait(100)
-    }
+    const active = await until(async () =>
+      (await orca.host.call('workspace.readContext', {}))?.terminals.some(terminal => terminal.id === terminalId) ?? false, wait)
+    if (!active) return failed('workspace_not_active')
     // The tab may have started another conversation while the workspace changed.
     operation = 'agents.list'
     const { agents } = await orca.host.call('agents.list', { workspaceId })

@@ -3,6 +3,7 @@ import { atom, Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Field
   Switch, Text, Toolbar, update } from 'orca'
 import type { PanelContext, PluginRequests, Tone } from 'orca'
 import type { BotStatus, Channel, ChannelsInput, ChannelsView, Conflict, ProjectView, Question, Reason, ReplyInput, Snapshot, TabNotice } from './protocol'
+import { until } from './wait'
 
 type PanelQuestion = Question & { recommended?: number | null; options_text?: string }
 type PanelFallen = ProjectView['caidos'][number] & { questions?: Question[] }
@@ -182,6 +183,11 @@ async function refresh(signal: AbortSignal, requested = false) {
         }
         return changed ? next : previous
       })
+      // A tab notice that leaves takes its hint: if it comes back, nobody tapped it. Not `since`,
+      // which estado sets to the time of the reading when Orca gives none.
+      const listed = (reading: Snapshot | null) => reading?.projects.some(project =>
+        project.avisos_pestana?.some(item => tabNoticeKey(item) === jumpRow))
+      if (listed(read(view)) && !listed(snapshot)) touch()
       set(view, snapshot)
       set(error, '')
       set(readAt, Date.now())
@@ -218,6 +224,7 @@ export function setup({ signal, subscriptions }: PanelContext) {
 
 // Changing questions ends the previous notice and any pending "Ya resuelta" confirmation.
 function go(id: string | null, auto = false) {
+  touch()
   set(notice, null)
   set(confirming, null)
   set(autoAdvancedAt, auto ? Date.now() : 0)
@@ -260,6 +267,12 @@ function goToReplacement(id: string) {
 }
 
 function changeForm(id: string, patch: ReplyForm) {
+  touch()
+  settleForm(id, patch)
+}
+
+// For what Orca answers later: the person did nothing, so a jump made since keeps its hint.
+function settleForm(id: string, patch: ReplyForm) {
   set(notice, null)
   update(forms, previous => ({ ...previous, [id]: { ...previous[id], ...patch } }))
 }
@@ -304,7 +317,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     if (early?.nextEntry) go(early.nextEntry.id, true)
     const result = await plugin.request('responder', input)
     if (!result.ok && 'uncertain' in result) {
-      changeForm(id, {
+      settleForm(id, {
         sending: false,
         source: undefined,
         error: result.message,
@@ -363,7 +376,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     const failureTitle = isTimeout
       ? 'Puede que haya llegado'
       : input.action === 'reply' ? 'No se envió' : 'No se pudo marcar como resuelta'
-    changeForm(id, { sending: false, source: undefined, error: message, errorTitle: failureTitle, uncertain: isTimeout })
+    settleForm(id, { sending: false, source: undefined, error: message, errorTitle: failureTitle, uncertain: isTimeout })
     warnElsewhere(failureTitle, message, isTimeout)
   }
 }
@@ -426,13 +439,64 @@ function splitQuestion(question: string, max = 200): { heading: string; rest: st
 
 const isOld = (at: number) => Date.now() - at > DAY
 
-async function focusTerminal(terminal: string): Promise<string | null> {
+const ELSEWHERE = 'Si no ves la pestaña acá y tenés otra ventana de Orca, buscala ahí.'
+// Orca swaps a workspace atom when this window changes project, so a mark that survives the jump
+// says it did not. The mark is the object itself: what reaches the disk is an empty placeholder.
+export const windowMark = atom<object | null>('windowMark', null, { persist: 'workspace' })
+// The last jump, valid while the window still holds `here`. No `row`: the window followed it.
+const lastJump = atom<{ terminal: string; row: string | null; here: object } | null>(null)
+let touches = 0
+let jumpRow = ''
+
+// Drops the hint, shown or still pending: answering, typing, changing question, another jump, reopening
+// a job and its tab notice leaving. Folding, Actualizar, Cerrar aviso and the channel and bot controls keep it.
+function touch() {
+  if (read(lastJump)?.row) set(lastJump, null)
+  return ++touches
+}
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+
+const forget = (mark: object) => {
+  if (read(windowMark) === mark) set(windowMark, null)
+}
+
+async function follow(terminal: string, row: string, mine: number, mark: object) {
+  await until(() => mine !== touches || read(windowMark) !== mark, sleep)
+  if (mine !== touches) return forget(mark)
+  const here = {}
+  set(lastJump, { terminal, row: read(windowMark) === mark ? row : null, here })
+  set(windowMark, here)
+}
+
+// `row` is where the hint goes. Resolves with the error to show there as soon as Orca answers;
+// the wait for the window goes on behind it.
+async function focusTerminal(terminal: string, row: string): Promise<string | null> {
+  const mine = touch()
+  jumpRow = row
+  const last = read(lastJump)
+  // It followed this same jump and has not changed project since: the tab is on this one.
+  const there = last?.terminal === terminal && !last.row && read(windowMark) === last.here
+  const mark = {}
+  if (!there) set(windowMark, mark)
   try {
     const result = await plugin.request('ir-a-pestana', { terminal })
-    return result.focused ? null : 'No se pudo enfocar la pestaña.'
+    if (!result.focused) {
+      forget(mark)
+      return 'No se pudo enfocar la pestaña.'
+    }
+    if (!there) void follow(terminal, row, mine, mark)
+    return null
   } catch (cause) {
+    forget(mark)
     return cause instanceof Error ? cause.message : 'No se pudo enfocar la pestaña.'
   }
+}
+
+function Elsewhere({ row, size = 'sm' }: { row: string; size?: 'xs' | 'sm' }) {
+  const jump = read(lastJump)
+  if (jump?.row !== row || read(windowMark) !== jump.here) return null
+  return <Text size={size} tone="warning">{ELSEWHERE}</Text>
 }
 
 function Notice({ placement }: { placement?: 'above' | 'below' }) {
@@ -441,9 +505,10 @@ function Notice({ placement }: { placement?: 'above' | 'below' }) {
   if (placement === 'above' && current.below) return null
   if (placement === 'below' && !current.below) return null
   const terminal = current.terminal
+  const noticeRow = 'aviso:' + current.entryId
   async function focus() {
     if (!terminal) return
-    const failed = await focusTerminal(terminal)
+    const failed = await focusTerminal(terminal, noticeRow)
     const latest = read(notice)
     if (latest?.terminal === terminal && latest.entryId === current.entryId && latest.text === current.text) {
       set(notice, { ...latest, tabError: failed ?? undefined })
@@ -455,6 +520,7 @@ function Notice({ placement }: { placement?: 'above' | 'below' }) {
         <Box grow minWidth={0}><Text>{current.text}</Text></Box>
         <IconButton icon="terminal" label="Ir a la pestaña contestada" variant="ghost" onPress={focus} />
       </Box>
+      <Elsewhere row={noticeRow} />
       {current.tabError && <Callout tone="danger" title="No se pudo ir a la pestaña"><Text>{current.tabError}</Text></Callout>}
     </Stack> : <Text>{current.text}</Text>}
   </Callout>
@@ -726,7 +792,7 @@ function TabNoticeRow({ item }: { item: TabNotice }) {
   async function focus() {
     set(notice, null)
     update(tabNoticeErrors, previous => ({ ...previous, [key]: '' }))
-    const message = await focusTerminal(item.terminal)
+    const message = await focusTerminal(item.terminal, key)
     if (message) update(tabNoticeErrors, previous => ({ ...previous, [key]: message }))
   }
   return <ListItem onPress={focus}>
@@ -744,12 +810,14 @@ function TabNoticeRow({ item }: { item: TabNotice }) {
         </Box>
       </Box>
       {failed && <Text size="xs" tone="danger">{failed}</Text>}
+      <Elsewhere row={key} size="xs" />
     </Box>
   </ListItem>
 }
 
 async function reopenFallen(project: ProjectView, item: PanelFallen) {
   if (item.blocked) return
+  touch()
   const key = fallenKey(project.id, item.run)
   if (openingFallen.has(key) || read(fallenStates)[key]?.opening) return
   openingFallen.add(key)
@@ -899,16 +967,19 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
     return respond(entry, { project: project.id, msg_id: item.msg_id, action: 'reply', body }, sendSource)
   }
   const terminal = item.terminal
-  async function focus() {
+  // `row` selects which `Elsewhere` shows the hint.
+  // The header button's hint appears below, above the reply box.
+  async function focus(row: string) {
     if (terminal === null) return
     changeForm(id, { tabError: '' })
-    const failed = await focusTerminal(terminal)
+    const failed = await focusTerminal(terminal, row)
     if (failed) {
       if (read(sent).includes(sentKey(id, entry.conflict))) {
         update(notice, current => current?.entryId === id ? { ...current, tabError: failed } : current)
-      } else changeForm(id, { tabError: failed })
+      } else settleForm(id, { tabError: failed })
     }
   }
+  const uncertainRow = 'incierto:' + id
   const { heading, rest } = splitQuestion(withoutReplacement(item.question), 200)
   const context = item.context.trim()
   const isPath = PATH.test(context)
@@ -940,7 +1011,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
           <RelativeTime at={at} format="long" muted={!isOld(at)} tone={isOld(at) ? 'warning' : undefined} />
         </Text>
         {conflict && <Badge tone="danger">Conflicto</Badge>}
-        <TabButton terminal={terminal} disabled={false} onPress={focus} />
+        <TabButton terminal={terminal} disabled={false} onPress={() => focus(id)} />
       </Row>
       <Separator />
       {context && !isPath && <Box maxHeight={240} scroll="y" shrink={false}>
@@ -1010,7 +1081,8 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
         <Stack gap="xs">
           <Text>{error}</Text>
           {uncertain && <Text>{terminal === null ? 'Volvé a Pendientes y actualizá: si ya no está, no la reenvíes.' : 'Fijate en la pestaña si llegó antes de volver a enviar.'}</Text>}
-          {uncertain && <TabButton terminal={terminal} disabled={false} onPress={focus} />}
+          {uncertain && <TabButton terminal={terminal} disabled={false} onPress={() => focus(uncertainRow)} />}
+          {uncertain && <Elsewhere row={uncertainRow} />}
         </Stack>
       </Callout>}
       {optionError && <Callout tone="danger" title="No se pudo enviar">
@@ -1019,6 +1091,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
       {tabError && <Callout tone="danger" title="No se pudo ir a la pestaña">
         <Text>{tabError}</Text>
       </Callout>}
+      <Elsewhere row={id} />
       <Stack gap="xs">
         <Separator />
         <Box direction="row" align="center" gap="xs">
