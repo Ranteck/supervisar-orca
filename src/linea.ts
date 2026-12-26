@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { loadHostContext, runProcess, SourceError } from './fuentes'
+import { directoryExists, loadHostContext, runProcess, SourceError } from './fuentes'
 import type { Linea, LineaAgente, LineaConsumo, LineaFase, LineaFila, LineaTrabajo } from './protocol'
 
 const refreshInterval = 4 * 60_000
@@ -238,6 +238,18 @@ function cacheKey(projectId: string, run: string): string {
   return JSON.stringify([projectId, run])
 }
 
+function projectDirectoryExists(path: string): boolean {
+  try {
+    return directoryExists(path)
+  } catch (cause) {
+    const underlying = cause instanceof SourceError ? cause.cause : cause
+    const rawCode = underlying instanceof Error && 'code' in underlying ? (underlying as NodeJS.ErrnoException).code : undefined
+    if (rawCode === 'ENOENT' || rawCode === 'ENOTDIR') return false
+    const code = typeof rawCode === 'string' && codePattern.test(rawCode) ? rawCode : errorCodeOf(cause)
+    throw new SourceError('leer carpeta', code, 'No se pudo comprobar la carpeta del proyecto.', underlying)
+  }
+}
+
 export function lineReader(
   orca: OrcaWorkerApi,
   trazaPath: string,
@@ -276,6 +288,7 @@ export function lineReader(
     jobs: number
     updated: number
     skipped: number
+    missing: number
     failed: number
     errors: RoundError[]
   }) => {
@@ -372,6 +385,7 @@ export function lineReader(
       let jobsCount = 0
       let updatedCount = 0
       let skippedCount = 0
+      let missingCount = 0
       let failedCount = 0
 
       try {
@@ -399,6 +413,26 @@ export function lineReader(
         }
 
         await Promise.all(local.map(async project => {
+          let exists: boolean
+          try {
+            exists = projectDirectoryExists(project.path)
+          } catch (cause) {
+            if (signal.aborted) return
+            const code = errorCodeOf(cause)
+            failedCount++
+            failedProjects.push(project.name)
+            errors.push({ scope: 'recientes', code })
+            return
+          }
+          if (!exists) {
+            missingCount++
+            rowsByProject.delete(project.id)
+            for (const key of [...cache.keys()]) {
+              const [projectId] = JSON.parse(key) as [string, string]
+              if (projectId === project.id) cache.delete(key)
+            }
+            return
+          }
           let recientes: RecienteItem[] | undefined
           const outcome = await withSlot(async () => {
             const stdout = await runTraza(['--recientes', '--json'], project.path, signal)
@@ -487,6 +521,7 @@ export function lineReader(
             jobs: jobsCount,
             updated: updatedCount,
             skipped: skippedCount,
+            missing: missingCount,
             failed: failedCount,
             errors
           })
@@ -505,7 +540,7 @@ export function lineReader(
           lastError = cliMissingMessage
           logRefresh({
             id: randomUUID(), outcome: 'error', duration_ms: 0,
-            projects: 0, jobs: 0, updated: 0, skipped: 0, failed: 1,
+            projects: 0, jobs: 0, updated: 0, skipped: 0, missing: 0, failed: 1,
             errors: [{ scope: 'host', code: 'orca_cli_missing' }]
           })
         }

@@ -756,3 +756,109 @@ else:
     env.cleanup()
   }
 })
+
+test('missing project directory is omitted without error and counted in missing', async () => {
+  const env = makeEnv([
+    { id: 'gone', name: 'CANARY_GONE_PROJECT' },
+    { id: 'ok', name: 'huerta' }
+  ])
+  const [goneProj, okProj] = env.projectDirs
+  rmSync(goneProj.path, { recursive: true, force: true })
+  env.setSpec({
+    recientes: { [okProj.path]: { stdout: recientesJson([{ run: 'run_riego', intent: 'intent/riego/intent.md', estado: 'abierto', cerrado: null }]) } },
+    detalles: { 'intent/riego/intent.md': { stdout: trabajoJson({ run: 'run_riego', intent: 'intent/riego/intent.md' }) } }
+  })
+  const reader = lineReader(env.orca, env.trazaPath, env.bin)
+  try {
+    reader.request()
+    await env.waitForEvents(() => env.events.length === 2)
+    const snap = reader.request()
+    assert.equal(snap.error, undefined)
+    assert.equal(snap.filas.length, 1)
+    assert.equal(snap.filas[0].project, 'ok')
+    assert.deepEqual(snap.filas[0].trabajo, baseOpen)
+    assert.equal(env.events.at(-1)?.name, 'linea.changed')
+    assert.deepEqual(env.events.at(-1)?.payload, { ok: true })
+    const refresh = env.logs.find(l => l.event === 'linea.refresh')!
+    assert.ok(refresh)
+    assert.equal(refresh.outcome, 'success')
+    assert.equal(refresh.missing, 1)
+    assert.equal(refresh.failed, 0)
+    assert.equal(env.readCalls().some(c => c.cwd === goneProj.path), false)
+    assert.equal(env.rawLogs.join('\n').includes('CANARY_GONE_PROJECT'), false)
+  } finally {
+    reader.stop()
+    env.cleanup()
+  }
+})
+
+test('project directory that disappears between rounds clears rows and cache, and reads again when it returns', async () => {
+  let fakeNow = Date.parse('2026-03-10T18:00:00Z')
+  const nowMock = mock.method(Date, 'now', () => fakeNow)
+  const env = makeEnv([{ id: 'huerta', name: 'huerta' }])
+  const [proj] = env.projectDirs
+  const reader = lineReader(env.orca, env.trazaPath, env.bin)
+  try {
+    // Round 1: folder exists, closed job is cached.
+    env.setSpec({
+      recientes: { [proj.path]: { stdout: recientesJson([{ run: 'run_riego', intent: 'intent/riego/intent.md', estado: 'terminado', cerrado: '2026-03-10T17:00:00Z' }]) } },
+      detalles: { 'intent/riego/intent.md': { stdout: trabajoJson({ ...baseClosed, run: 'run_riego', intent: 'intent/riego/intent.md', estado: 'terminado' }) } }
+    })
+    reader.request()
+    await env.waitForEvents(() => env.events.length === 2)
+    assert.equal(reader.request().filas.length, 1)
+    assert.equal(env.readCalls().filter(c => !c.args.includes('--recientes')).length, 1)
+
+    // Round 2: folder disappears -> rows and cache cleared, no error, missing: 1.
+    fakeNow += 4 * minute
+    rmSync(proj.path, { recursive: true, force: true })
+    reader.request()
+    await env.waitForEvents(() => env.events.length === 3)
+    const goneSnap = reader.request()
+    assert.equal(goneSnap.error, undefined)
+    assert.deepEqual(goneSnap.filas, [])
+    assert.deepEqual(env.events.at(-1)?.payload, { ok: true })
+    const goneRefresh = env.logs.filter(l => l.event === 'linea.refresh').at(-1)!
+    assert.equal(goneRefresh.outcome, 'success')
+    assert.equal(goneRefresh.missing, 1)
+
+    // Round 3: folder returns -> cache was cleared so even the closed job is read again.
+    fakeNow += 4 * minute
+    mkdirSync(proj.path)
+    reader.request()
+    await env.waitForEvents(() => env.events.length === 5)
+    const backSnap = reader.request()
+    assert.equal(backSnap.error, undefined)
+    assert.equal(backSnap.filas.length, 1)
+    assert.equal(backSnap.filas[0].trabajo?.estado, 'terminado')
+    assert.equal(env.readCalls().filter(c => !c.args.includes('--recientes')).length, 2)
+  } finally {
+    reader.stop()
+    nowMock.mock.restore()
+    env.cleanup()
+  }
+})
+
+test('existing project directory without python3 in PATH is still reported in Linea.error', async () => {
+  const env = makeEnv([{ id: 'huerta', name: 'huerta' }])
+  const prevPath = process.env.PATH
+  process.env.PATH = ''
+  const reader = lineReader(env.orca, env.trazaPath, env.bin)
+  try {
+    reader.request()
+    await env.waitForEvents(() => env.events.length === 1)
+    const snap = reader.request()
+    assert.ok(snap.error?.includes('huerta'))
+    assert.deepEqual(env.events.at(-1)?.payload, { ok: false })
+    const refresh = env.logs.find(l => l.event === 'linea.refresh')!
+    assert.equal(refresh.outcome, 'degraded')
+    assert.equal(refresh.missing, 0)
+    const codes = (refresh.errors as { code: string }[]).map(e => e.code)
+    assert.ok(codes.includes('command_not_found'))
+  } finally {
+    reader.stop()
+    if (prevPath === undefined) delete process.env.PATH
+    else process.env.PATH = prevPath
+    env.cleanup()
+  }
+})
