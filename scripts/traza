@@ -48,8 +48,10 @@ PUERTO_COLECTOR_DEFECTO = 4318
 SERVICIO_TRAZA = "supervisar-traza"
 _CONSULTA_RE = re.compile(r"\b(?:8\.3|8\.4|consulta|arquitect[oa]|fable|astra)\b", re.IGNORECASE)
 _CONCILIO_RE = re.compile(r"(?:concilio|code[- ]review|revisi[oó]n)\b", re.IGNORECASE)
-_ESTADO_ACEPTADO_RE = re.compile(r"^\+.*\bEstado:\s*aceptado\b", re.IGNORECASE)
-_ESTADO_ACEPTADO_PREV_RE = re.compile(r"^-.*\bEstado:\s*aceptado\b", re.IGNORECASE)
+# Solo la cabecera: una línea que menciona el estado no lo acepta ni, al borrarse, lo retira.
+_CABECERA_ACEPTADA = r"(?:Autor:.*· )?Estado:\s*aceptado\b"
+_ESTADO_ACEPTADO_RE = re.compile(r"^\+" + _CABECERA_ACEPTADA, re.IGNORECASE)
+_ESTADO_ACEPTADO_PREV_RE = re.compile(r"^-" + _CABECERA_ACEPTADA, re.IGNORECASE)
 _SLUG_INVALIDO_RE = re.compile(r"[\x00-\x1f\x7f]")
 _LANGFUSE_PLACEHOLDER = "CHANGE_ME"
 
@@ -496,7 +498,7 @@ def _fusionar_intervalos(intervalos):
 
 
 def _particionar_tiempo(t_ini, t_fin, trabajando_ivs, pregunta_ivs, quieto_ivs, estimados=()):
-    """Particiona [t_ini, t_fin] por precedencia: trabajando > pregunta > quieto > sin_causa."""
+    """Particiona [t_ini, t_fin]: trabajo medido > pregunta > quieto > trabajo estimado sin telemetría > sin causa."""
     if t_fin <= t_ini:
         return {
             "total": 0, "trabajando": 0, "pregunta_abierta": 0,
@@ -1514,7 +1516,8 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
             siguiente = next((fecha for fecha in traspasos if fecha > c_dt), t_fin_dt)
         if d_dt and d_dt > siguiente:
             d_dt = None
-        senal = next((fecha for fecha in senales if fecha > c_dt), t_fin_dt)
+        i_senal = bisect_right(senales, c_dt)
+        senal = senales[i_senal] if i_senal < len(senales) else t_fin_dt
         retenido_fin = min(d_dt or senal, senal)
         retenido_s = 0
         if retenido_fin > c_dt:
@@ -1574,6 +1577,8 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
         principal = _consumo_por_intento(evs, p.get("perfil"), p.get("modelo"), modelos_sin_tarifa)
         consumos_intentos = [principal]
         for handle, intento in intento_por_handle.items():
+            if handle == p["handle"]:
+                continue  # sus eventos ya se contaron en el principal
             evs_intento = evs_anteriores.get(handle, [])
             consumos_intentos.append(
                 _consumo_por_intento(evs_intento, intento["agente"], intento["modelo"], modelos_sin_tarifa)
@@ -1646,7 +1651,9 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
     for campo in campos:
         valores = [p["consumo"][campo] for p in participantes if p["consumo"][campo] is not None]
         consumo[campo] = sum(valores) if valores else None
-    consumo["parcial"] = any(p["consumo"]["parcial"] for p in participantes)
+    incompleto = tasks is None or workers is None
+    consumo["parcial"] = (incompleto or lineas_invalidas > 0
+                          or any(p["consumo"]["parcial"] for p in participantes))
     marcas = {marca: sum(marca in p["marcas"] for p in participantes) for marca in ("sin_entregar", "repetido")}
 
     # Agrupar telemetría sin atribuir por (orca.terminal.handle, orca.worktree.id).
@@ -1725,6 +1732,7 @@ def _construir_modelo_traza(slug_entrada, ahora=None):
         "eventos_por_participante": eventos_por_participante,
         "eventos_intentos_anteriores": dict(eventos_intentos_anteriores),
         "lineas_telemetria_invalidas": lineas_invalidas,
+        "incompleto": incompleto,
         "tasks_faltantes": tasks is None,
         "workers_faltantes": workers is None,
     }
@@ -1769,6 +1777,7 @@ def render_json(modelo):
             "aproximado": bool(modelo["tiempos"]["aproximado"]),
         },
         "consumo": _consumo_json(modelo["consumo"]),
+        "incompleto": modelo["incompleto"],
         "marcas": {
             "sin_entregar": modelo["marcas"]["sin_entregar"],
             "repetido": modelo["marcas"]["repetido"],
@@ -2164,9 +2173,10 @@ def construir_otlp_payload(modelo):
     })
 
     for f in modelo["fases"]:
-        if f["inicio"] is None:
+        # Aceptada antes de la primera alta: no tiene tramo, sale con duración cero en su fecha.
+        ini, fin = f["inicio"] or f["fin"], f["fin"]
+        if fin is None:
             continue
-        ini, fin = f["inicio"], f["fin"]
         spans.append({
             "traceId": trace_id,
             "spanId": span_id_para_registro(f"fase:{modelo['run_id']}:{f['id']}"),
