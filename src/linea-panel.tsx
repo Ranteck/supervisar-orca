@@ -12,6 +12,7 @@ const SEGMENTS = [
   { key: 'sin_causa_s', label: 'sin causa', tone: 'muted' }
 ] as const
 
+const INCOMPLETE = 'Orca ya no guarda los workers de este trabajo.'
 const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic']
 
 const AGENT_STATE_LABEL: Record<Exclude<LineaAgente['estado'], null>, string> = {
@@ -117,16 +118,19 @@ function formatTokenSummary(consumo: LineaConsumo): string {
   const total = consumo.entrada === null || consumo.salida === null
     ? 'sin datos'
     : formatTokens(consumo.entrada + consumo.salida)
-  if (consumo.cache === null) {
-    return total === 'sin datos' ? 'sin datos' : `${total} (caché: sin datos)`
-  }
-  return `${total} (${formatTokens(consumo.cache)} de caché)`
+  if (total === 'sin datos' && consumo.cache === null) return 'sin datos'
+  // «parcial» sticks to the last number, never after a «sin datos».
+  const partial = consumo.parcial ? ' · parcial' : ''
+  return consumo.cache === null
+    ? `${total}${partial} (caché: sin datos)`
+    : `${total} (${formatTokens(consumo.cache)} de caché)${partial}`
 }
 
 function formatAgentCost(consumo: LineaConsumo): string {
   const missingTokens = consumo.entrada === null || consumo.salida === null
   if (missingTokens && consumo.costo_usd === null) return 'sin datos'
   const tokens = missingTokens ? 'sin datos' : formatTokens(consumo.entrada! + consumo.salida!)
+  if (consumo.costo_usd === null) return `${tokens}${consumo.parcial ? ' · parcial' : ''} · sin datos`
   return `${tokens} · ${formatCost(consumo)}`
 }
 
@@ -160,7 +164,7 @@ function agentTitle(agente: LineaAgente): string {
     return `${agente.titulo || 'Orquestador'}${agente.estado === 'en curso' ? ' · última sesión' : ''}`
   }
   if (agente.rol === 'consulta') {
-    return `${agente.titulo || 'Consulta'} · sesión entera`
+    return agente.titulo || 'Consulta · sesión entera'
   }
   return agente.titulo || agente.rol.charAt(0).toUpperCase() + agente.rol.slice(1)
 }
@@ -310,7 +314,7 @@ function LineRow({ fila, showProject }: { fila: LineaFila; showProject: boolean 
       </Box>
     </ListItem>
   }
-  const marks = formatMarks(trabajo.marcas)
+  const marks = trabajo.incompleto ? '' : formatMarks(trabajo.marcas)
   return <ListItem onPress={() => openLineDetail(fila)}>
     <Box gap="xs" grow minWidth={0}>
       <Box direction="row" justify="between" align="center" gap="xs" minWidth={0}>
@@ -325,6 +329,7 @@ function LineRow({ fila, showProject }: { fila: LineaFila; showProject: boolean 
         <Box shrink={false}><Text size="xs">{formatCost(trabajo.consumo)}</Text></Box>
       </Box>
       {marks && <Text size="xs" tone="warning">{marks}</Text>}
+      {trabajo.incompleto && <Text size="xs" tone="warning">{INCOMPLETE}</Text>}
       {fila.calculando && <Text muted size="xs">Calculando…</Text>}
       {fila.error && <Text size="xs" tone="warning">{fila.error}</Text>}
     </Box>
@@ -445,6 +450,7 @@ export function LineDetail({ fila, onBack, showProject = false, pending = 0 }: {
       </Stack>
       <Separator />
       <Heading level={2}>{`Agentes · ${trabajo.agentes.length}`}</Heading>
+      {trabajo.incompleto && <Text size="xs" tone="warning">{INCOMPLETE}</Text>}
       <List label="Agentes">
         {trabajo.agentes.map(agente => {
           const isUndelivered = agente.marcas.includes('sin_entregar') || agente.estado === 'sin_entregar'

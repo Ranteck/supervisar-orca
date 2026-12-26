@@ -166,13 +166,16 @@ export type LineaTrabajo = {
   consumo: LineaConsumo
   marcas: { sin_entregar: number; repetido: number }
   agentes: LineaAgente[]
+  // Orca no longer keeps the run's tasks or workers. Absent means false.
+  incompleto?: boolean
 }
 
 export type LineaFila = { project: string; projectName: string; run: string; intent: string; cerrado: string | null
   trabajo?: LineaTrabajo; error?: string; calculando?: true }
 
-// `calculado`: start of the last full round. `error`: the Orca command is missing or a project could not be read (named);
-// the other rows still come. A row with an error keeps its last good `trabajo`, if it had one.
+// `calculado`: start of the last round that could list the projects, even if some failed. `error`: the Orca command is
+// missing, the project list could not be read, or some project could not be read (named).
+// The other rows still come. A row with an error keeps its last good `trabajo`, if it had one.
 export type Linea = { filas: LineaFila[]; calculado: string | null; error?: string }
 
 declare module 'orca' {

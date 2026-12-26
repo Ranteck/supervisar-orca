@@ -11,6 +11,8 @@ const runPattern = /^run_[A-Za-z0-9_-]+$/
 const intentPattern = /^intent\/(?:[^/\x00-\x1f\x7f]+\/)*intent\.md$/
 const traceIdPattern = /^[0-9a-f]{32}$/
 const codePattern = /^[\w-]{1,64}$/
+// traza's operation is a short phrase; no slashes, so never a path.
+const operationPattern = /^[\p{L}\p{N} _.-]{1,64}$/u
 
 const workStates = new Set<LineaTrabajo['estado']>(['abierto', 'terminado', 'abandonado'])
 const phaseNames = new Set<LineaFase['fase']>(['intent', 'spec', 'plan', 'implementación'])
@@ -23,6 +25,8 @@ const agentMarks = new Set<LineaAgente['marcas'][number]>(['sin_entregar', 'repe
 
 const cliMissingMessage = 'Se necesita una versión más nueva de Orca para mostrar la línea de tiempo.'
 const hostFailedMessage = 'No se pudieron leer los proyectos de Orca.'
+const roundFailedMessage = 'No se pudo leer la línea de tiempo.'
+const staleProjectMessage = 'No se pudo actualizar: es la última lectura de este proyecto.'
 
 class ValidationError extends Error {
   constructor(readonly code: 'invalid_json' | 'unsupported_version' | 'detail_mismatch' | 'invalid_output') {
@@ -37,10 +41,19 @@ type RecienteItem = {
   cerrado: string | null
 }
 
+type TrazaFields = { operation?: string; status?: number; request_id?: string }
+
 type RoundError = {
-  scope: 'host' | 'recientes' | 'trabajo'
+  scope: 'host' | 'recientes' | 'trabajo' | 'ronda'
   code: string
   run?: string
+  project?: string
+} & TrazaFields
+
+class TrazaExit extends SourceError {
+  constructor(code: string, readonly fields: TrazaFields) {
+    super('leer línea de tiempo', code, 'traza falló.')
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -98,6 +111,12 @@ function asSafeString(value: unknown, maxLength: number, allowEmpty = false): st
   return value
 }
 
+// A title is free text of a task: clean it rather than reject the whole job. A cut never leaves half a surrogate pair.
+function cleanTitle(value: unknown): string {
+  if (typeof value !== 'string') throw new ValidationError('invalid_output')
+  return value.replace(new RegExp(controlChars, 'g'), ' ').slice(0, 500).replace(/[\ud800-\udbff]$/, '')
+}
+
 function asEnum<T extends string>(value: unknown, allowed: ReadonlySet<T>): T {
   if (typeof value !== 'string' || !allowed.has(value as T)) throw new ValidationError('invalid_output')
   return value as T
@@ -141,7 +160,7 @@ function parseAgente(value: unknown): LineaAgente {
   return {
     id: asSafeString(row.id, 128),
     rol: asEnum(row.rol, agentRoles),
-    titulo: row.titulo === null ? null : asSafeString(row.titulo, 500, true),
+    titulo: row.titulo === null ? null : cleanTitle(row.titulo),
     estado: row.estado === null ? null : asEnum(row.estado, agentStates),
     inicio: row.inicio === null ? null : asIsoDate(row.inicio),
     duracion_s: row.duracion_s === null ? null : asNonNegNumber(row.duracion_s),
@@ -199,25 +218,25 @@ function parseTrabajo(stdout: string, expectedRun: string, expectedIntent: strin
       sin_entregar: asNonNegInt(marcas.sin_entregar),
       repetido: asNonNegInt(marcas.repetido)
     },
-    agentes: asArray(root.agentes).map(parseAgente)
+    agentes: asArray(root.agentes).map(parseAgente),
+    ...(root.incompleto === undefined ? {} : { incompleto: asBool(root.incompleto) })
   }
 }
 
-// Extract only the structured `code` from traza's last JSON stderr line; never propagate free text.
-function trazaErrorCode(stderr: string): string {
-  const lines = stderr.trim().split('\n')
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim()
-    if (!line) continue
-    try {
-      const event = asRecord(JSON.parse(line))
-      if (typeof event.code === 'string' && codePattern.test(event.code)) return event.code
-    } catch {
-      // Ignore non-JSON stderr lines.
-    }
-    break
+// Reads only the last non-empty stderr line, traza's structured event, and keeps bounded fields; never free text.
+function trazaExit(stderr: string): TrazaExit {
+  let event: Record<string, unknown> = {}
+  try {
+    event = asRecord(JSON.parse(stderr.trim().split('\n').at(-1)!))
+  } catch {
+    // Not traza's event: only the generic code is reported.
   }
-  return 'traza_exit'
+  const { code, operation, status, request_id } = event
+  return new TrazaExit(typeof code === 'string' && codePattern.test(code) ? code : 'traza_exit', {
+    ...(typeof operation === 'string' && operationPattern.test(operation) ? { operation } : {}),
+    ...(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
+    ...(typeof request_id === 'string' && codePattern.test(request_id) ? { request_id } : {})
+  })
 }
 
 function errorCodeOf(cause: unknown): string {
@@ -232,6 +251,22 @@ function jobErrorMessage(code: string): string {
   if (code === 'detail_mismatch') return 'Los datos recibidos no corresponden a este trabajo.'
   if (code === 'invalid_json' || code === 'invalid_output') return 'No se pudieron interpretar los datos de este trabajo.'
   return 'No se pudo calcular este trabajo.'
+}
+
+function roundError(scope: RoundError['scope'], cause: unknown, projectId: string, run?: string): RoundError {
+  return {
+    scope,
+    ...(run !== undefined ? { run } : {}),
+    code: errorCodeOf(cause),
+    ...(codePattern.test(projectId) ? { project: projectId } : {}),
+    ...(cause instanceof TrazaExit ? cause.fields : {})
+  }
+}
+
+// Waits for every task before failing, so none keeps running after its round has ended.
+async function settleAll(tasks: Promise<unknown>[]): Promise<void> {
+  const failed = (await Promise.allSettled(tasks)).find(result => result.status === 'rejected')
+  if (failed) throw failed.reason
 }
 
 function cacheKey(projectId: string, run: string): string {
@@ -255,7 +290,8 @@ export function lineReader(
   trazaPath: string,
   cliDirectory: string | null
 ): { request(): Linea; stop(): void } {
-  const cache = new Map<string, LineaTrabajo>()
+  // `estado` and `cerrado` are those of the list the job was calculated with.
+  const cache = new Map<string, { trabajo: LineaTrabajo; estado: RecienteItem['estado']; cerrado: string | null }>()
   const rowsByProject = new Map<string, LineaFila[]>()
   let projectOrder: string[] = []
   let calculado: string | null = null
@@ -315,7 +351,7 @@ export function lineReader(
       signal
     )
     if (result.exitCode !== 0) {
-      throw new SourceError('leer línea de tiempo', trazaErrorCode(result.stderr), 'traza falló.')
+      throw trazaExit(result.stderr)
     }
     return result.stdout
   }
@@ -381,6 +417,7 @@ export function lineReader(
       const errors: RoundError[] = []
       const failedProjects: string[] = []
       let hostFailed = false
+      let unexpected = false
       let projectsCount = 0
       let jobsCount = 0
       let updatedCount = 0
@@ -412,16 +449,20 @@ export function lineReader(
           if (!activeIds.has(projectId)) cache.delete(key)
         }
 
-        await Promise.all(local.map(async project => {
+        await settleAll(local.map(async project => {
+          const readFailed = (cause: unknown) => {
+            failedCount++
+            failedProjects.push(project.name)
+            errors.push(roundError('recientes', cause, project.id))
+            const kept = rowsByProject.get(project.id)
+            if (kept) rowsByProject.set(project.id, kept.map(({ calculando, ...row }) => ({ ...row, error: staleProjectMessage })))
+          }
           let exists: boolean
           try {
             exists = projectDirectoryExists(project.path)
           } catch (cause) {
             if (signal.aborted) return
-            const code = errorCodeOf(cause)
-            failedCount++
-            failedProjects.push(project.name)
-            errors.push({ scope: 'recientes', code })
+            readFailed(cause)
             return
           }
           if (!exists) {
@@ -439,10 +480,7 @@ export function lineReader(
             return parseRecientes(stdout)
           }).catch(cause => {
             if (signal.aborted) return undefined
-            const code = errorCodeOf(cause)
-            failedCount++
-            failedProjects.push(project.name)
-            errors.push({ scope: 'recientes', code })
+            readFailed(cause)
             return undefined
           })
           if (signal.aborted || outcome === undefined) return
@@ -458,27 +496,28 @@ export function lineReader(
           const toFetch: { index: number; item: RecienteItem }[] = []
           const rows: LineaFila[] = recientes.map((item, index) => {
             const saved = cache.get(cacheKey(project.id, item.run))
-            const skip = item.estado !== 'abierto' && saved !== undefined && saved.estado !== 'abierto'
+            const skip = item.estado !== 'abierto' && saved !== undefined && saved.trabajo.estado !== 'abierto' &&
+              saved.estado === item.estado && saved.cerrado === item.cerrado
             if (skip) {
               skippedCount++
-              return { project: project.id, projectName: project.name, run: item.run, intent: item.intent, cerrado: item.cerrado, trabajo: saved }
+              return { project: project.id, projectName: project.name, run: item.run, intent: item.intent, cerrado: item.cerrado, trabajo: saved.trabajo }
             }
             toFetch.push({ index, item })
             if (saved !== undefined) {
-              return { project: project.id, projectName: project.name, run: item.run, intent: item.intent, cerrado: item.cerrado, trabajo: saved }
+              return { project: project.id, projectName: project.name, run: item.run, intent: item.intent, cerrado: item.cerrado, trabajo: saved.trabajo }
             }
             return { project: project.id, projectName: project.name, run: item.run, intent: item.intent, cerrado: item.cerrado, calculando: true }
           })
           rowsByProject.set(project.id, rows)
 
-          await Promise.all(toFetch.map(({ index, item }) =>
+          await settleAll(toFetch.map(({ index, item }) =>
             withSlot(async () => {
               const stdout = await runTraza([item.intent, '--json'], project.path, signal)
               return parseTrabajo(stdout, item.run, item.intent)
             }).then(
               trabajo => {
                 if (signal.aborted || trabajo === undefined) return
-                cache.set(cacheKey(project.id, item.run), trabajo)
+                cache.set(cacheKey(project.id, item.run), { trabajo, estado: item.estado, cerrado: item.cerrado })
                 rows[index] = {
                   project: project.id, projectName: project.name,
                   run: item.run, intent: item.intent, cerrado: item.cerrado, trabajo
@@ -490,12 +529,12 @@ export function lineReader(
                 if (signal.aborted) return
                 const code = errorCodeOf(cause)
                 failedCount++
-                errors.push({ scope: 'trabajo', run: item.run, code })
+                errors.push(roundError('trabajo', cause, project.id, item.run))
                 const saved = cache.get(cacheKey(project.id, item.run))
                 rows[index] = {
                   project: project.id, projectName: project.name,
                   run: item.run, intent: item.intent, cerrado: item.cerrado,
-                  ...(saved !== undefined ? { trabajo: saved } : {}),
+                  ...(saved !== undefined ? { trabajo: saved.trabajo } : {}),
                   error: jobErrorMessage(code)
                 }
                 emitChanged(true)
@@ -503,19 +542,26 @@ export function lineReader(
             )
           ))
         }))
+      } catch {
+        // A bug, not an expected failure: the round is reported as failed and its cause, unbounded text, is not logged.
+        unexpected = true
+        failedCount++
+        errors.push({ scope: 'ronda', code: 'unexpected_error' })
       } finally {
         if (abortController === controller) abortController = undefined
         running = false
         if (!signal.aborted && !stopped) {
-          if (!hostFailed) calculado = roundStartIso
-          lastError = hostFailed
+          if (!hostFailed && !unexpected) calculado = roundStartIso
+          lastError = unexpected
+            ? roundFailedMessage
+            : hostFailed
             ? hostFailedMessage
             : failedProjects.length
               ? 'No se pudo leer la línea de tiempo de: ' + failedProjects.join(', ') + '.'
               : undefined
           logRefresh({
             id,
-            outcome: hostFailed ? 'error' : failedCount > 0 ? 'degraded' : 'success',
+            outcome: hostFailed || unexpected ? 'error' : failedCount > 0 ? 'degraded' : 'success',
             duration_ms: Math.round(Date.now() - roundStartMs),
             projects: projectsCount,
             jobs: jobsCount,
@@ -525,10 +571,18 @@ export function lineReader(
             failed: failedCount,
             errors
           })
-          emitChanged(!hostFailed && failedProjects.length === 0)
+          emitChanged(!hostFailed && !unexpected && failedProjects.length === 0)
         }
       }
-    })()
+    })().catch(() => {
+      // Only publishing the finished round can fail here.
+      lastError = roundFailedMessage
+      logRefresh({
+        id, outcome: 'error', duration_ms: Math.round(Date.now() - roundStartMs),
+        projects: 0, jobs: 0, updated: 0, skipped: 0, missing: 0, failed: 1,
+        errors: [{ scope: 'ronda', code: 'unexpected_error' }]
+      })
+    })
   }
 
   return {

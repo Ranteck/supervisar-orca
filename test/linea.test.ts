@@ -368,7 +368,8 @@ test('rhythm: 4-minute refresh, zero jobs, failed recientes, no overlap on 5-min
     assert.equal(reader.request().filas.length, 1)
     assert.equal(reader.request().error, undefined)
     const callsAfterR4 = env.readCalls().length
-    // Wait: request() above ran immediately after R4 finished (< 4 min elapsed), so it already armed the 4-minute timer!
+    // The request() calls above came less than 4 minutes after the last round started: they started none and armed the
+    // timer for the rest of the interval.
     fakeNow += 3 * minute
     fireDue()
     await delay(30)
@@ -892,5 +893,212 @@ test('a host read failure keeps the calculado of the last completed round', asyn
     reader.stop()
     nowMock.mock.restore()
     env.cleanup()
+  }
+})
+
+const riegoItem = { run: 'run_riego', intent: 'intent/riego/intent.md', estado: 'abierto' as const, cerrado: null }
+const closedItem = { ...riegoItem, estado: 'terminado' as const, cerrado: '2026-03-10T17:00:00Z' }
+const closedDetail = () => trabajoJson({ ...baseClosed, run: 'run_riego', intent: 'intent/riego/intent.md' })
+const staleMessage = 'No se pudo actualizar: es la última lectura de este proyecto.'
+type LoggedError = Record<string, unknown> & { code: string }
+
+// One reader over a fake clock; `round` runs one whole round with the given spec.
+async function withReader(
+  projects: { id: string; name: string }[],
+  body: (ctx: {
+    env: ReturnType<typeof makeEnv>
+    reader: ReturnType<typeof lineReader>
+    round: (spec: FakeSpec) => Promise<Linea>
+    refreshes: () => Record<string, unknown>[]
+  }) => Promise<void>
+) {
+  let fakeNow = Date.parse('2026-03-10T18:00:00Z')
+  const nowMock = mock.method(Date, 'now', () => fakeNow)
+  const env = makeEnv(projects)
+  const reader = lineReader(env.orca, env.trazaPath, env.bin)
+  const refreshes = () => env.logs.filter(log => log.event === 'linea.refresh')
+  const round = async (spec: FakeSpec) => {
+    env.setSpec(spec)
+    const before = refreshes().length
+    reader.request()
+    await env.waitForEvents(() => refreshes().length > before)
+    const snap = reader.request()
+    fakeNow += 4 * minute
+    return snap
+  }
+  try {
+    await body({ env, reader, round, refreshes })
+  } finally {
+    reader.stop()
+    nowMock.mock.restore()
+    env.cleanup()
+  }
+}
+
+const huerta = [{ id: 'huerta', name: 'huerta' }]
+const specFor = (path: string, items: Parameters<typeof recientesJson>[0], detail: FakeEntry): FakeSpec => ({
+  recientes: { [path]: { stdout: recientesJson(items) } },
+  detalles: { 'intent/riego/intent.md': detail }
+})
+
+test('a closed job is recalculated when its state or closing date changed since it was saved', () =>
+  withReader(huerta, async ({ env, round }) => {
+    const path = env.projectDirs[0].path
+    const detailCalls = () => env.readCalls().filter(c => !c.args.includes('--recientes')).length
+    await round(specFor(path, [closedItem], { stdout: closedDetail() }))
+    await round(specFor(path, [closedItem], { stdout: closedDetail() }))
+    assert.equal(detailCalls(), 1)
+    await round(specFor(path, [{ ...closedItem, cerrado: '2026-03-10T17:30:00Z' }], { stdout: closedDetail() }))
+    assert.equal(detailCalls(), 2, 'new closing date')
+    await round(specFor(path, [{ ...closedItem, estado: 'abandonado', cerrado: '2026-03-10T17:30:00Z' }], { stdout: closedDetail() }))
+    assert.equal(detailCalls(), 3, 'new state')
+  }))
+
+test('incompleto is an optional boolean of the job', () =>
+  withReader(huerta, async ({ env, round }) => {
+    const path = env.projectDirs[0].path
+    const read = (extra: Record<string, unknown>) => round(specFor(path, [riegoItem], { stdout: trabajoJson(extra) }))
+    assert.equal((await read({ incompleto: true })).filas[0].trabajo?.incompleto, true)
+    assert.ok(!(await read({})).filas[0].trabajo?.incompleto)
+    const bad = await read({ incompleto: 'si' })
+    assert.equal(bad.filas[0].error, 'No se pudieron interpretar los datos de este trabajo.')
+  }))
+
+test('a task title is cleaned instead of rejecting the job, and a non string one is still rejected', () =>
+  withReader(huerta, async ({ env, round }) => {
+    const path = env.projectDirs[0].path
+    const read = (titulo: unknown) => round(specFor(path, [riegoItem],
+      { stdout: trabajoJson({ agentes: [{ ...baseOpen.agentes[2], titulo: titulo as string }] }) }))
+    const clean = await read('riego\npor\u0007goteo\u2028ya' + 'x'.repeat(600))
+    assert.equal(clean.filas[0].error, undefined)
+    const titulo = clean.filas[0].trabajo!.agentes[0].titulo!
+    assert.equal(titulo.length, 500)
+    assert.ok(titulo.startsWith('riego por goteo yax'), titulo.slice(0, 30))
+    const bad = await read(7)
+    assert.equal(bad.filas[0].error, 'No se pudieron interpretar los datos de este trabajo.')
+  }))
+
+test('rows kept after a failed --recientes say they are the last reading until the next good round', () =>
+  withReader(huerta, async ({ env, round }) => {
+    const path = env.projectDirs[0].path
+    const good = specFor(path, [riegoItem], { stdout: trabajoJson() })
+    await round(good)
+    const failed = await round({ recientes: { [path]: { exit: 1 } }, detalles: {} })
+    assert.equal(failed.filas[0].error, staleMessage)
+    assert.equal((await round(good)).filas[0].error, undefined)
+  }))
+
+test('rows kept after the project folder cannot be checked say they are the last reading', () =>
+  withReader(huerta, async ({ env, round }) => {
+    if (process.getuid?.() === 0) return
+    const project = env.projectDirs[0]
+    const good = specFor(project.path, [riegoItem], { stdout: trabajoJson() })
+    await round(good)
+    const locked = join(env.root, 'locked')
+    mkdirSync(join(locked, 'proj'), { recursive: true })
+    chmodSync(locked, 0o000)
+    project.path = join(locked, 'proj')
+    try {
+      const snap = await round(good)
+      assert.equal(snap.filas[0].error, staleMessage)
+      assert.ok(snap.filas[0].trabajo)
+    } finally {
+      chmodSync(locked, 0o700)
+    }
+  }))
+
+test('an unexpected exception in a round is not published as a success', () =>
+  withReader(huerta, async ({ env, round, refreshes }) => {
+    const post = env.orca.panels.post
+    let fail = true
+    env.orca.panels.post = (name, payload) => {
+      if (fail) {
+        fail = false
+        throw new Error('CANARY_BUG')
+      }
+      post(name, payload)
+    }
+    const snap = await round(specFor(env.projectDirs[0].path, [riegoItem], { stdout: trabajoJson() }))
+    await delay(30)
+    assert.equal(snap.calculado, null)
+    assert.ok(snap.error)
+    assert.equal(refreshes()[0].outcome, 'error')
+    assert.ok((refreshes()[0].errors as LoggedError[]).some(e => e.code === 'unexpected_error'))
+    assert.equal(env.rawLogs.join('\n').includes('CANARY_BUG'), false)
+  }))
+
+test('each error of the log names the project id and the bounded fields traza reported', () =>
+  withReader([{ id: 'p-1', name: 'CANARY_A' }, { id: 'p-2', name: 'CANARY_B' }, { id: 'p-3', name: 'CANARY_C' }],
+    async ({ env, round, refreshes }) => {
+      const [a, b, c] = env.projectDirs
+      c.id = 'CANARY/path'
+      const stderr = (fields: Record<string, unknown>) => ({ exit: 1, stderr: JSON.stringify({ code: 'boom', ...fields }) })
+      await round({
+        recientes: {
+          [a.path]: stderr({ operation: 'leer telemetría', status: 503, request_id: 'req-12ab' }),
+          [b.path]: stderr({ operation: '/home/CANARY', status: 'CANARY', request_id: 'CANARY con espacios' }),
+          [c.path]: stderr({})
+        },
+        detalles: {}
+      })
+      const errors = refreshes()[0].errors as LoggedError[]
+      assert.deepEqual(errors.find(e => e.project === 'p-1'),
+        { scope: 'recientes', code: 'boom', project: 'p-1', operation: 'leer telemetría', status: 503, request_id: 'req-12ab' })
+      assert.deepEqual(errors.find(e => e.project === 'p-2'), { scope: 'recientes', code: 'boom', project: 'p-2' })
+      assert.equal(env.rawLogs.join('\n').includes('CANARY'), false)
+    }))
+
+test('a failed job detail is logged with its project id', () =>
+  withReader(huerta, async ({ env, round, refreshes }) => {
+    await round(specFor(env.projectDirs[0].path, [riegoItem], { exit: 1, stderr: JSON.stringify({ code: 'boom', operation: 'buscar intent' }) }))
+    assert.deepEqual(refreshes()[0].errors,
+      [{ scope: 'trabajo', run: 'run_riego', code: 'boom', project: 'huerta', operation: 'buscar intent' }])
+  }))
+
+test('--recientes with an option as intent, a path escape or a bad run names the project and reads no detail', () =>
+  withReader([{ id: 'a', name: 'uno' }, { id: 'b', name: 'dos' }, { id: 'c', name: 'tres' }], async ({ env, round, refreshes }) => {
+    const [a, b, c] = env.projectDirs
+    const bad = (item: Partial<typeof riegoItem>) => ({ stdout: recientesJson([{ ...riegoItem, ...item }]) })
+    const snap = await round({
+      recientes: {
+        [a.path]: bad({ intent: '--exportar' }),
+        [b.path]: bad({ intent: 'intent/../x/intent.md' }),
+        [c.path]: bad({ run: '--exportar' })
+      },
+      detalles: {}
+    })
+    for (const name of ['uno', 'dos', 'tres']) assert.ok(snap.error?.includes(name), name)
+    assert.deepEqual((refreshes()[0].errors as LoggedError[]).map(e => e.code), Array(3).fill('invalid_output'))
+    assert.equal(env.readCalls().every(call => call.args.includes('--recientes')), true)
+  }))
+
+test('a failed --recientes after a good round keeps the row and its job', () =>
+  withReader(huerta, async ({ env, round }) => {
+    const path = env.projectDirs[0].path
+    await round(specFor(path, [riegoItem], { stdout: trabajoJson() }))
+    const snap = await round({ recientes: { [path]: { exit: 1 } }, detalles: {} })
+    assert.equal(snap.filas.length, 1)
+    assert.deepEqual(snap.filas[0].trabajo, baseOpen)
+  }))
+
+test('each traza process gets 60 s, and the row says when it ran out', async () => {
+  const realSetTimeout = globalThis.setTimeout
+  const limits: number[] = []
+  const timeoutMock = mock.method(globalThis, 'setTimeout', (fn: () => void, ms?: number, ...rest: unknown[]) => {
+    if (ms !== undefined && ms >= 20_000 && ms < 4 * minute) {
+      limits.push(ms)
+      // Only the detail, the second process, is made to expire.
+      if (limits.length === 2) return realSetTimeout(fn, 100)
+    }
+    return realSetTimeout(fn, ms, ...rest)
+  })
+  try {
+    await withReader(huerta, async ({ env, round }) => {
+      const snap = await round(specFor(env.projectDirs[0].path, [riegoItem], { wait_file: 'never.go' }))
+      assert.deepEqual(limits, [60_000, 60_000])
+      assert.equal(snap.filas[0].error, 'El cálculo tardó demasiado y se canceló.')
+    })
+  } finally {
+    timeoutMock.mock.restore()
   }
 })

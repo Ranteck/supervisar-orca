@@ -492,7 +492,7 @@ test('detail marks the working time as approximate, not the total, under a level
   }
 })
 
-test('a null cost says sin datos without parcial', async () => {
+test('a null cost says sin datos, and parcial marks only the token totals', async () => {
   const fila = openRow()
   fila.trabajo!.consumo = { entrada: 1000, cache: 0, salida: 0, costo_usd: null, parcial: true }
   fila.trabajo!.agentes = [{ ...fila.trabajo!.agentes[0], consumo: { ...fila.trabajo!.consumo } }]
@@ -500,8 +500,9 @@ test('a null cost says sin datos without parcial', async () => {
   try {
     const texts = textsOf(ui.tree())
     assert.ok(texts.includes('sin datos'))
-    assert.ok(texts.includes('1 mil · sin datos'), texts.join('\n'))
-    assert.equal(texts.some(text => text.includes('parcial')), false)
+    assert.ok(texts.includes('1 mil (0 de caché) · parcial'), texts.join('\n'))
+    assert.ok(texts.includes('1 mil · parcial · sin datos'), texts.join('\n'))
+    assert.equal(texts.some(text => /sin datos\)? · parcial/.test(text)), false)
   } finally {
     ui.unmount()
   }
@@ -612,5 +613,94 @@ test('long names and titles, two projects and both badges draw without warnings 
     assert.deepEqual(detail.errors, [])
   } finally {
     detail.unmount()
+  }
+})
+
+const oneAgent = (consumo: NonNullable<LineaFila['trabajo']>['consumo']): LineaFila => {
+  const fila = openRow()
+  fila.trabajo!.consumo = { ...consumo }
+  fila.trabajo!.agentes = [{ ...fila.trabajo!.agentes[2], consumo: { ...consumo } }]
+  return fila
+}
+const detailTexts = async (fila: LineaFila) => {
+  const ui = await mount(() => <LineDetail fila={fila} />)
+  try {
+    return textsOf(ui.tree())
+  } finally {
+    ui.unmount()
+  }
+}
+
+test('an incomplete token total says parcial, once per line, and sin datos never does', async () => {
+  const withNumbers = await detailTexts(oneAgent({ entrada: 600, cache: 0, salida: 400, costo_usd: null, parcial: true }))
+  assert.ok(withNumbers.includes('1 mil (0 de caché) · parcial'), withNumbers.join('\n'))
+  assert.ok(withNumbers.includes('1 mil · parcial · sin datos'), withNumbers.join('\n'))
+
+  const priced = await detailTexts(oneAgent({ entrada: 600, cache: null, salida: 400, costo_usd: 1, parcial: true }))
+  assert.ok(priced.includes('1 mil · parcial (caché: sin datos)'), priced.join('\n'))
+  assert.ok(priced.includes('1 mil · USD 1,00 · parcial'), priced.join('\n'))
+
+  const nothing = await detailTexts(oneAgent({ entrada: null, cache: null, salida: null, costo_usd: null, parcial: true }))
+  assert.equal(nothing.some(text => text.includes('parcial')), false, nothing.join('\n'))
+
+  const complete = await detailTexts(oneAgent({ entrada: 600, cache: 0, salida: 400, costo_usd: 1, parcial: false }))
+  assert.equal(complete.some(text => text.includes('parcial')), false)
+})
+
+const lostWorkers = 'Orca ya no guarda los workers de este trabajo.'
+
+test('an incomplete job says so in warning, in its row and above the agents, without the mark counters', async () => {
+  const fila = openRow()
+  fila.trabajo!.incompleto = true
+  const section = await mountSection(() => ({ filas: [fila], calculado: fixture.calculado }))
+  try {
+    await section.toggle(lineGroup())
+    assert.equal(section.find({ type: 'Text', text: lostWorkers })?.props.tone, 'warning')
+    assert.equal(textsOf(section.tree()).some(text => /repetido|sin entregar/.test(text)), false)
+  } finally {
+    section.unmount()
+  }
+  const detail = await mount(() => <LineDetail fila={fila} />)
+  try {
+    assert.equal(detail.find({ type: 'Text', text: lostWorkers })?.props.tone, 'warning')
+    const nodes = drawnNodes(detail.tree())
+    const notice = nodes.findIndex(n => n.type === 'Text' && n.children?.includes(lostWorkers))
+    const list = nodes.findIndex(n => n.type === 'List' && n.props?.label === 'Agentes')
+    assert.ok(notice !== -1 && notice < list)
+    assert.equal(textsOf(detail.tree()).some(text => /\d (repetidos?|sin entregar)/.test(text)), false)
+  } finally {
+    detail.unmount()
+  }
+  const complete = await detailTexts(openRow())
+  assert.equal(complete.includes(lostWorkers), false)
+})
+
+test('sesión entera goes only with an untitled consultation', async () => {
+  const fila = openRow()
+  const consulta = fila.trabajo!.agentes[6]
+  fila.trabajo!.agentes = [{ ...consulta, titulo: 'consulta del caudal' }, { ...consulta, id: 'z2', titulo: null }]
+  const texts = await detailTexts(fila)
+  assert.ok(texts.includes('consulta del caudal'), texts.join('\n'))
+  assert.ok(texts.includes('Consulta · sesión entera'))
+  assert.equal(texts.filter(text => text.includes('sesión entera')).length, 1)
+})
+
+test('the detail of a row kept from an earlier round says it is the last reading', async () => {
+  const message = 'No se pudo actualizar: es la última lectura de este proyecto.'
+  const texts = await detailTexts({ ...openRow(), error: message })
+  assert.ok(texts.includes(message), texts.join('\n'))
+})
+
+test('each of the four times sits in the row of its own label', async () => {
+  const fila = openRow()
+  fila.trabajo!.tiempos = { trabajando_s: 3600, respuesta_s: 120, quieto_s: 180, sin_causa_s: 240, aproximado: false }
+  const ui = await mount(() => <LineDetail fila={fila} />)
+  try {
+    const rows = drawnNodes(ui.tree()).filter(n => n.type === 'Box').map(n => textsOf(n))
+    for (const [label, value] of [['Trabajando', '1 h'], ['Espera respuesta', '2 min'], ['Quieto', '3 min'], ['Sin causa', '4 min']]) {
+      assert.ok(rows.some(texts => texts.length === 2 && texts[0] === label && texts[1] === value), label)
+    }
+  } finally {
+    ui.unmount()
   }
 })

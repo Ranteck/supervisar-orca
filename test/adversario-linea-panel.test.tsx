@@ -60,7 +60,7 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-// ── DEFECT PROBES ────────────────────────────────────────────────────────────
+// ── REGRESSIONS ────────────────────────────────────────────────────────────
 
 test('when the job open in detail disappears from the list, returning and later reappearing does not hijack the view', async () => {
   let currentData = cloneFixture()

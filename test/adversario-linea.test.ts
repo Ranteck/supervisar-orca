@@ -211,7 +211,7 @@ function trabajoJson(overrides: Partial<LineaTrabajo> & Record<string, unknown> 
   return JSON.stringify({ ...structuredClone(baseOpen), ...overrides })
 }
 
-// ── DEFECT PROBES ────────────────────────────────────────────────────────────
+// ── REGRESSIONS ────────────────────────────────────────────────────────────
 
 test('project path that is a regular file is skipped and counted as missing', async () => {
   const root = mkdtempSync(join(tmpdir(), 'supervisar-file-path-'))
@@ -270,6 +270,31 @@ test('host context failure on first round does not advance calculado as a comple
     const snap = reader.request()
     assert.ok(snap.error)
     assert.equal(snap.calculado, null, 'failed host round must not look like a completed round with calculado set')
+  } finally {
+    reader.stop()
+    env.cleanup()
+  }
+})
+
+test('long task title over 500 chars does not reject the entire job as invalid_output', async () => {
+  const env = makeEnv([{ id: 'p1', name: 'uno' }])
+  const p1 = env.projectDirs[0].path
+  const longTitle = 'A'.repeat(550)
+  const trabajo = structuredClone(baseOpen)
+  trabajo.run = 'run_long_title'
+  trabajo.intent = 'intent/long/intent.md'
+  trabajo.agentes[2].titulo = longTitle
+  env.setSpec({
+    recientes: { [p1]: { stdout: recientesJson([{ run: 'run_long_title', intent: 'intent/long/intent.md', estado: 'abierto', cerrado: null }]) } },
+    detalles: { [`${p1}::intent/long/intent.md`]: { stdout: JSON.stringify(trabajo) } }
+  })
+  const reader = lineReader(env.orca, env.trazaPath, env.bin)
+  try {
+    reader.request()
+    await env.waitForEvents(() => env.logs.length === 1)
+    const snap = reader.request()
+    assert.equal(snap.filas[0].error, undefined, `long task title rejected job: ${snap.filas[0].error}`)
+    assert.ok(snap.filas[0].trabajo)
   } finally {
     reader.stop()
     env.cleanup()
