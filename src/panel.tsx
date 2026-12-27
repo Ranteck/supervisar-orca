@@ -1280,8 +1280,8 @@ export default function Panel() {
     {channels && <ChannelWarning channels={channels} />}
     {isBotChannel && read(botError)?.place === 'top' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{read(botError)!.message}</Text></Callout>}
     {snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} isBot={isBotChannel} />}
-    {/* Folded projects still have pending work, so an all-folded queue is not an empty state. */}
     {orphan && <Elsewhere row={orphan} />}
+    {/* Folded projects still have pending work, so an all-folded queue is not an empty state. */}
     {snapshot && total === 0 && !orphan && !partial && !snapshot.checking && !read(error) && (hasTurnBelow
       ? <EmptyState icon="bell" title="Te toca algo más abajo" description="Abrí los grupos que dicen «te toca»." />
       : <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />)}
