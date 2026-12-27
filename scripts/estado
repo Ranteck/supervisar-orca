@@ -826,6 +826,47 @@ def unsent_question(handle, agent):
     return at, None
 
 
+# Lista cerrada: fuera de estas palabras, nada del comando sale de `estado`.
+SHOWN_SUBCOMMANDS = {
+    "git": {"add", "apply", "branch", "checkout", "cherry-pick", "clean", "clone", "commit", "fetch", "merge", "pull",
+            "push", "rebase", "reset", "restore", "revert", "rm", "stash", "switch", "tag", "worktree"},
+    "gh": {"api", "auth", "gist", "issue", "pr", "release", "repo", "run", "secret", "workflow"},
+    "orca": {"automations", "file", "orchestration", "plugin", "repo", "terminal", "worktree"},
+    "claude": {"auth", "install", "mcp", "plugin", "plugins", "purge", "rm", "stop", "update"},
+}
+# Un `cd` inicial tapa el programa; `rtk` lo antepone un hook.
+_COMMAND_LEAD = re.compile(r"""\s*(?:cd[ \t]+(?:"[^"$`\\\n]*"|'[^'\n]*'|[\w./~@+-]+)[ \t]*(?:&&|;)\s*)?(?:rtk[ \t]+(?:bypass[ \t]+)?)?""")
+# Minúsculas, corto y con pocas cifras: una clave pegada en el lugar del programa no pasa.
+_PROGRAM = re.compile(r"(?=[^a-z]*[a-z])(?!(?:sk|pk|rk|glpat|xox[a-z])-)(?!(?:\D*\d){4})[a-z0-9][a-z0-9.+-]{0,19}")
+_NOT_PROGRAMS = {"case", "cd", "export", "for", "if", "until", "while"}
+_TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+TOOL_REQUESTS = {"Edit": "editar un archivo", "Write": "editar un archivo", "NotebookEdit": "editar un archivo",
+                 "Read": "leer un archivo", "WebFetch": "abrir una página web"}
+
+
+def command_request(command):
+    """«correr <programa> [subcomando]»; ante la duda, sin nombrar nada."""
+    if isinstance(command, str):
+        rest = command[_COMMAND_LEAD.match(command).end():]
+        words = rest.split("\n", 1)[0].split()
+        if words and _PROGRAM.fullmatch(words[0]) and words[0] not in _NOT_PROGRAMS:
+            program, subcommand = words[0], words[1:2]
+            if subcommand and subcommand[0] in SHOWN_SUBCOMMANDS.get(program, ()):
+                return f"correr {program} {subcommand[0]}"
+            return f"correr {program}"
+    return "correr un comando"
+
+
+def permission_request(agent):
+    """Lo que completa «Pide permiso para …», o None. No sale de `message`, que trae el comando entero."""
+    tool = agent.get("toolName")
+    if not isinstance(tool, str) or not _TOOL_NAME.fullmatch(tool):
+        return None
+    if tool == "Bash":
+        return command_request(agent.get("toolInput"))
+    return TOOL_REQUESTS.get(tool, f"usar {tool}")
+
+
 def tab_notices(tabs, without_screen, screen):
     """Las pestañas que esperan a Denis, las pantallas ilegibles y el código de un aviso ilegible."""
     rows, unread, file_code = [], set(), None
@@ -850,6 +891,9 @@ def tab_notices(tabs, without_screen, screen):
         # Orca no dice cuándo apareció un cartel: vale su última quietud o, sin ella, la lectura.
         moment = _ahora_utc() if since is None else datetime.fromtimestamp(since, timezone.utc)
         rows.append(dict(terminal=handle, name=name, kind=kind, since=moment.strftime("%Y-%m-%dT%H:%M:%SZ")))
+        pide = permission_request(agent) if kind == "permiso" else None
+        if pide:
+            rows[-1]["pide"] = pide
     return rows, unread, file_code
 
 
@@ -1270,6 +1314,9 @@ def _snapshot(executor, pregunta=None):
     live_handles, terminals, existing_terminals = set(), {}, {}
     temporary = Counter()
     sleeping_handles, panes = set(), {}
+    without_identity = {}
+    # Un Orca viejo no manda `agentIdentity` en ninguna fila: ahí la falta no dice nada.
+    reports_identity = any(row.get("agentIdentity") for row in terminal_rows)
     for row in terminal_rows:
         path = Path(row["worktreePath"]).resolve() if row.get("worktreePath") else None
         title = row.get("title")
@@ -1286,6 +1333,8 @@ def _snapshot(executor, pregunta=None):
                 sleeping_handles.add(row["handle"])
             if isinstance(row.get("tabId"), str) and isinstance(row.get("leafId"), str):
                 panes[f"{row['tabId']}:{row['leafId']}"] = row["handle"]
+                if reports_identity and row.get("ptyId") and not row.get("agentIdentity"):
+                    without_identity[row["handle"]] = f"{row['tabId']}:{row['leafId']}"
             live_handles.add(row["handle"])
             if path:
                 terminals[row["handle"]] = path
@@ -1333,6 +1382,7 @@ def _snapshot(executor, pregunta=None):
     active_paths = {registered[run_id][1] for run_id in registered.keys() - closed.keys()}
     intent_counts = Counter(value[0] for value in registered.values())
     unreadable = set()
+    shells = set()
     screen = cache(read_screen)
     run_items = ([(target_run, registered[target_run])] if need_run_state else []) if pregunta is not None else sorted(registered.items())
     task_lists = {
@@ -1358,16 +1408,29 @@ def _snapshot(executor, pregunta=None):
             excluded_runs.setdefault(run_id, "closed")
         if tasks is None and not paused:
             excluded_runs.setdefault(run_id, "fallen")
+        # Waking a tab changes its handle but not its pane, and it can sleep again without a new alta.
+        tab, pane = terminal, alta.get("sender_pane_key")
+        if tab not in live_handles and isinstance(pane, str):
+            tab = panes.get(pane)
+        # Si Orca no pudo reanudar la conversación, en la pestaña del alta queda una shell. Ante la duda (sin
+        # `agents`, o con un alta más nueva) no se da por caído: retomarlo abriría dos sesiones.
+        shell = (run_id not in excluded_runs and path in paths and tab in without_identity
+                 and terminals.get(tab) == path and latest_alta[run_id] == alta
+                 and tree is not None and isinstance(tree.get("agents"), list)
+                 and not tab_agent(tree, without_identity[tab])
+                 and not any(other != run_id and order(msg) > order(alta)
+                             and (value == intent and folder == path
+                                  or tab in (msg["from_handle"], panes.get(msg.get("sender_pane_key"))))
+                             for other, (value, folder, _, msg) in global_registered.items()))
+        if shell:
+            shells.add(tab)
+            live = has_sessions = False
         progress, status, blocks = task_status(tasks, closed.get(run_id), live, has_sessions)
         effort = "medium" if re.match(r"\d+/\d+", progress) else "high"
         row = dict(run=run_id, intent=intent, msg_id=alta["id"], created_at=alta["created_at"],
                    questions=[], session=session, profile=profile, worktree=str(path), effort=effort,
                    status=tree.get("status") if tree else None)
-        # Waking a tab changes its handle but not its pane, and it can sleep again without a new alta.
-        tab, pane = terminal, alta.get("sender_pane_key")
-        if tab not in live_handles and isinstance(pane, str):
-            tab = panes.get(pane)
-        own_tab = (path in paths and terminals.get(tab) == path and latest_alta[run_id] == alta
+        own_tab = (not shell and path in paths and terminals.get(tab) == path and latest_alta[run_id] == alta
                    # Dos orquestadores despiertos comparten intent y carpeta: el alta nueva solo tapa a la vieja si
                    # salió de su misma pestaña o la vieja duerme.
                    and not any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
@@ -1386,7 +1449,7 @@ def _snapshot(executor, pregunta=None):
             report["dormidas"].append(listed)
         # A paused job without its registered tab is suspended even if other terminals use its folder.
         elif (run_id not in excluded_runs and
-                (open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"
+                (shell or open_status(alta["from_handle"] in live_handles, has_sessions) == "sin sesiones y sin cierre"
                  or paused and alta["from_handle"] not in live_handles)):
             # Legacy handoffs could close without registering the new handle.
             verified_close = intent_counts[intent] == 1 and any(
@@ -1469,7 +1532,7 @@ def _snapshot(executor, pregunta=None):
     report["unarchived_features"] = sorted(set(report["unarchived_features"]))
     unread, orphans = set(), []
     report["questions"], report["conflicts"], report["closed_questions"] = questions(
-        messages, mail, registered, excluded_runs, fallen, senders, live_handles, root.name, supervisor_handle, pregunta,
+        messages, mail, registered, excluded_runs, fallen, senders, live_handles - shells, root.name, supervisor_handle, pregunta,
         unread=unread, orphans=orphans,
     )
     # An orchestrator that woke without a new alta keeps its pane: the watcher needs its current tab.
@@ -1477,7 +1540,8 @@ def _snapshot(executor, pregunta=None):
         if "free_text" in question and question["run"] in registered:
             _, path, _, alta = registered[question["run"]]
             pane = alta.get("sender_pane_key")
-            if alta["from_handle"] not in live_handles and isinstance(pane, str) and terminals.get(panes.get(pane)) == path:
+            if (alta["from_handle"] not in live_handles and isinstance(pane, str) and panes.get(pane) not in shells
+                    and terminals.get(panes.get(pane)) == path):
                 question["terminal"] = panes[pane]
     position = {msg["id"]: index for index, msg in enumerate(messages)}
     handle_panes = {handle: pane for pane, handle in panes.items()}
