@@ -116,7 +116,7 @@ export function ownerChoice(item: BotItem, question: Question, brief: PublishedQ
   const [option] = matches
   if (matches.size > 1) return { eventId, rejected: 'opcion_invalida' }
   if (matches.size === 0 || option === undefined) return { eventId, body: text }
-  const body = singleLine(option)
+  const body = controlChars.test(option) ? singleLine(option) : option
   const optionError = replyBodyError(body)
   return optionError ? { eventId, rejected: optionError } : { eventId, body }
 }

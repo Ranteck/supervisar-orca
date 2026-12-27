@@ -211,6 +211,8 @@ test('normalizes a matched option to one line, preserves exact options, and stil
   for (const [option, expectedResult] of [
     ['a) Dos\nlíneas', { eventId: choice.id, body: 'a) Dos líneas' }],
     ['a) Autorizar', { eventId: choice.id, body: 'a) Autorizar' }],
+    ['a) Dos  espacios', { eventId: choice.id, body: 'a) Dos  espacios' }],
+    ['a) Espacio\u00a0duro', { eventId: choice.id, body: 'a) Espacio\u00a0duro' }],
     ['a) CSV (UTF-8) | plano', { eventId: choice.id, body: 'a) CSV (UTF-8) | plano' }],
     ['a) ' + 'x'.repeat(500), { eventId: choice.id, rejected: 'largo' }]
   ] as const) {
