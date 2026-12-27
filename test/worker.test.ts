@@ -5638,3 +5638,55 @@ test('failed read: tapping the only notice keeps the bar at 1 pregunta with warn
     assert.equal((env.host.callsOf('statusBar.update').at(-1) as { tone: string }).tone, 'warning')
   })
 })
+
+test('REQ-3/REQ-4: tapping a notice and its 3-minute return both post pendientes.changed', async () => {
+  await withTabNotices(async ({ worker, notices, tap, advance, reads }) => {
+    await advance(0)
+    const afterTap = worker.posts.length
+    await tap()
+    assert.deepEqual(worker.posts.slice(afterTap), [{ event: 'pendientes.changed', payload: { ok: true } }])
+    await advance(2.5 * minute)
+    await notices()
+    await advance(0)
+    const readsBefore = reads()
+    const afterDeadline = worker.posts.length
+    await advance(0.5 * minute)
+    assert.equal(reads(), readsBefore)
+    assert.deepEqual(worker.posts.slice(afterDeadline), [{ event: 'pendientes.changed', payload: { ok: true } }])
+  })
+})
+
+test('REQ-3: asking pendientes right after a tap while a read is in flight answers without waiting and marks tocado', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    sourceState(env, { ...fixture.alpha, conflicts: [], caidos: [], suspendidos: [], avisos_pestana: [pided] })
+    await worker.request('pendientes')
+    const hold = join(env.root, 'hold')
+    const held = join(env.root, 'held')
+    const estado = join(env.root, 'scripts/estado')
+    writeFileSync(estado, readFileSync(estado, 'utf8').replace('print(pathlib.Path("estado.json").read_text())', `import time
+report = pathlib.Path("estado.json").read_text()
+if os.path.exists(${JSON.stringify(hold)}):
+    pathlib.Path(${JSON.stringify(held)}).touch()
+    while os.path.exists(${JSON.stringify(hold)}): time.sleep(0.02)
+print(report)`))
+    writeFileSync(hold, '')
+    const later = performance.now() + 61_000
+    const clock = mock.method(performance, 'now', () => later)
+    const reread = worker.request('pendientes', { refresh: true })
+    try {
+      const limit = Date.now() + 20_000
+      while (!existsSync(held) && Date.now() < limit) await new Promise(resolve => setImmediate(resolve))
+      assert.ok(existsSync(held), 'the reread is waiting on its report')
+      await worker.request('ir-a-pestana', { terminal: pided.terminal, since: pided.since })
+      let settled = false
+      const pending = worker.request('pendientes').then(result => { settled = true; return result })
+      const view = await Promise.race([pending, new Promise<undefined>(resolve => realTimeout(() => resolve(undefined), 1_000))])
+      assert.ok(settled && view !== undefined, 'pendientes answered while the read was still held')
+      assert.deepEqual(view.projects[0].avisos_pestana, [touchedPided])
+    } finally {
+      rmSync(hold, { force: true })
+      clock.mock.restore()
+    }
+    await reread
+  }, { results: { 'terminal.focus': { focused: true } } })
+})
