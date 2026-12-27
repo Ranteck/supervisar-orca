@@ -190,7 +190,9 @@ export default function activate(
   let background: Promise<void> | undefined
   let savingBotControl = false
   // Reuse the latest view inside the rate limit. A new worker always rereads Orca.
-  let recent: { view: Snapshot; complete: boolean } | { error: Error } | undefined
+  // A failed read keeps the last good view: the bar still owes a notice whose hiding ran out.
+  type View = { view: Snapshot; complete: boolean }
+  let recent: View | { error: Error; last?: View } | undefined
 
   const cliDirectory = orcaCliDirectory()
   const transport = cliDirectory ? 'process' : 'terminal'
@@ -273,7 +275,7 @@ export default function activate(
       } catch (cause) {
         const known = cause instanceof Error && 'operation' in cause && 'code' in cause
         const error = new Error(known ? cause.message : 'No se pudieron leer los proyectos de Orca.', { cause })
-        recent = { error }
+        recent = { error, last: recent && ('view' in recent ? recent : recent.last) }
         // A recheck that fails inside the window is still owed; after it, no retry loop.
         if (rechecking && early) recheckAt = performance.now() + recheckDelay
         // Without a view there is nothing to count, but a pending read failure still needs the next read.
@@ -344,11 +346,17 @@ export default function activate(
 
   // Sends the latest view to the panel and the bar without reading Orca. Returns the code of a bar failure.
   async function publishNotices() {
-    if (stopped || !recent || !('view' in recent)) return
-    recent = { ...recent, view: visible(recent.view) }
-    orca.panels.post('pendientes.changed', { ok: true })
+    if (stopped || !recent) return
+    let bar: View
+    if ('view' in recent) {
+      recent = bar = { ...recent, view: visible(recent.view) }
+      orca.panels.post('pendientes.changed', { ok: true })
+    } else if (recent.last) {
+      // The panel already has the failure; only the bar is written, as incomplete.
+      bar = { view: visible(recent.last.view), complete: false }
+    } else return
     try {
-      await updateQuestionsStatus(orca, recent.view, recent.complete)
+      await updateQuestionsStatus(orca, bar.view, bar.complete)
     } catch (cause) {
       return toPanelError(cause, 'statusBar.update', 'Orca no pudo actualizar la barra.').logCode
     }
