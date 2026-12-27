@@ -835,7 +835,7 @@ SHOWN_SUBCOMMANDS = {
     "claude": {"auth", "install", "mcp", "plugin", "plugins", "purge", "rm", "stop", "update"},
 }
 # Un `cd` inicial tapa el programa; `rtk` lo antepone un hook.
-_COMMAND_LEAD = re.compile(r"""\s*(?:cd[ \t]+(?:"[^"$`\\\n]*"|'[^'\n]*'|[\w./~@+-]+)[ \t]*(?:&&|;)\s*)?(?:rtk[ \t]+(?:bypass[ \t]+)?)?""")
+_COMMAND_LEAD = re.compile(r"""\s*(?:cd[ \t]+(?:"[^"$`\\\n]*"|'[^'\n]*'|[\w./~@+-]+)[ \t]*(?:&&|;)\s*)?(?:rtk[ \t]+(?:bypass(?:[ \t]+|(?=[ \t]*(?:\n|$))))?)?""")
 # Minúsculas, corto y con pocas cifras: una clave pegada en el lugar del programa no pasa.
 _PROGRAM = re.compile(r"(?=[^a-z]*[a-z])(?!(?:sk|pk|rk|glpat|xox[a-z])-)(?!(?:\D*\d){4})[a-z0-9][a-z0-9.+-]{0,19}")
 _NOT_PROGRAMS = {"case", "cd", "export", "for", "if", "until", "while"}
@@ -1412,19 +1412,21 @@ def _snapshot(executor, pregunta=None):
         tab, pane = terminal, alta.get("sender_pane_key")
         if tab not in live_handles and isinstance(pane, str):
             tab = panes.get(pane)
-        # Si Orca no pudo reanudar la conversación, en la pestaña del alta queda una shell. Ante la duda (sin
-        # `agents`, o con un alta más nueva) no se da por caído: retomarlo abriría dos sesiones.
-        shell = (run_id not in excluded_runs and path in paths and tab in without_identity
-                 and terminals.get(tab) == path and latest_alta[run_id] == alta
-                 and tree is not None and isinstance(tree.get("agents"), list)
-                 and not tab_agent(tree, without_identity[tab])
+        # Si Orca no pudo reanudar la conversación, en la pestaña del alta queda una shell.
+        dead_tab = (path in paths and tab in without_identity and terminals.get(tab) == path
+                    and tree is not None and isinstance(tree.get("agents"), list)
+                    and not tab_agent(tree, without_identity[tab]))
+        if dead_tab:
+            live = False
+        # Ante la duda (sin `agents`, o con un alta más nueva) no se da por caído: retomarlo abriría dos sesiones.
+        shell = (dead_tab and run_id not in excluded_runs and latest_alta[run_id] == alta
                  and not any(other != run_id and order(msg) > order(alta)
                              and (value == intent and folder == path
                                   or tab in (msg["from_handle"], panes.get(msg.get("sender_pane_key"))))
                              for other, (value, folder, _, msg) in global_registered.items()))
         if shell:
             shells.add(tab)
-            live = has_sessions = False
+            has_sessions = False
         progress, status, blocks = task_status(tasks, closed.get(run_id), live, has_sessions)
         effort = "medium" if re.match(r"\d+/\d+", progress) else "high"
         row = dict(run=run_id, intent=intent, msg_id=alta["id"], created_at=alta["created_at"],
