@@ -118,7 +118,7 @@ def read_project(root, marker):
                     for item in report["en_espera"]
                 ]} if "en_espera" in report else {}),
                 **({"avisos_pestana": [
-                    {field: item[field] for field in ("terminal", "name", "kind", "since") if field in item}
+                    {field: item[field] for field in ("terminal", "name", "kind", "since", "pide") if field in item}
                     if isinstance(item, dict) else None
                     for item in report["avisos_pestana"]
                 ]} if "avisos_pestana" in report else {}),
@@ -738,7 +738,10 @@ function tabNotice(row: Record<string, unknown>): TabNotice {
   const since = string(row.since)
   if ((kind !== 'permiso' && kind !== 'auto_mode' && kind !== 'sin_mandar') ||
       !/^(sup|orq)-[^\x00-\x1f\x7f]+$/.test(name) || !Number.isFinite(Date.parse(since))) throw new TypeError('avisos_pestana')
-  return { terminal: identifier(row.terminal, /^term_/), name, kind, since }
+  // A bad `pide` costs only itself: the notice still has its plain text.
+  const pide = kind === 'permiso' && typeof row.pide === 'string' && row.pide.trim() && [...row.pide].length <= 80 &&
+    !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(row.pide) ? row.pide : undefined
+  return { terminal: identifier(row.terminal, /^term_/), name, kind, since, ...(pide && { pide }) }
 }
 
 function parseReport(data: Record<string, unknown>, onDiscard?: (code: string) => void): Report {

@@ -138,7 +138,7 @@ async function preflightTarget(
 export function updateQuestionsStatus(orca: OrcaWorkerApi, view: Source['view'], complete: boolean) {
   // Fallen orchestrators have their own list and do not affect the badge.
   const count = view.projects.reduce((sum, project) => sum + project.questions.length + project.conflicts.length +
-    (project.avisos_pestana?.length ?? 0), 0)
+    (project.avisos_pestana?.filter(item => !item.tocado).length ?? 0), 0)
   return orca.host.call('statusBar.update', {
     id: 'preguntas', text: count === 1 ? '1 pregunta' : count + ' preguntas',
     visible: count > 0, tone: complete ? 'neutral' : 'warning'
@@ -230,7 +230,9 @@ async function notifyFailedReads(
 
 export async function vigilar(
   orca: OrcaWorkerApi, source: Source, own: Set<string>,
-  current: (terminal: string) => boolean, id: string
+  current: (terminal: string) => boolean, id: string,
+  // What the bar counts, taken when it is written: a notice may be tapped while this runs.
+  shown = (view: Source['view']) => view
 ): Promise<number | undefined> {
   const { view, settings, watched, projects, mail, complete } = source
   const dryRun = settings.dryRun !== false
@@ -243,7 +245,7 @@ export async function vigilar(
   try {
     // A provisional read hides live tabs: only the badge and the failure count move; the recheck is scheduled.
     if (view.checking) {
-      await updateQuestionsStatus(orca, view, complete)
+      await updateQuestionsStatus(orca, shown(view), complete)
       return retryHeartbeat()
     }
     // Its own catch: a failed notice must not stop the other conditions.
@@ -255,7 +257,7 @@ export async function vigilar(
         : { operation: 'avisar lecturas fallidas', code: 'host_call_failed' })
     }
     operation = 'statusBar.update'
-    await updateQuestionsStatus(orca, view, complete)
+    await updateQuestionsStatus(orca, shown(view), complete)
     if (!projects.length && !complete) return retryHeartbeat()
     operation = 'storage.keys'
     const { keys } = await orca.host.call('storage.keys', {})

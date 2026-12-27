@@ -5323,3 +5323,245 @@ print(report)`))
     }
   })
 })
+
+const pided = { ...tabNotice, pide: 'correr git push' }
+const stuck = { ...pided, terminal: 'term_other', name: 'orq-otro' }
+const minute = 60_000
+const realTimeout = setTimeout
+
+// The clock runs by hand; the reads behind it use real files, so each step waits in real time.
+async function withTabNotices(run: (kit: {
+  env: ReturnType<typeof setupPanelEnv>
+  worker: Awaited<ReturnType<typeof mountWorker>>
+  report: (notices: object[]) => void
+  notices: () => Promise<object[]>
+  tap: (notice?: { terminal: string; since: string }) => Promise<unknown>
+  advance: (ms: number) => Promise<void>
+  bar: () => string
+  reads: () => number
+  focus: (focused: boolean) => void
+  remount: () => Promise<void>
+}) => Promise<void>) {
+  let focused = true
+  const env = setupPanelEnv(undefined, false, false, { results: { 'terminal.focus': () => ({ focused }) } })
+  const report = (notices: object[]) => sourceState(env,
+    { ...fixture.alpha, conflicts: [], caidos: [], suspendidos: [], avisos_pestana: notices })
+  report([pided])
+  const now = 10_000_000
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const clock = mock.method(performance, 'now', () => Date.now() - now)
+  const mounted = () => mountWorker(fixtureWorker(env.root), { host: env.host, events: ['agent.status.changed'] })
+  let worker = await mounted()
+  const settle = () => new Promise<void>(resolve => realTimeout(resolve, 100))
+  try {
+    await worker.request('pendientes')
+    await run({
+      env,
+      get worker() { return worker },
+      report,
+      notices: async () => (await worker.request('pendientes')).projects[0].avisos_pestana!,
+      tap: ({ terminal, since } = pided) => worker.request('ir-a-pestana', { terminal, since }),
+      advance: async ms => { mock.timers.tick(ms); await settle() },
+      bar: () => (env.host.callsOf('statusBar.update').at(-1) as { text: string }).text,
+      reads: () => readFileSync(join(env.root, 'estado-args.jsonl'), 'utf8').trim().split('\n').length,
+      focus: value => { focused = value },
+      remount: async () => { await worker.deactivate(); worker = await mounted() }
+    })
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    clock.mock.restore()
+    env.cleanup()
+  }
+}
+
+const touchedPided = { ...pided, tocado: true }
+
+test('REQ-1: a valid pide reaches the panel and an invalid one drops only that field', async () => {
+  await withTabNotices(async ({ worker, report, notices, advance }) => {
+    assert.deepEqual(await notices(), [pided])
+    const bad = [7, '', '   ', 'x'.repeat(81), 'correr\ngit', 'a\u2028b', null]
+      .map((pide, index) => ({ ...tabNotice, terminal: 'term_bad' + index, pide }))
+    const wrongKind = { ...pided, terminal: 'term_auto', kind: 'auto_mode' }
+    const longest = { ...pided, terminal: 'term_long', pide: 'ñ'.repeat(80) }
+    report([...bad, wrongKind, longest])
+    await advance(minute + 1)
+    const { pide: _pide, ...auto } = wrongKind
+    assert.deepEqual(await notices(), [...bad.map(({ pide: _bad, ...item }) => item), auto, longest])
+    assert.equal(worker.logs.some(line => line.includes('correr') || line.includes('ñ')), false)
+  })
+})
+
+test('REQ-3: a tapped notice leaves the view and the bar at once, also after rereading and answering', async () => {
+  await withTabNotices(async ({ worker, notices, tap, advance, bar, reads }) => {
+    assert.equal(bar(), '2 preguntas')
+    const before = reads()
+    assert.deepEqual(await tap(), { focused: true })
+    assert.equal(bar(), '1 pregunta')
+    assert.deepEqual(await notices(), [touchedPided])
+    assert.equal(reads(), before)
+    assert.ok(worker.logs.some(line => line.includes('"event":"panel.focus"') && line.includes('"hidden":true')))
+    assert.equal(worker.logs.some(line => line.includes('git push')), false)
+    await advance(minute + 1)
+    assert.deepEqual(await notices(), [touchedPided])
+    assert.equal(bar(), '1 pregunta')
+    await worker.request('responder', { project: 'alpha', msg_id: 'msg_alpha', action: 'resuelta' })
+    assert.deepEqual(await notices(), [touchedPided])
+    assert.equal(bar(), '0 preguntas')
+  })
+})
+
+test('REQ-3: with an old view the panel is answered at once and read right after', async () => {
+  await withTabNotices(async ({ notices, tap, advance, report, reads }) => {
+    report([pided, stuck])
+    await advance(minute + 1)
+    await notices()
+    await advance(minute + 1)
+    const before = reads()
+    await tap()
+    assert.deepEqual(await notices(), [touchedPided, stuck])
+    await advance(0)
+    assert.equal(reads(), before + 1)
+  })
+})
+
+test('REQ-3: a read already under way when the notice is tapped does not bring it back', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    sourceState(env, { ...fixture.alpha, conflicts: [], caidos: [], suspendidos: [], avisos_pestana: [pided] })
+    await worker.request('pendientes')
+    const hold = join(env.root, 'hold')
+    const held = join(env.root, 'held')
+    // The full read takes the report first and answers only once released.
+    const estado = join(env.root, 'scripts/estado')
+    writeFileSync(estado, readFileSync(estado, 'utf8').replace('print(pathlib.Path("estado.json").read_text())', `import time
+report = pathlib.Path("estado.json").read_text()
+if os.path.exists(${JSON.stringify(hold)}):
+    pathlib.Path(${JSON.stringify(held)}).touch()
+    while os.path.exists(${JSON.stringify(hold)}): time.sleep(0.02)
+print(report)`))
+    writeFileSync(hold, '')
+    const later = performance.now() + 61_000
+    const clock = mock.method(performance, 'now', () => later)
+    const reread = worker.request('pendientes', { refresh: true })
+    try {
+      const limit = Date.now() + 20_000
+      while (!existsSync(held) && Date.now() < limit) await new Promise(resolve => setImmediate(resolve))
+      assert.ok(existsSync(held), 'the reread is waiting on its report')
+      await worker.request('ir-a-pestana', { terminal: pided.terminal, since: pided.since })
+    } finally {
+      rmSync(hold, { force: true })
+      clock.mock.restore()
+    }
+    for (const view of [await reread, await worker.request('pendientes')]) {
+      assert.deepEqual(view.projects[0].avisos_pestana, [touchedPided])
+    }
+    assert.equal((env.host.callsOf('statusBar.update').at(-1) as { text: string }).text, '1 pregunta')
+  }, { results: { 'terminal.focus': { focused: true } } })
+})
+
+test('REQ-3: when Orca does not open the tab the notice stays, and a bad since is rejected', async () => {
+  await withTabNotices(async ({ worker, notices, tap, bar, focus }) => {
+    focus(false)
+    assert.deepEqual(await tap(), { focused: false })
+    assert.deepEqual(await notices(), [pided])
+    assert.equal(bar(), '2 preguntas')
+    for (const since of [7, 'ayer', '', '2026-12-24T19:00:00Z'.padEnd(80, ' ')]) {
+      await assert.rejects(() => worker.request('ir-a-pestana', { terminal: 'term_perm', since }),
+        (error: unknown) => error instanceof Error && 'code' in error && error.code === 'invalid_params')
+    }
+  })
+})
+
+test('REQ-4: the notice comes back after 3 minutes with no other event', async () => {
+  await withTabNotices(async ({ notices, tap, advance, bar, reads }) => {
+    await tap()
+    const before = reads()
+    await advance(3 * minute - 1)
+    assert.equal(bar(), '1 pregunta')
+    assert.equal(reads(), before)
+    await advance(1)
+    assert.equal(reads(), before + 1)
+    assert.equal(bar(), '2 preguntas')
+    assert.deepEqual(await notices(), [pided])
+  })
+})
+
+test('REQ-4: a read less than a minute old serves the deadline', async () => {
+  await withTabNotices(async ({ notices, tap, advance, bar, reads }) => {
+    await tap()
+    await advance(2.5 * minute)
+    await notices()
+    const before = reads()
+    await advance(0.5 * minute)
+    assert.equal(reads(), before)
+    assert.equal(bar(), '2 preguntas')
+    assert.deepEqual(await notices(), [pided])
+  })
+})
+
+test('REQ-4: an unblocked tab does not come back', async () => {
+  await withTabNotices(async ({ notices, tap, advance, bar, report }) => {
+    await tap()
+    report([])
+    await advance(3 * minute)
+    assert.equal(bar(), '1 pregunta')
+    assert.deepEqual(await notices(), [])
+  })
+})
+
+test('REQ-4: when the deadline read fails, the next good one shows the notice', async () => {
+  await withTabNotices(async ({ env, notices, tap, advance }) => {
+    await tap()
+    env.failProjectList(true)
+    await advance(3 * minute)
+    await assert.rejects(notices)
+    env.failProjectList(false)
+    await advance(minute + 1)
+    assert.deepEqual(await notices(), [pided])
+  })
+})
+
+test('REQ-4: two notices tapped at different times come back each on its own', async () => {
+  await withTabNotices(async ({ notices, tap, advance, report }) => {
+    report([pided, stuck])
+    await advance(minute + 1)
+    await notices()
+    await tap()
+    await advance(minute)
+    await tap(stuck)
+    await advance(2 * minute)
+    assert.deepEqual(await notices(), [pided, { ...stuck, tocado: true }])
+    await advance(minute)
+    assert.deepEqual(await notices(), [pided, stuck])
+  })
+})
+
+test('REQ-5: another since, or a new worker, shows the notice; stopping drops the deadline', async () => {
+  await withTabNotices(async kit => {
+    const next = { ...pided, since: '2026-12-24T19:00:01Z' }
+    await kit.tap()
+    kit.report([next])
+    await kit.advance(minute + 1)
+    assert.deepEqual(await kit.notices(), [next])
+    await kit.tap(next)
+    await kit.remount()
+    assert.deepEqual(await kit.notices(), [next])
+    await kit.tap(next)
+    await kit.worker.deactivate()
+    const before = [kit.reads(), kit.env.host.callsOf('statusBar.update').length]
+    await kit.advance(3 * minute)
+    assert.deepEqual([kit.reads(), kit.env.host.callsOf('statusBar.update').length], before)
+  })
+})
+
+test('REQ-5: a tap does not lose the event waiting to be read', async () => {
+  await withTabNotices(async ({ worker, tap, advance, reads }) => {
+    // Lets the work that follows the first read finish, so the event gets its own timer.
+    await advance(0)
+    const before = reads()
+    await worker.emit('agent.status.changed', { workspaceId: null, paneKey: 'fixture:pane', state: 'working' as const, receivedAt: 1 })
+    await tap()
+    await advance(minute)
+    assert.equal(reads(), before + 1)
+  })
+})
