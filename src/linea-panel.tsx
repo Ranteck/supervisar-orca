@@ -188,7 +188,7 @@ function agentMeta(agente: LineaAgente): string {
 function TimeValue({ iso, prefix }: { iso: string | null; prefix: string }): OrcaNode {
   const at = iso ? Date.parse(iso) : NaN
   if (!Number.isFinite(at)) return null
-  return <Text muted size="xs">{prefix} <RelativeTime at={at} muted /></Text>
+  return <Text muted size="xs">{prefix} <RelativeTime key={at} at={at} muted /></Text>
 }
 
 function StateLine({ fila, trabajo, suffix }: { fila: LineaFila; trabajo: LineaTrabajo; suffix?: string }): OrcaNode {
@@ -417,7 +417,9 @@ export function LineDetail({ fila, onBack, showProject = false, pending = 0 }: {
           {stateWord}
           {Number.isFinite(closedAt) ? <> <RelativeTime at={closedAt} format="long" muted /></> : null}
           {` · ${durationLabel}`}
-          {Number.isFinite(calcAt) ? <> · calculado <RelativeTime at={calcAt} muted /></> : null}
+          {/* No fragment: inside one the key is lost and the clock stays old. */}
+          {Number.isFinite(calcAt) ? ' · calculado ' : null}
+          {Number.isFinite(calcAt) ? <RelativeTime key={calcAt} at={calcAt} muted /> : null}
         </Text>
       </Stack>
       {fila.error && <Callout tone="warning" title="No se pudo actualizar este trabajo"><Text size="xs">{fila.error}</Text></Callout>}
