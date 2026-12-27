@@ -704,3 +704,19 @@ test('each of the four times sits in the row of its own label', async () => {
     ui.unmount()
   }
 })
+
+test('REQ-10: the calculation times mount again when their hour changes', async () => {
+  const keyed = (tree: unknown, iso: string) => {
+    const node = drawnNodes(tree).find(n => n.type === 'RelativeTime' && n.props?.at === Date.parse(iso))
+    assert.equal(String(node?.key), String(Date.parse(iso)))
+  }
+  const section = await mountSection(() => ({ filas: [openRow()], calculado: fixture.calculado }))
+  try {
+    await section.toggle(lineGroup())
+    keyed(section.tree(), fixture.calculado!)
+  } finally { section.unmount() }
+  const detail = await mount(() => <LineDetail fila={openRow()} />)
+  try {
+    keyed(detail.tree(), openRow().trabajo!.calculado)
+  } finally { detail.unmount() }
+})

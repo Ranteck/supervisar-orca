@@ -84,6 +84,15 @@ type BotErrorState = { message: string; place: 'top' | 'collapsible' }
 const botError = atom<BotErrorState | null>(null)
 const botRestartNotice = atom<string | null>(null)
 
+// `estado` sends `orq-?` when the job has none written down; the skill relies on it, so only the panel words it.
+const UNNAMED = 'orq-?'
+const askerName = (name: string, unnamed = 'quien preguntó') => name === UNNAMED ? unnamed : name
+const jobLabel = (name: string) => askerName(name, 'Sin trabajo anotado')
+// Closed notices are persisted as text, so ones saved earlier still carry it, always at the start.
+const rewordSaved = (text: string) => text
+  .replace(`La pregunta de ${UNNAMED} `, 'La pregunta de quien preguntó ')
+  .replace(/^orq-\?, «/, 'Quien preguntó, «')
+
 function entryProjectId(id: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(id)
@@ -126,7 +135,7 @@ async function refresh(signal: AbortSignal, requested = false) {
         if (snapshot.complete && projectPresent && !ownSend) {
           const draft = read(drafts)[selectedId] ?? ''
           const subject = prevEntry
-            ? `La pregunta de ${prevEntry.item.orchestrator}`
+            ? `La pregunta de ${askerName(prevEntry.item.orchestrator)}`
             : 'La pregunta que tenías abierta'
           // A replaced question keeps its notice even without a draft, to offer the new one.
           if (draft.trim() || replacementOf(selectedId, entries)) {
@@ -343,7 +352,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     })
     if (!result.ok && 'answered' in result) {
       const draft = read(drafts)[id] ?? ''
-      const text = `${entry.item.orchestrator}, «${title(entry.item.question, 90)}»: ${result.message}` +
+      const text = `${askerName(entry.item.orchestrator, 'Quien preguntó')}, «${title(entry.item.question, 90)}»: ${result.message}` +
         (draft.trim() ? ` Tu borrador: «${draft}»` : '')
       update(closedNotices, previous => [...previous.filter(item => item.id !== id), { id, text }])
       if (!early?.nextEntry) go(null)
@@ -359,7 +368,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
     })
     if (!early?.nextEntry) go(nextEntry?.id ?? null, Boolean(nextEntry))
     const baseNotice = input.action === 'reply'
-      ? `Enviado a ${entry.item.orchestrator}: «${title(input.body, 90)}»`
+      ? `Enviado a ${askerName(entry.item.orchestrator)}: «${title(input.body, 90)}»`
       : `Marcada como resuelta: «${title(entry.item.question, 90)}»`
     const currentEntry = openEntries(read(view), []).find(candidate => candidate.id === id && Boolean(candidate.conflict) === Boolean(entry.conflict))
     const terminal = currentEntry ? currentEntry.item.terminal : entry.item.terminal
@@ -369,7 +378,7 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
       title: waiting ? 'Todavía sin leer' : 'Listo',
       tone: waiting ? 'warning' : 'success',
       text: nextEntry && !early?.nextEntry
-        ? `${sentText}. Ahora: ${nextEntry.item.orchestrator} · ${index + 1} de ${entries.length}`
+        ? `${sentText}. Ahora: ${askerName(nextEntry.item.orchestrator)} · ${index + 1} de ${entries.length}`
         : sentText,
       ...(input.action === 'reply'
         ? { below: true, entryId: id, ...(terminal ? { terminal } : {}) }
@@ -573,7 +582,7 @@ function ClosedNotices() {
     const alreadyEditing = replacement && replacement.id === currentSelectedId() && (read(drafts)[replacement.id] ?? '').trim()
     return <Callout key={item.id} tone="warning" title={replaced ? 'La reemplazó otra pregunta' : 'Se cerró en otro lado'}>
       <Stack gap="xs">
-        <Text>{item.text}</Text>
+        <Text>{rewordSaved(item.text)}</Text>
         <Row justify="end" gap="xs" wrap>
           <Button size="sm" variant="ghost" onPress={() => dismissClosedNotice(item.id)}>Cerrar</Button>
           {replaced && !alreadyEditing && <Button size="sm" onPress={() => goToReplacement(item.id)}>Ir a la nueva</Button>}
@@ -766,24 +775,30 @@ function ChannelSettings({ channels, bot, entries }: { channels: ChannelsView; b
 
 // The question or notice is sm and the rest of a row xs; quiet groups stay xs, under their 14 px Collapsible titles.
 function RowAge({ at }: { at: number }) {
-  return <Text size="xs"><RelativeTime at={at} format="duration" tone={isOld(at) ? 'warning' : undefined} /></Text>
+  return <Text size="xs"><RelativeTime key={at} at={at} format="duration" tone={isOld(at) ? 'warning' : undefined} /></Text>
+}
+
+// Air between rows that does not move the first line off its icon.
+function RowSpace() {
+  return <Box height={4} />
 }
 
 function QuestionRow({ entry }: { entry: Entry }) {
   const { item, conflict, id } = entry
   const at = Date.parse(item.created_at)
   return <ListItem icon="agent" current={read(lastOpened) === id} onPress={() => go(id)}>
-    <Box gap="xs" paddingY="xs" grow minWidth={0}>
-      <Text size="sm">{title(item.question, 90)}</Text>
+    <Box gap="xs" grow minWidth={0}>
+      <Text size="sm">{title(item.question, 76)}</Text>
       <Box direction="row" align="center" gap="xs" minWidth={0}>
         <Box grow minWidth={0}>
-          <Text muted size="xs" truncate>{item.orchestrator.replace(/^orq-/, '')}</Text>
+          <Text muted size="xs" truncate>{jobLabel(item.orchestrator).replace(/^orq-/, '')}</Text>
         </Box>
         {conflict && <Box shrink={false}><Badge tone="danger">Conflicto</Badge></Box>}
         <Box shrink={false}>
           <RowAge at={at} />
         </Box>
       </Box>
+      <RowSpace />
     </Box>
   </ListItem>
 }
@@ -809,14 +824,14 @@ function TabNoticeRow({ item }: { item: TabNotice }) {
     if (message) update(tabNoticeErrors, previous => ({ ...previous, [key]: message }))
   }
   return <ListItem icon="terminal" onPress={focus}>
-    <Box gap="xs" paddingY="xs" grow minWidth={0}>
-      <Box direction="row" align="center" gap="xs" minWidth={0}>
+    <Box gap="xs" grow minWidth={0}>
+      <Box direction="row" align="start" gap="xs" minWidth={0}>
         <Box grow minWidth={0}><Text size="sm">{item.pide ? `Pide permiso para ${item.pide}` : tabNoticeText[item.kind]}</Text></Box>
         <Box shrink={false}><Badge tone="warning">?</Badge></Box>
       </Box>
       <Box direction="row" align="center" gap="xs" minWidth={0}>
         <Box grow minWidth={0}>
-          <Text muted size="xs" truncate>{`${item.name.replace(/^orq-/, '')} · ir a la pestaña`}</Text>
+          <Text muted size="xs" truncate>{`${jobLabel(item.name).replace(/^orq-/, '')} · ir a la pestaña`}</Text>
         </Box>
         <Box shrink={false}>
           <RowAge at={at} />
@@ -824,6 +839,7 @@ function TabNoticeRow({ item }: { item: TabNotice }) {
       </Box>
       {failed && <Text size="xs" tone="danger">{failed}</Text>}
       <Elsewhere row={key} size="xs" />
+      <RowSpace />
     </Box>
   </ListItem>
 }
@@ -895,7 +911,7 @@ function TurnLine({ turn, since }: { turn?: true; since?: string }) {
   if (!turn && !since) return null
   return <Row gap="xs" align="center" wrap>
     {turn && <Badge tone="warning">Te toca</Badge>}
-    {since && <Text muted size="xs">Avisado <RelativeTime at={Date.parse(since)} format="long" muted /></Text>}
+    {since && <Text muted size="xs">Avisado <RelativeTime key={Date.parse(since)} at={Date.parse(since)} format="long" muted /></Text>}
   </Row>
 }
 
@@ -1020,7 +1036,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
       {Boolean(item.summary?.trim()) && <Text>{item.summary}</Text>}
       <Row gap="xs" align="center" wrap>
         <Text muted size="sm">
-          {project.name} · {item.orchestrator} ·{' '}
+          {project.name} · {jobLabel(item.orchestrator)} ·{' '}
           <RelativeTime at={at} format="long" muted={!isOld(at)} tone={isOld(at) ? 'warning' : undefined} />
         </Text>
         {conflict && <Badge tone="danger">Conflicto</Badge>}
@@ -1046,7 +1062,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
         }))} />}
       </Stack>}
       <Notice placement="above" />
-      {item.options.length ? <Field label={`Elegí una: se envía a ${item.orchestrator} al instante${draft.trim() ? ' con tu comentario. Para mandar solo el texto, usá Enviar' : ''}`}>
+      {item.options.length ? <Field label={`Elegí una: se envía a ${askerName(item.orchestrator)} al instante${draft.trim() ? ' con tu comentario. Para mandar solo el texto, usá Enviar' : ''}`}>
         <Box border radius="md">
           <List label="Opciones: elegir una la envía">{item.options.map((option, i) => {
             const label = optionLabels[i]
@@ -1119,7 +1135,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
         </Box>
         {draft.length >= 450 && <Text muted size="sm">{`${draft.length}/500`}</Text>}
         {read(confirming) === id && <Callout tone="warning" title="Sacar sin avisar">
-          <Text>{item.orchestrator} no recibe nada. Si todavía espera, sigue bloqueado y la pregunta deja de aparecer acá.</Text>
+          <Text>{askerName(item.orchestrator, 'Quien preguntó')} no recibe nada. Si todavía espera, sigue bloqueado y la pregunta deja de aparecer acá.</Text>
         </Callout>}
         <Row justify="end" gap="xs">
           {read(confirming) === id ? <>
@@ -1256,7 +1272,7 @@ export default function Panel() {
         </Row>
       </Row>
       {hidden > 0 && <Text muted size="xs">{hidden} {hidden === 1 ? 'plegada' : 'plegadas'}</Text>}
-      {at !== null && <Text muted size="xs">Actualizado <RelativeTime at={at} muted /></Text>}
+      {at !== null && <Text muted size="xs">Actualizado <RelativeTime key={at} at={at} muted /></Text>}
       {channels && <Text muted size="xs">{channelLine(channels)}</Text>}
       {channels && read(settingsOpen) && <ChannelSettings channels={channels} bot={snapshot?.bot} entries={entries} />}
     </Stack>
