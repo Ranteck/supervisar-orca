@@ -4951,14 +4951,14 @@ test('REQ-9: a question that closes elsewhere, and a notice saved before, never 
   const ui = await mount(panel, { host: unnamedHost(() => ({ ok: true }), () => live),
     persisted: { plugin: { closedNotices: saved } } })
   try {
-    assert.ok(ui.find({ type: 'Callout', text: /La pregunta de quien preguntó ya no está en la cola\./ }))
+    assert.ok(ui.find({ type: 'Callout', text: /La pregunta que tenías abierta ya no está en la cola\./ }))
     // What Denis typed is shown as typed.
     assert.ok(ui.find({ type: 'Text', text: 'Quien preguntó, «¿Vieja?»: Ya tenía respuesta. Tu borrador: «La pregunta de orq-?»' }))
     await ui.press(firstRow)
     await ui.type({ type: 'Input', label: 'Respuesta' }, 'Mi borrador')
     live = []
     await ui.post('pendientes.changed', { ok: true })
-    assert.ok(ui.find({ type: 'Callout', text: /La pregunta de quien preguntó ya no está en la cola\. Tu borrador no se envió: «Mi borrador»/ }))
+    assert.ok(ui.find({ type: 'Callout', text: /La pregunta que tenías abierta ya no está en la cola\. Tu borrador no se envió: «Mi borrador»/ }))
   } finally { ui.unmount() }
 })
 

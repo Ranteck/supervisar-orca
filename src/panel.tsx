@@ -90,7 +90,7 @@ const askerName = (name: string, unnamed = 'quien preguntó') => name === UNNAME
 const jobLabel = (name: string) => askerName(name, 'Sin trabajo anotado')
 // Closed notices are persisted as text, so ones saved earlier still carry it, always at the start.
 const rewordSaved = (text: string) => text
-  .replace(`La pregunta de ${UNNAMED} `, 'La pregunta de quien preguntó ')
+  .replace(`La pregunta de ${UNNAMED} `, 'La pregunta que tenías abierta ')
   .replace(/^orq-\?, «/, 'Quien preguntó, «')
 
 function entryProjectId(id: string): string | undefined {
@@ -134,8 +134,8 @@ async function refresh(signal: AbortSignal, requested = false) {
         // Close only after a complete read where the project was not skipped and no own send (in flight, uncertain or acknowledged) explains the disappearance.
         if (snapshot.complete && projectPresent && !ownSend) {
           const draft = read(drafts)[selectedId] ?? ''
-          const subject = prevEntry
-            ? `La pregunta de ${askerName(prevEntry.item.orchestrator)}`
+          const subject = prevEntry && prevEntry.item.orchestrator !== UNNAMED
+            ? `La pregunta de ${prevEntry.item.orchestrator}`
             : 'La pregunta que tenías abierta'
           // A replaced question keeps its notice even without a draft, to offer the new one.
           if (draft.trim() || replacementOf(selectedId, entries)) {
