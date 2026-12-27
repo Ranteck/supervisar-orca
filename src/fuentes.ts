@@ -422,12 +422,34 @@ def perform(params):
 const botTabDispatch = `
 def perform(params):
     objective, terminal, title = params
+    cap = deadline + 4
     run_id = checked(cli(["orchestration", "run-create", *flag("--objective", objective)])["runId"], str)
     task_id = checked(cli(["orchestration", "task-create", *flag("--run", run_id),
                            *flag("--task-title", title), *flag("--spec", title)])["taskId"], str)
-    dispatch_id = checked(checked(cli(["orchestration", "dispatch", *flag("--task", task_id),
-                                       *flag("--run", run_id), *flag("--to", terminal)])["dispatch"], dict)["id"], str)
-    cli(["orchestration", "task-update", *flag("--id", task_id), *flag("--run", run_id), "--status", "completed"])
+    def close_task():
+        global deadline
+        for attempt in range(2):
+            # Reserve a short margin past the main deadline without exceeding readFrames (23 s).
+            deadline = min(cap, time.monotonic() + 2)
+            try:
+                cli(["orchestration", "task-update", *flag("--id", task_id), *flag("--run", run_id), "--status", "completed"])
+                return
+            except (OrcaCommandFailed, subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError, AttributeError):
+                if attempt == 1:
+                    raise
+    try:
+        dispatch_id = checked(checked(cli(["orchestration", "dispatch", *flag("--task", task_id),
+                                           *flag("--run", run_id), *flag("--to", terminal)])["dispatch"], dict)["id"], str)
+    except OrcaCommandFailed:
+        raise
+    except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError, AttributeError):
+        try:
+            close_task()
+        except (OrcaCommandFailed, subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError, AttributeError):
+            # Keep the original dispatch error; closing the task is best-effort cleanup.
+            pass
+        raise
+    close_task()
     return "dispatch:" + dispatch_id
 `
 

@@ -2,6 +2,7 @@ import './isolated-orca.fixture.ts'
 import { mock } from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { inflateSync } from 'node:zlib'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -136,6 +137,13 @@ if response is None:
     pathlib.Path(os.environ["ORCA_UNMOCKED"]).touch()
     sys.exit(99)
 request_id = "ab14229e-5d28-4238-8ce1-1ee900a7817a"
+if isinstance(response, list):
+    seen = sum(1 for row in map(json.loads, pathlib.Path("calls.jsonl").read_text().splitlines())
+               if row["args"][:2] == args[:2])
+    response = response[min(seen - 1, len(response) - 1)]
+if "raw" in response:
+    print(response["raw"])
+    sys.exit(0)
 if "error" in response:
     print(json.dumps(dict(id=request_id, ok=False, error=dict(code=response["error"], message="private CLI error"))))
     sys.exit(1)
@@ -5974,3 +5982,142 @@ test('an old mark without tab with a pending owner answer sends the answer witho
     env.cleanup()
   }
 })
+
+test('bot publish still closes the tab dispatch when dispatch returns unreadable output', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  sourceState(env, { ...fixture.alpha, questions: [{ ...alphaQuestion, terminal: 'term_a' }] })
+  env.botResponses({ ...openHome, dispatch: { raw: 'not-json' } })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.deepEqual(tabDispatchCalls(env).map(call => call.args[1]), ['run-create', 'task-create', 'dispatch', 'task-update'])
+    const handoff = commands(env, 'handoff')[0]
+    assert.ok(handoff.body)
+    const data = JSON.parse(handoff.body.split('Datos citados (JSON):\n')[1])
+    assert.equal(data.Enlace, null)
+    assert.equal((env.host.data().storage[key] as { tab?: string }).tab, undefined)
+    assert.ok(worker.logs.some(log => log.includes('"event":"bot.link"') &&
+      log.includes('"outcome":"error"') && log.includes('"code":"invalid_output"')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('bot publish retries task-update once and returns the link when the retry succeeds', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  sourceState(env, { ...fixture.alpha, questions: [{ ...alphaQuestion, terminal: 'term_a' }] })
+  env.botResponses({ ...openHome, 'task-update': [{ error: 'backend_error' }, { result: { taskId: 'task_link_1', status: 'completed' } }] })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.deepEqual(tabDispatchCalls(env).map(call => call.args[1]), ['run-create', 'task-create', 'dispatch', 'task-update', 'task-update'])
+    const handoff = commands(env, 'handoff')[0]
+    assert.ok(handoff.body)
+    const data = JSON.parse(handoff.body.split('Datos citados (JSON):\n')[1])
+    assert.equal(data.Enlace, 'dispatch:ctx_link_1')
+    assert.equal((env.host.data().storage[key] as { tab?: string }).tab, 'term_a')
+    assert.ok(worker.logs.some(log => log.includes('"event":"bot.link"') && log.includes('"outcome":"success"')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('bot publish drops the link and reports the error when task-update fails twice', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  sourceState(env, { ...fixture.alpha, questions: [{ ...alphaQuestion, terminal: 'term_a' }] })
+  env.botResponses({ ...openHome, 'task-update': [{ error: 'backend_error' }, { error: 'backend_error' }] })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.deepEqual(tabDispatchCalls(env).map(call => call.args[1]), ['run-create', 'task-create', 'dispatch', 'task-update', 'task-update'])
+    const handoff = commands(env, 'handoff')[0]
+    assert.ok(handoff.body)
+    const data = JSON.parse(handoff.body.split('Datos citados (JSON):\n')[1])
+    assert.equal(data.Enlace, null)
+    assert.equal((env.host.data().storage[key] as { tab?: string }).tab, undefined)
+    assert.ok(worker.logs.some(log => log.includes('"event":"bot.link"') &&
+      log.includes('"outcome":"error"') && log.includes('"code":"orca_command_failed"')))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+for (const closeOk of [true, false] as const) {
+  test(`tabDispatch closes with its own margin after dispatch times out (closeOk=${closeOk})`, async () => {
+    let capturedCommand = ''
+    const captureHost = {
+      host: {
+        async call(method: string, args: { command?: string }) {
+          if (method === 'terminal.create') {
+            capturedCommand = args.command ?? ''
+            assert.ok(capturedCommand.length <= 4096, `command length ${capturedCommand.length} > 4096`)
+            throw new Error('stop_after_capture')
+          }
+          return {}
+        }
+      },
+      log() {}
+    } as unknown as OrcaWorkerApi
+    await assert.rejects(fuentes.tabDispatch(captureHost, 'ws_1', new Set(), 'Supervisor', 'term_a', 'Ir a la pestaña'))
+    const bootstrap = "exec(zlib.decompress(base64.b64decode(sys.argv.pop(1))))' "
+    const inner = capturedCommand.slice("sh -c '".length, -1).replaceAll("'\"'\"'", "'")
+    const encoded = inner.split(bootstrap)[1]
+    const quotedArgs = [...encoded.matchAll(/'((?:[^']|'"'"')*)'/g)].map(m => m[1].replaceAll("'\"'\"'", "'"))
+    const [b64, marker, operation, bot, requestPath] = quotedArgs
+    const original = inflateSync(Buffer.from(b64, 'base64')).toString('utf8')
+    assert.ok(original.includes('deadline = time.monotonic() + 18'))
+    const patched = original.replace('deadline = time.monotonic() + 18', 'deadline = time.monotonic() + 0.3')
+
+    const dir = mkdtempSync(join(tmpdir(), 'supervisar-t4-timeout-'))
+    try {
+      const callsFile = join(dir, 'calls.jsonl')
+      const reqFile = join(dir, 'request.json')
+      writeFileSync(reqFile, JSON.stringify(['bot: ir a la pestaña', 'term_a', 'Ir a la pestaña']))
+      const fakeOrca = `#!/usr/bin/env python3
+import json, pathlib, sys, time
+args = sys.argv[1:]
+with pathlib.Path(${JSON.stringify(callsFile)}).open("a") as f:
+    f.write(json.dumps(args) + "\\n")
+rid = "ab14229e-5d28-4238-8ce1-1ee900a7817a"
+cmd = args[:2]
+if cmd == ["orchestration", "run-create"]:
+    print(json.dumps({"id": rid, "ok": True, "result": {"runId": "run_t1"}}))
+elif cmd == ["orchestration", "task-create"]:
+    print(json.dumps({"id": rid, "ok": True, "result": {"taskId": "task_t1"}}))
+elif cmd == ["orchestration", "dispatch"]:
+    time.sleep(0.8)
+    print(json.dumps({"id": rid, "ok": True, "result": {"dispatch": {"id": "ctx_t1"}}}))
+elif cmd == ["orchestration", "task-update"]:
+    if ${closeOk ? 'True' : 'False'}:
+        print(json.dumps({"id": rid, "ok": True, "result": {"taskId": "task_t1", "status": "completed"}}))
+    else:
+        print(json.dumps({"id": rid, "ok": False, "error": {"code": "backend_error"}}))
+        sys.exit(1)
+`
+      writeFileSync(join(dir, 'orca'), fakeOrca)
+      chmodSync(join(dir, 'orca'), 0o755)
+      const stdout = execFileSync('python3', ['-I', '-u', '-c', patched, marker, operation, bot, reqFile], {
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}` },
+        encoding: 'utf8',
+        timeout: 10_000
+      })
+      const lines = stdout.trim().split('\n')
+      const begin = lines.indexOf(`${marker}_0_BEGIN`)
+      const end = lines.findIndex(line => line.startsWith(`${marker}_0_END `))
+      const payload = JSON.parse(Buffer.from(lines.slice(begin + 1, end).join(''), 'base64').toString('utf8'))
+      const calls = readFileSync(callsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[])
+      assert.deepEqual(
+        calls.map(c => c[1]),
+        closeOk
+          ? ['run-create', 'task-create', 'dispatch', 'task-update']
+          : ['run-create', 'task-create', 'dispatch', 'task-update', 'task-update']
+      )
+      assert.deepEqual(payload, { error: 'orca_timeout' })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}
