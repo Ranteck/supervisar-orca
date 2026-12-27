@@ -4681,7 +4681,7 @@ test('tapping a tab notice goes to its tab and a failed focus is shown on the ro
   const failure = { type: 'Text', text: 'No se pudo enfocar la pestaña.' }
   try {
     await ui.press(permissionRow)
-    assert.deepEqual(focused, [{ terminal: 'term_perm' }])
+    assert.deepEqual(focused, [{ terminal: 'term_perm', since }])
     assert.equal(ui.find(failure)?.props.tone, 'danger')
     // Without an agent in sight, estado dates the notice at each read.
     at = '2026-12-08T12:04:00Z'
@@ -4838,5 +4838,34 @@ test('every row, question, tab notice and the four quiet groups, has the same ve
     const rows = drawnNodes(ui.tree()).filter(node => node.type === 'ListItem')
     assert.equal(rows.length, 6)
     assert.deepEqual(rows.map(row => (row.children?.[0] as DrawnNode).props?.paddingY), rows.map(() => 'xs'))
+  } finally { ui.unmount() }
+})
+
+test('REQ-1: a permission notice says what it asks for, and without it the text of today', async () => {
+  const [perm] = tabNotices
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => ({ projects: [{ ...empty, avisos_pestana: [
+    { ...perm, pide: 'correr git push' }, { ...perm, terminal: 'term_plain', since: '2026-12-08T12:01:00Z' }
+  ] }], incomplete: false, complete: true }) } }) })
+  try {
+    assert.ok(ui.find({ type: 'ListItem', text: /Pide permiso para correr git push/ }))
+    assert.equal(ui.findAll(permissionRow).length, 1)
+  } finally { ui.unmount() }
+})
+
+test('REQ-3: a tapped notice is out of the list and the counts until a reading fails', async () => {
+  const [perm, auto] = tabNotices
+  let fail = false
+  const ui = await mount(panel, { host: mockHost({ requests: { pendientes: () => {
+    if (fail) throw new Error('sin lectura')
+    return { projects: [{ ...alpha, avisos_pestana: [{ ...perm, tocado: true as const }, auto] }, beta], incomplete: false, complete: true }
+  } } }) })
+  try {
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 4' }))
+    projectOpen(ui, 'alpha', 3)
+    assert.equal(ui.find(permissionRow), null)
+    fail = true
+    await ui.post('pendientes.changed', { ok: false })
+    assert.ok(ui.find(permissionRow))
+    assert.ok(ui.find({ type: 'Heading', text: 'Te necesitan 5' }))
   } finally { ui.unmount() }
 })

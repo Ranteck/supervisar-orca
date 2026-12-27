@@ -265,8 +265,8 @@ for (const [name, tapToLeave] of [['after the hint showed', PAST_WAIT], ['during
   })
 }
 
-// estado dates a notice with the reading itself when Orca says no time, so `since` cannot tell notices apart.
-test('a reading that dates the same tab notice anew keeps its hint', async () => {
+// REQ-6: the hint belongs to the cartel that was tapped, and another `since` is another cartel.
+test('a reading with another cartel on the tapped tab drops the hint', async () => {
   let notices = [permit]
   const ui = await live(() => ({ avisos_pestana: notices }))
   try {
@@ -274,7 +274,67 @@ test('a reading that dates the same tab notice anew keeps its hint', async () =>
     await hinted(ui)
     notices = [{ ...permit, since: '2020-01-02T00:00:00Z' }]
     await reread(ui)
-    assert.ok(ui.find(permitRow)!.text.includes(HINT.text))
+    assert.ok(ui.find(permitRow))
+    assert.equal(ui.find(HINT), null)
+  } finally { ui.unmount() }
+})
+
+const emptyState = (ui: Ui) => ui.find({ type: 'EmptyState' })?.label
+
+for (const [name, after] of [
+  ['the tab is unblocked', []],
+  ['the notice comes back', [permit]],
+  ['another cartel shows up', [{ ...permit, since: '2020-01-02T00:00:00Z', tocado: true as const }]]
+] as const) {
+  test(`REQ-6: without its row the hint sits above the groups, and leaves when ${name}`, async () => {
+    let notices: ProjectView['avisos_pestana'] = [permit]
+    const ui = await live(() => ({ avisos_pestana: notices }))
+    try {
+      await ui.press(permitRow)
+      notices = [{ ...permit, tocado: true }]
+      await reread(ui)
+      assert.equal(ui.find(permitRow), null)
+      assert.equal(emptyState(ui), 'Nadie te necesita')
+      await hinted(ui)
+      assert.equal(ui.findAll(HINT).length, 1)
+      assert.notEqual(emptyState(ui), 'Nadie te necesita')
+      notices = [...after]
+      await reread(ui)
+      assert.equal(ui.find(HINT), null)
+    } finally { ui.unmount() }
+  })
+}
+
+test('REQ-6: the hint above the groups stays with other rows listed', async () => {
+  let notices: ProjectView['avisos_pestana'] = [asks, permit]
+  const ui = await live(() => ({ avisos_pestana: notices }))
+  try {
+    await ui.press(permitRow)
+    notices = [asks, { ...permit, tocado: true }]
+    await reread(ui)
+    await hinted(ui)
+    assert.equal(ui.find(permitRow), null)
+    assert.equal(ui.findAll(HINT).length, 1)
+    assert.ok(!ui.find(askRow)!.text.includes(HINT.text))
+  } finally { ui.unmount() }
+})
+
+test('REQ-6: a failed reading brings the notice back without the hint', async () => {
+  let fail = false
+  let notices: ProjectView['avisos_pestana'] = [permit]
+  const ui = await live(() => {
+    if (fail) throw new Error('sin lectura')
+    return { avisos_pestana: notices }
+  })
+  try {
+    await ui.press(permitRow)
+    notices = [{ ...permit, tocado: true }]
+    await reread(ui)
+    await hinted(ui)
+    fail = true
+    await reread(ui)
+    assert.ok(ui.find(permitRow))
+    assert.equal(ui.find(HINT), null)
   } finally { ui.unmount() }
 })
 

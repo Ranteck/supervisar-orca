@@ -52,7 +52,11 @@ export type Dormant = Fallen & { terminal: string }
 export type Waiting = Turn & { run: string; intent: string; waiting: string; waiting_msg?: string }
 
 // A tab of the flow that needs Denis and left no question to answer; it never carries the tab's text.
-export type TabNotice = { terminal: string; name: string; kind: 'permiso' | 'auto_mode' | 'sin_mandar'; since: string }
+export type TabNotice = { terminal: string; name: string; kind: 'permiso' | 'auto_mode' | 'sin_mandar'; since: string
+  // What a permission asks for, to complete «Pide permiso para …».
+  pide?: string
+  // Tapped less than three minutes ago: still in the view, not shown.
+  tocado?: true }
 
 export type ProjectView = {
   id: string
@@ -184,7 +188,7 @@ declare module 'orca' {
     bot: { input: { retry?: string; newChat?: true }; output: BotStatus }
     pendientes: { input: { refresh?: boolean }; output: Snapshot }
     responder: { input: ReplyInput; output: { ok: true; waiting?: true } | { ok: false; uncertain: true; message: string } | { ok: false; answered: true; message: string } }
-    'ir-a-pestana': { input: { terminal: string }; output: { focused: boolean } }
+    'ir-a-pestana': { input: { terminal: string; since?: string }; output: { focused: boolean } }
     reabrir: { input: { project: string; run: string }; output: { opened: boolean; focused: boolean; notified?: false } }
     linea: { input: Record<string, never>; output: Linea }
   }

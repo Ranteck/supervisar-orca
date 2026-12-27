@@ -184,17 +184,21 @@ async function refresh(signal: AbortSignal, requested = false) {
         }
         return changed ? next : previous
       })
-      // A tab notice that leaves takes its hint: if it comes back, nobody tapped it. Not `since`,
-      // which estado sets to the time of the reading when Orca gives none.
-      const listed = (reading: Snapshot | null) => reading?.projects.some(project =>
-        project.avisos_pestana?.some(item => tabNoticeKey(item) === jumpRow))
-      if (listed(read(view)) && !listed(snapshot)) touch()
+      // The hint belongs to the tapped cartel: it leaves when the tab is unblocked, the notice comes back
+      // or another cartel shows up.
+      const before = tabNoticeOf(read(view), jumpRow)
+      const after = tabNoticeOf(snapshot, jumpRow)
+      if (before && (!after || after.since !== before.since || (before.tocado && !after.tocado))) touch()
       set(view, snapshot)
       set(error, '')
       set(readAt, Date.now())
     }
   } catch (cause) {
-    if (!signal.aborted && sequence === refreshSequence) set(error, cause instanceof Error ? cause.message : 'No se pudo actualizar el panel.')
+    if (!signal.aborted && sequence === refreshSequence) {
+      // A failed reading brings a tapped notice back, so its hint leaves.
+      if (tabNoticeOf(read(view), jumpRow)?.tocado) touch()
+      set(error, cause instanceof Error ? cause.message : 'No se pudo actualizar el panel.')
+    }
   } finally {
     if (!signal.aborted && sequence === refreshSequence) {
       set(confirming, null)
@@ -474,7 +478,7 @@ async function follow(terminal: string, row: string, mine: number, mark: object)
 
 // `row` is where the hint goes. Resolves with the error to show there as soon as Orca answers;
 // the wait for the window goes on behind it.
-async function focusTerminal(terminal: string, row: string): Promise<string | null> {
+async function focusTerminal(terminal: string, row: string, since?: string): Promise<string | null> {
   const mine = touch()
   jumpRow = row
   const last = read(lastJump)
@@ -483,7 +487,7 @@ async function focusTerminal(terminal: string, row: string): Promise<string | nu
   const mark = {}
   if (!there) set(windowMark, mark)
   try {
-    const result = await plugin.request('ir-a-pestana', { terminal })
+    const result = await plugin.request('ir-a-pestana', { terminal, ...(since && { since }) })
     if (!result.focused) {
       forget(mark)
       return 'No se pudo enfocar la pestaña.'
@@ -496,9 +500,13 @@ async function focusTerminal(terminal: string, row: string): Promise<string | nu
   }
 }
 
-function Elsewhere({ row, size = 'sm' }: { row: string; size?: 'xs' | 'sm' }) {
+function hinted(row: string) {
   const jump = read(lastJump)
-  if (jump?.row !== row || read(windowMark) !== jump.here) return null
+  return jump?.row === row && read(windowMark) === jump.here
+}
+
+function Elsewhere({ row, size = 'sm' }: { row: string; size?: 'xs' | 'sm' }) {
+  if (!hinted(row)) return null
   return <Text size={size} tone="warning">{ELSEWHERE}</Text>
 }
 
@@ -786,6 +794,8 @@ const tabNoticeText: Record<TabNotice['kind'], string> = {
   sin_mandar: 'Te preguntó algo sin mandarlo'
 }
 const tabNoticeKey = (item: TabNotice) => item.terminal + item.kind
+const tabNoticeOf = (reading: Snapshot | null, key: string) =>
+  reading?.projects.flatMap(project => project.avisos_pestana ?? []).find(item => tabNoticeKey(item) === key)
 const tabNoticeErrors = atom<Record<string, string>>({})
 
 function TabNoticeRow({ item }: { item: TabNotice }) {
@@ -795,13 +805,13 @@ function TabNoticeRow({ item }: { item: TabNotice }) {
   async function focus() {
     set(notice, null)
     update(tabNoticeErrors, previous => ({ ...previous, [key]: '' }))
-    const message = await focusTerminal(item.terminal, key)
+    const message = await focusTerminal(item.terminal, key, item.since)
     if (message) update(tabNoticeErrors, previous => ({ ...previous, [key]: message }))
   }
   return <ListItem icon="terminal" onPress={focus}>
     <Box gap="xs" paddingY="xs" grow minWidth={0}>
       <Box direction="row" align="center" gap="xs" minWidth={0}>
-        <Box grow minWidth={0}><Text size="sm">{tabNoticeText[item.kind]}</Text></Box>
+        <Box grow minWidth={0}><Text size="sm">{item.pide ? `Pide permiso para ${item.pide}` : tabNoticeText[item.kind]}</Text></Box>
         <Box shrink={false}><Badge tone="warning">?</Badge></Box>
       </Box>
       <Box direction="row" align="center" gap="xs" minWidth={0}>
@@ -1155,8 +1165,10 @@ function setProjectExpanded(projectId: string, expanded: boolean) {
   set(foldedProjects, expanded ? folded.filter(id => id !== projectId) : [...folded, projectId])
 }
 
+// A tapped notice stays in the view but is not listed, unless the last reading failed: in doubt it shows.
 const tabNoticesOf = (project: ProjectView) =>
-  [...project.avisos_pestana ?? []].sort((a, b) => Date.parse(a.since) - Date.parse(b.since))
+  (project.avisos_pestana ?? []).filter(item => !item.tocado || read(error))
+    .sort((a, b) => Date.parse(a.since) - Date.parse(b.since))
 
 function groupEntries(projects: ProjectView[], resolved: string[], submitted?: Entry) {
   const groups = projects.map(project => {
@@ -1222,6 +1234,9 @@ export default function Panel() {
   const at = read(readAt)
   const channels = snapshot?.channels
   const isBotChannel = Boolean(botActivation(channels))
+  // The hint of a tapped notice whose row is gone.
+  const jumped = read(lastJump)?.row
+  const orphan = jumped && !read(error) && tabNoticeOf(snapshot, jumped)?.tocado && hinted(jumped) ? jumped : null
 
   return <Stack gap="md">
     <Notice />
@@ -1266,7 +1281,8 @@ export default function Panel() {
     {isBotChannel && read(botError)?.place === 'top' && <Callout tone="danger" title="No se pudo completar la acción del bot"><Text>{read(botError)!.message}</Text></Callout>}
     {snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} isBot={isBotChannel} />}
     {/* Folded projects still have pending work, so an all-folded queue is not an empty state. */}
-    {snapshot && total === 0 && !partial && !snapshot.checking && !read(error) && (hasTurnBelow
+    {orphan && <Elsewhere row={orphan} />}
+    {snapshot && total === 0 && !orphan && !partial && !snapshot.checking && !read(error) && (hasTurnBelow
       ? <EmptyState icon="bell" title="Te toca algo más abajo" description="Abrí los grupos que dicen «te toca»." />
       : <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />)}
     {shownGroups.length > 0 && <Stack gap="lg">

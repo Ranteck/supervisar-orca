@@ -16,6 +16,8 @@ const debounceLimit = 15_000
 const startupWindow = 30_000
 const recheckDelay = 15_000
 const noticePoll = 4 * minute
+// How long a tapped tab notice stays hidden.
+const touchedFor = 3 * minute
 // Leave a margin before Orca's 30 s panel request timeout.
 const botResponseDeadline = 20_000
 // Reserve the rest of the response deadline for the save and refresh.
@@ -69,9 +71,12 @@ function toPanelError(cause: unknown, fallbackOperation: string, fallbackMessage
   return new PanelError(asHostCode(rawCode), fallbackMessage, rawCode ?? 'host_call_failed', fallbackOperation, cause)
 }
 
+const noticeId = (terminal: string, since: string) => JSON.stringify([terminal, since])
+
 // A normal reply hides only the question; a later conflict on the same msg_id stays visible until settled.
 // Free-text replies are hidden too: the next move is the orchestrator's.
-function filterSnapshot(view: Snapshot, answered: ReadonlySet<string>, settled: ReadonlySet<string>): Snapshot {
+function filterSnapshot(view: Snapshot, answered: ReadonlySet<string>, settled: ReadonlySet<string>,
+    touched: ReadonlyMap<string, unknown>): Snapshot {
   return {
     ...view,
     projects: view.projects.map(project => {
@@ -85,6 +90,8 @@ function filterSnapshot(view: Snapshot, answered: ReadonlySet<string>, settled: 
         ...project,
         questions,
         conflicts,
+        ...(project.avisos_pestana && { avisos_pestana: project.avisos_pestana.map(({ tocado, ...item }) =>
+          touched.has(noticeId(item.terminal, item.since)) ? { ...item, tocado: true as const } : item) }),
         ...(project.en_espera && { en_espera: project.en_espera.filter(item => !item.waiting_msg || !gone.has(item.waiting_msg)) })
       }
     })
@@ -173,6 +180,9 @@ export default function activate(
   const settled = new Set<string>()
   // Jobs reopened since the last read started: that view and an in-flight one may still list them.
   const reopened = new Set<string>()
+  // Tapped tab notices, each with the timer that shows it again. Only here: a new worker shows them all.
+  const touched = new Map<string, ReturnType<typeof setTimeout>>()
+  let touchedAt = -Infinity
   const sending = new Set<string>()
   const unsafe = new Map<string, boolean>()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -189,7 +199,7 @@ export default function activate(
   const line = lineReader(orca, trazaPath, cliDirectory)
 
   function visible(view: Snapshot): Snapshot {
-    const filtered = filterSnapshot(view, answered, settled)
+    const filtered = filterSnapshot(view, answered, settled, touched)
     return !reopened.size ? filtered : {
       ...filtered,
       projects: filtered.projects.map(project => {
@@ -246,7 +256,7 @@ export default function activate(
           suspendidos: listed.projects.reduce((sum, project) => sum + project.suspendidos.length, 0),
           failures, skipped }))
         watchDeadline = stopped ? undefined : await vigilar(orca, { ...source, view, projects }, own,
-          terminal => !stopped && !unsafe.get(terminal), id)
+          terminal => !stopped && !unsafe.get(terminal), id, visible)
         if (!stopped) watchDeadline = Math.min(watchDeadline ?? Infinity, readRetryAt(orca))
         const updated = { ...visible(view), bot: bot.status() }
         recent = { view: updated, complete: source.complete }
@@ -330,6 +340,32 @@ export default function activate(
       void read().catch(() => undefined)
     // A pending recheck keeps its own time: nothing postpones it and the minute does not apply.
     }, recheckAt === undefined ? Math.max(wait, started + minute - performance.now()) : recheckAt - performance.now())
+  }
+
+  // Sends the latest view to the panel and the bar without reading Orca. Returns the code of a bar failure.
+  async function publishNotices() {
+    if (stopped || !recent || !('view' in recent)) return
+    recent = { ...recent, view: visible(recent.view) }
+    orca.panels.post('pendientes.changed', { ok: true })
+    try {
+      await updateQuestionsStatus(orca, recent.view, recent.complete)
+    } catch (cause) {
+      return toPanelError(cause, 'statusBar.update', 'Orca no pudo actualizar la barra.').logCode
+    }
+  }
+
+  async function showAgain(key: string) {
+    touched.delete(key)
+    if (inflight) await inflight.catch(() => undefined)
+    else if (!recent || performance.now() - started >= minute) {
+      // Not schedule(): that would replace the pending read, and this one covers it.
+      clearTimeout(timer)
+      // read() already reported the failure in the log and notified the panel.
+      await read().catch(() => undefined)
+    }
+    const code = await publishNotices()
+    if (code) orca.log(JSON.stringify({ event: 'panel.focus', id: randomUUID(), outcome: 'degraded',
+      operation: 'statusBar.update', code }))
   }
 
   async function channelsView(view: Snapshot, channels: ChannelsState): Promise<ChannelsView> {
@@ -418,12 +454,15 @@ export default function activate(
 
   orca.panels.handle('pendientes', async input => {
     let view: Snapshot
-    if (inflight) view = await inflight
-    else if (!recent || performance.now() - started >= minute) {
+    // The panel asks again right after a tap: that must not wait for Orca, however old the view is.
+    const tapped = performance.now() - touchedAt < debounce && recent !== undefined && 'view' in recent
+    const old = !recent || performance.now() - started >= minute
+    if (inflight && !tapped) view = await inflight
+    else if (old && !tapped) {
       clearTimeout(timer)
       view = await read()
     } else {
-      if (input?.refresh) schedule(0)
+      if (!inflight && (input?.refresh || old)) schedule(0)
       if ('error' in recent) throw recent.error
       view = visible(recent.view)
     }
@@ -751,7 +790,9 @@ export default function activate(
         throw new PanelError('invalid_params', 'La pestaña indicada no es válida.', 'invalid_terminal', operation)
       }
       const raw = input as Record<string, unknown>
-      if (Object.keys(raw).some(key => key !== 'terminal')) {
+      const { since } = raw
+      if (Object.keys(raw).some(key => key !== 'terminal' && key !== 'since') ||
+          (since !== undefined && (typeof since !== 'string' || since.length > 40 || !Number.isFinite(Date.parse(since))))) {
         throw new PanelError('invalid_params', 'La pestaña indicada no es válida.', 'invalid_terminal', operation)
       }
       try {
@@ -761,7 +802,17 @@ export default function activate(
       }
       operation = 'terminal.focus'
       const { focused } = await orca.host.call('terminal.focus', { terminalId: terminal })
-      orca.log(JSON.stringify({ event: 'panel.focus', id, terminal, outcome: 'success', focused }))
+      let code: string | undefined
+      const hidden = focused && typeof since === 'string'
+      if (hidden) {
+        const key = noticeId(terminal, since)
+        clearTimeout(touched.get(key))
+        touched.set(key, setTimeout(() => void showAgain(key), touchedFor))
+        touchedAt = performance.now()
+        code = await publishNotices()
+      }
+      orca.log(JSON.stringify({ event: 'panel.focus', id, terminal, outcome: code ? 'degraded' : 'success', focused, hidden,
+        ...(code && { operation: 'statusBar.update', code }) }))
       return { focused }
     } catch (cause) {
       const error = toPanelError(cause, operation, 'No se pudo enfocar la pestaña en Orca.')
@@ -792,6 +843,7 @@ export default function activate(
   stop = async () => {
     stopped = true
     clearTimeout(timer)
+    for (const pending of touched.values()) clearTimeout(pending)
     line.stop()
     await waitForRead()
   }

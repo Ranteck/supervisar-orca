@@ -10,6 +10,7 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { mountStarted } from './started.fixture.ts'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import * as rawMain from '../src/worker.ts'
+import { updateQuestionsStatus, vigilar } from '../src/vigia-worker.ts'
 
 const isolatedStateDir = mkdtempSync(join(tmpdir(), 'supervisar-vigia-state-'))
 const main = { ...rawMain, default: (orca: OrcaWorkerApi, estadoPath?: string) => rawMain.default(orca, estadoPath, isolatedStateDir) }
@@ -1702,3 +1703,17 @@ test('without projects it does not read again on its own', () => withReads(async
   await advanceAndFlush(20 * minute)
   assert.equal(h.refreshes(), first)
 }))
+
+test('REQ-3: the bar skips tapped tab notices, also one tapped while the watcher runs', async () => {
+  const notice = { terminal: 'term_perm', name: 'orq-importar', kind: 'permiso' as const, since: '2026-12-24T19:00:00Z' }
+  const view = (tocado?: true) => ({ checking: true, incomplete: true, complete: false, projects: [{
+    id: 'alpha', name: 'alpha', questions: [], conflicts: [], caidos: [], suspendidos: [],
+    avisos_pestana: [{ ...notice, ...(tocado && { tocado }) }]
+  }] })
+  const texts: string[] = []
+  const orca = { log: () => {}, host: { call: async (_method: string, params: { text: string }) => { texts.push(params.text) } } }
+  const source = { view: view(), settings: {}, watched: [], projects: [], known: [], reads: [], mail: [], complete: false }
+  await updateQuestionsStatus(orca as never, view(true), true)
+  await vigilar(orca as never, source as never, new Set(), () => true, 'id', () => view(true))
+  assert.deepEqual(texts, ['0 preguntas', '0 preguntas'])
+})
