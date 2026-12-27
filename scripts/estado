@@ -826,7 +826,7 @@ def unsent_question(handle, agent):
     return at, None
 
 
-# Lista cerrada: fuera de estas palabras, nada del comando sale de `estado`.
+# Lista cerrada: del comando solo salen el programa, si pasa el filtro, y uno de estos subcomandos.
 SHOWN_SUBCOMMANDS = {
     "git": {"add", "apply", "branch", "checkout", "cherry-pick", "clean", "clone", "commit", "fetch", "merge", "pull",
             "push", "rebase", "reset", "restore", "revert", "rm", "stash", "switch", "tag", "worktree"},
@@ -836,7 +836,7 @@ SHOWN_SUBCOMMANDS = {
 }
 # Un `cd` inicial tapa el programa; `rtk` lo antepone un hook.
 _COMMAND_LEAD = re.compile(r"""\s*(?:cd[ \t]+(?:"[^"$`\\\n]*"|'[^'\n]*'|[\w./~@+-]+)[ \t]*(?:&&|;)\s*)?(?:rtk[ \t]+(?:bypass(?:[ \t]+|(?=[ \t]*(?:\n|$))))?)?""")
-# Minúsculas, corto y con pocas cifras: una clave pegada en el lugar del programa no pasa.
+# Filtro por forma, no una garantía: descarta lo que no parece un nombre de programa.
 _PROGRAM = re.compile(r"(?=[^a-z]*[a-z])(?!(?:sk|pk|rk|glpat|xox[a-z])-)(?!(?:\D*\d){4})[a-z0-9][a-z0-9.+-]{0,19}")
 _NOT_PROGRAMS = {"case", "cd", "export", "for", "if", "until", "while"}
 _TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")

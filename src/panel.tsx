@@ -84,7 +84,7 @@ type BotErrorState = { message: string; place: 'top' | 'collapsible' }
 const botError = atom<BotErrorState | null>(null)
 const botRestartNotice = atom<string | null>(null)
 
-// `estado` sends `orq-?` when the job has none written down; the skill relies on it, so only the panel words it.
+// `estado` sends `orq-?` when the question is not tied to any job; that output does not change, and only the panel words it.
 const UNNAMED = 'orq-?'
 const askerName = (name: string, unnamed = 'quien preguntó') => name === UNNAMED ? unnamed : name
 const jobLabel = (name: string) => askerName(name, 'Sin trabajo anotado')
