@@ -201,8 +201,8 @@ export default function activate(
   const bot = botRelay(orca, own, answerQuestion, readState, answered, stateDir)
   const line = lineReader(orca, trazaPath, cliDirectory)
 
-  function visible(view: Snapshot): Snapshot {
-    const filtered = filterSnapshot(view, answered, settled, touched)
+  function visible(view: Snapshot, hidden: ReadonlyMap<string, unknown> = touched): Snapshot {
+    const filtered = filterSnapshot(view, answered, settled, hidden)
     return !reopened.size ? filtered : {
       ...filtered,
       projects: filtered.projects.map(project => {
@@ -354,7 +354,7 @@ export default function activate(
       orca.panels.post('pendientes.changed', { ok: true })
     } else if (recent.last) {
       // The panel already has the failure; only the bar is written, as incomplete.
-      bar = { view: visible(recent.last.view), complete: false }
+      bar = { view: visible(recent.last.view, new Map()), complete: false }
     } else return
     try {
       await updateQuestionsStatus(orca, bar.view, bar.complete)

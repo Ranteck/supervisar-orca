@@ -5623,3 +5623,18 @@ test('REQ-5: same terminal and since with another pide or kind shows right away;
     assert.ok(worker.logs.some(line => line.includes('"terminal":"term_missing"') && line.includes('"hidden":false')))
   })
 })
+
+test('failed read: tapping the only notice keeps the bar at 1 pregunta with warning tone', async () => {
+  await withTabNotices(async ({ env, notices, tap, advance, bar }) => {
+    sourceState(env, { ...fixture.alpha, questions: [], conflicts: [], caidos: [], suspendidos: [], avisos_pestana: [pided] })
+    await advance(minute + 1)
+    await notices()
+    assert.equal(bar(), '1 pregunta')
+    env.failProjectList(true)
+    await advance(minute + 1)
+    await assert.rejects(notices)
+    await tap()
+    assert.equal(bar(), '1 pregunta')
+    assert.equal((env.host.callsOf('statusBar.update').at(-1) as { tone: string }).tone, 'warning')
+  })
+})
