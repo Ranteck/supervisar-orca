@@ -1,5 +1,6 @@
 import { channelFixture } from './channel-fixture'
 import { projectOpen, toggleProject } from './project-fixture'
+import { mock } from 'node:test'
 import { assert, hostError, mockHost, mount, test } from 'orca/testing'
 import * as panel from '../src/panel'
 import type { BotStatus, Channel, ChannelsView, ReplyInput } from '../src/protocol'
@@ -4974,3 +4975,32 @@ test('REQ-10: a new hour mounts its relative time again, so it starts from the c
     assert.deepEqual(times.map(node => String(node.key)), times.map(node => String(node.props?.at)))
   } finally { ui.unmount() }
 })
+
+for (const below of [true, false]) {
+  test(`the hint of a tapped notice only silences Nadie te necesita, with ${below ? 'a' : 'no'} turn below`, async () => {
+    mock.timers.enable({ apis: ['setTimeout'] })
+    const permit = { terminal: 'term_permit', name: 'orq-importar', kind: 'permiso' as const, since: reasonAt }
+    let notices: object[] = [permit]
+    const ui = await mount(panel, { host: mockHost({ requests: {
+      pendientes: () => ({ incomplete: false, complete: true, projects: [
+        { ...empty, id: 'alpha', name: 'alpha', caidos: below ? [marked] : [], avisos_pestana: notices }
+      ] }),
+      'ir-a-pestana': () => ({ focused: true })
+    } }) })
+    try {
+      await ui.press(permissionRow)
+      notices = [{ ...permit, tocado: true }]
+      await ui.press({ type: 'IconButton', label: 'Actualizar' })
+      // One step ends one of the panel's pauses; 60 outlast its wait for the window.
+      for (let step = 0; step < 60; step++) {
+        mock.timers.tick(1000)
+        await ui.settled()
+      }
+      assert.ok(ui.find({ type: 'Text', text: 'Si no ves la pestaña acá y tenés otra ventana de Orca, buscala ahí.' }))
+      assert.equal(ui.find({ type: 'EmptyState' })?.label, below ? 'Te toca algo más abajo' : undefined)
+    } finally {
+      ui.unmount()
+      mock.timers.reset()
+    }
+  })
+}

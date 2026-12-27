@@ -1298,9 +1298,9 @@ export default function Panel() {
     {snapshot?.bot && <BotPending pending={snapshot.bot.pending} entries={entries} isBot={isBotChannel} />}
     {orphan && <Elsewhere row={orphan} />}
     {/* Folded projects still have pending work, so an all-folded queue is not an empty state. */}
-    {snapshot && total === 0 && !orphan && !partial && !snapshot.checking && !read(error) && (hasTurnBelow
+    {snapshot && total === 0 && !partial && !snapshot.checking && !read(error) && (hasTurnBelow
       ? <EmptyState icon="bell" title="Te toca algo más abajo" description="Abrí los grupos que dicen «te toca»." />
-      : <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />)}
+      : !orphan && <EmptyState icon="check" title="Nadie te necesita" description="No hay preguntas ni conflictos abiertos." />)}
     {shownGroups.length > 0 && <Stack gap="lg">
       {shownGroups.map(({ project, entries }) => {
         const open = !folded.includes(project.id)
