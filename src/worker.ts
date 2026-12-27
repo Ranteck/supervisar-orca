@@ -463,7 +463,7 @@ export default function activate(
   orca.panels.handle('pendientes', async input => {
     let view: Snapshot
     // The panel asks again right after a tap: that must not wait for Orca, however old the view is.
-    const tapped = performance.now() - touchedAt < debounce && recent !== undefined && 'view' in recent
+    const tapped = !input?.refresh && performance.now() - touchedAt < debounce && recent !== undefined && 'view' in recent
     const old = !recent || performance.now() - started >= minute
     if (inflight && !tapped) view = await inflight
     else if (old && !tapped) {
