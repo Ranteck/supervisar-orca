@@ -1461,7 +1461,7 @@ def _snapshot(executor, pregunta=None):
             if verified_close:
                 excluded_runs[run_id] = "closed"
             # A newer alta may be a resume; only its own registration can diagnose a fall.
-            elif latest_alta[run_id] == alta and (paused or
+            elif latest_alta[run_id] == alta and (paused or shell or
                 datetime.fromisoformat(alta["created_at"].replace("Z", "+00:00")) > fall_cutoff
             ):
                 # Un intent pausado no está caído: sus preguntas siguen abiertas en la lista común.
