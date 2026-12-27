@@ -7,7 +7,7 @@ import { botRelay, defaultStateDir, readChannelStatus, readChannels, readTelegra
 import { replyBodyError } from './bot'
 import { reopener } from './reabrir'
 import { lineReader } from './linea'
-import type { ChannelsInput, ChannelsState, ChannelsView, Snapshot } from './protocol'
+import type { ChannelsInput, ChannelsState, ChannelsView, Snapshot, TabNotice } from './protocol'
 
 const minute = 60_000
 const debounce = 5_000
@@ -71,7 +71,8 @@ function toPanelError(cause: unknown, fallbackOperation: string, fallbackMessage
   return new PanelError(asHostCode(rawCode), fallbackMessage, rawCode ?? 'host_call_failed', fallbackOperation, cause)
 }
 
-const noticeId = (terminal: string, since: string) => JSON.stringify([terminal, since])
+const noticeId = (item: Pick<TabNotice, 'terminal' | 'since' | 'kind' | 'pide'>) =>
+  JSON.stringify([item.terminal, item.since, item.kind, item.pide ?? null])
 
 // A normal reply hides only the question; a later conflict on the same msg_id stays visible until settled.
 // Free-text replies are hidden too: the next move is the orchestrator's.
@@ -91,7 +92,7 @@ function filterSnapshot(view: Snapshot, answered: ReadonlySet<string>, settled: 
         questions,
         conflicts,
         ...(project.avisos_pestana && { avisos_pestana: project.avisos_pestana.map(({ tocado, ...item }) =>
-          touched.has(noticeId(item.terminal, item.since)) ? { ...item, tocado: true as const } : item) }),
+          touched.has(noticeId(item)) ? { ...item, tocado: true as const } : item) }),
         ...(project.en_espera && { en_espera: project.en_espera.filter(item => !item.waiting_msg || !gone.has(item.waiting_msg)) })
       }
     })
@@ -811,9 +812,14 @@ export default function activate(
       operation = 'terminal.focus'
       const { focused } = await orca.host.call('terminal.focus', { terminalId: terminal })
       let code: string | undefined
-      const hidden = focused && typeof since === 'string'
-      if (hidden) {
-        const key = noticeId(terminal, since)
+      const lastView = recent && ('view' in recent ? recent.view : recent.last?.view)
+      const notice = focused && typeof since === 'string' && lastView
+        ? lastView.projects.flatMap(project => project.avisos_pestana ?? [])
+            .find(item => item.terminal === terminal && item.since === since)
+        : undefined
+      const hidden = notice !== undefined
+      if (notice) {
+        const key = noticeId(notice)
         clearTimeout(touched.get(key))
         touched.set(key, setTimeout(() => void showAgain(key), touchedFor))
         touchedAt = performance.now()

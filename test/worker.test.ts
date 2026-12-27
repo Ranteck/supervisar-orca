@@ -5595,3 +5595,31 @@ test('REQ-5: a tap does not lose the event waiting to be read', async () => {
     assert.equal(reads(), before + 1)
   })
 })
+
+test('REQ-5: same terminal and since with another pide or kind shows right away; unknown notice hides nothing', async () => {
+  await withTabNotices(async ({ worker, notices, tap, report, advance, bar }) => {
+    await tap()
+    assert.deepEqual(await notices(), [touchedPided])
+    assert.equal(bar(), '1 pregunta')
+
+    const otherPide = { ...pided, pide: 'editar un archivo' }
+    report([otherPide])
+    await advance(minute + 1)
+    assert.deepEqual(await notices(), [otherPide])
+    assert.equal(bar(), '2 preguntas')
+
+    await tap(otherPide)
+    assert.deepEqual(await notices(), [{ ...otherPide, tocado: true }])
+    const otherKind = { terminal: pided.terminal, name: pided.name, kind: 'auto_mode' as const, since: pided.since }
+    report([otherKind])
+    await advance(minute + 1)
+    assert.deepEqual(await notices(), [otherKind])
+    assert.equal(bar(), '2 preguntas')
+
+    const missing = { terminal: 'term_missing', since: pided.since }
+    assert.deepEqual(await tap(missing), { focused: true })
+    assert.deepEqual(await notices(), [otherKind])
+    assert.equal(bar(), '2 preguntas')
+    assert.ok(worker.logs.some(line => line.includes('"terminal":"term_missing"') && line.includes('"hidden":false')))
+  })
+})
