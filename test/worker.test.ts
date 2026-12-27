@@ -212,7 +212,8 @@ test('bot show maps sibling events, keeps the full description and returns only 
           text: 'a'.repeat(500), ignored: true
         } },
         { id: 'e2', kind: 'commented', actor: { kind: 'bot' }, data: { ask: { questions: [{}, {}] } } },
-        { id: 'e3', kind: 'commented', actor: { kind: 'owner' }, data: { answers: 'e2', text: 'á'.repeat(501) } }
+        { id: 'e3', kind: 'commented', actor: { kind: 'owner' }, data: { answers: 'e2', text: 'á'.repeat(501) } },
+        { id: 'e4', kind: 'commented', actor: { kind: 'owner' }, data: { answers: 'e2', text: 'x'.repeat(498) + '\n\ny' } }
       ]
     } },
     'item:10': { error: 'backend_error' },
@@ -223,7 +224,8 @@ test('bot show maps sibling events, keeps the full description and returns only 
       items: [{ number: 9, status: 'done', chatId: 'chat_a', description, events: [
         { id: 'e1', kind: 'commented', actor: 'bot', ask: { prompt: '¿Sigo?', labels: ['sí', 'no'] }, text: 'a'.repeat(500) },
         { id: 'e2', kind: 'commented', actor: 'bot', ask: { prompt: '', labels: [] } },
-        { id: 'e3', kind: 'commented', actor: 'owner', answers: 'e2', textLength: 501 }
+        { id: 'e3', kind: 'commented', actor: 'owner', answers: 'e2', textLength: 501 },
+        { id: 'e4', kind: 'commented', actor: 'owner', answers: 'e2', text: 'x'.repeat(498) + ' y' }
       ] }, { number: 11, status: 'done', chatId: '', description: '', events: [] }], missing: [8]
     })
     await assert.rejects(() => fuentes.readBotItems(...env.context, 'Supervisor', { numbers: [9, 10] }),
@@ -2124,14 +2126,14 @@ test('two questions share the re-read Home and choices from distinct projects re
     env.botResponses({ 'page:': page(first, second), 'item:9': { result: first }, 'item:10': { result: second } })
     worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
     await readAfterBotRefresh(worker)
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', '  El lunes  ', '--json', '--full']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', 'El lunes', '--json', '--full']])
     const chosen = mockItem(alphaQuestion, 'fresh', 9, 'a) CSV')
     // A comment and a later correction cannot supersede the first linked owner answer.
     chosen.events.push({ id: 'e4', kind: 'commented', actor: { kind: 'owner' }, data: { text: 'b) JSON', answers: 'e2' } })
     env.botResponses({ 'item:9': { result: chosen }, 'item:10': { result: second } })
     await refreshBotCycle(worker)
     assert.deepEqual(env.readCommands().map(args => args.slice(3)), [
-      ['msg_beta', '--body', '  El lunes  ', '--json', '--full'], ['msg_alpha', '--body', 'a) CSV', '--json', '--full']
+      ['msg_beta', '--body', 'El lunes', '--json', '--full'], ['msg_alpha', '--body', 'a) CSV', '--json', '--full']
     ])
     assert.equal(commands(env, '--item').length, 0)
   } finally {
@@ -2355,7 +2357,7 @@ test('links the first valid publication on retry and never relays a rewritten it
 })
 
 test('a loose comment does not relay, and an invalid free answer is preserved with one note', async () => {
-  for (const [text, reason] of [['dos\nlíneas', 'multilinea'], ['a'.repeat(501), 'largo']]) {
+  for (const [text, reason] of [[' \n ', 'multilinea'], ['a'.repeat(501), 'largo']]) {
     const free = { ...alphaQuestion, options: [], options_text: '', recommended: null }
     const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(free, { item: 9 }) } })
     sourceState(env, { ...fixture.alpha, questions: [free] })
@@ -4919,6 +4921,77 @@ test('passes --pregunta only when verifying a single reply, not on periodic read
     }), { ok: true })
     assert.deepEqual(readArgs(), [['--json'], ['--json', '--pregunta', 'msg_alpha']])
   } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('reinicio del plugin: texto libre igual al escrito en el ítem confirma como respondida', async () => {
+  const env = setupPanelEnv(undefined, false, true, {
+    storage: {
+      'bot:sent:msg_alpha': markFor(alphaQuestion, { item: 9, answer: 'respondiendo', choiceEventId: 'e3' })
+    }
+  })
+  sourceState(env, {
+    ...fixture.alpha,
+    questions: [{ ...alphaQuestion, free_text: 'mejor el lunes' }],
+    conflicts: []
+  })
+  const item = mockItem(alphaQuestion, 'home', 9, 'mejor el\nlunes', 'needs_you')
+  env.botResponses({ 'item:9': { result: item }, send: { result: {} } })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    const saved = env.host.data().storage['bot:sent:msg_alpha'] as Record<string, unknown> | undefined
+    assert.equal(saved?.answer, 'respondida')
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('marca vieja sin título y opción cortada a 149 más … manda la opción entera y el texto libre', async () => {
+  const longOption = 'a) ' + 'palabra '.repeat(25).trimEnd()
+  const oldButton = longOption.slice(0, 149) + '…'
+  const oldQuestion = { ...alphaQuestion, options: [longOption, 'b) Esperar'] }
+  const oldAsk = 'alpha: ' + oldQuestion.question
+  const oldDescription = [
+    'Mensaje original: ' + oldQuestion.msg_id,
+    'Proyecto: alpha',
+    'Pregunta: ' + oldQuestion.question,
+    'Opciones:',
+    ...oldQuestion.options
+  ].join('\n')
+  const oldPublication = { ask: oldAsk, buttons: [oldButton, 'b) Esperar'], description: oldDescription }
+  const makeOldItem = (choiceText: string) => ({
+    item: { number: 9, chat: { id: 'home' }, status: 'needs_you', description: oldDescription },
+    events: [
+      { id: 'e1', kind: 'made', actor: { kind: 'bot' }, data: { title: oldAsk, description: oldDescription } },
+      { id: 'e2', kind: 'commented', actor: { kind: 'bot' },
+        data: { ask: { questions: [{ prompt: oldAsk, options: oldPublication.buttons.map(label => ({ label })) }] } } },
+      { id: 'e3', kind: 'commented', actor: { kind: 'owner' }, data: { text: choiceText, answers: 'e2' } }
+    ]
+  })
+  for (const [choiceText, expectedBody] of [
+    [oldButton, longOption],
+    ['mejor el\nlunes', 'mejor el lunes']
+  ]) {
+    const env = setupPanelEnv(undefined, false, true, {
+      storage: {
+        'bot:sent:msg_alpha': {
+          msgId: oldQuestion.msg_id, activation: '0'.repeat(32), project: 'alpha', chatId: 'home',
+          trigger: 'canal', at: Date.now(), state: 'enviado', item: 9, publication: oldPublication
+        }
+      }
+    })
+    sourceState(env, { ...fixture.alpha, questions: [oldQuestion] })
+    env.botResponses({ 'item:9': { result: makeOldItem(choiceText) } })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      await readAfterBotRefresh(worker)
+      assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', expectedBody, '--json', '--full']])
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  }
 })
 
 test('reinicio del plugin: texto libre no debe confirmar como respondida una respuesta respondiendo del bot', async () => {

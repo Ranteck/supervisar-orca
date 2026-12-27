@@ -111,11 +111,18 @@ test('rejects an answered ask when its prompt or ordered buttons differ', () => 
   }
 })
 
-test('a handwritten label or changed option blocks any later choice for that ask', () => {
+test('a handwritten label or changed option is delivered, while empty and oversize remain rejected', () => {
+  const choose = (text: string) =>
+    ownerChoice({ ...item, events: [made, published, { ...choice, text }] }, question, brief, undefined)
+  assert.deepEqual(choose('mejor el\nlunes'), { eventId: choice.id, body: 'mejor el lunes' })
+  assert.deepEqual(choose('a) Seguir, dale'), { eventId: choice.id, body: 'a) Seguir, dale' })
+  assert.deepEqual(choose(' \n '), { eventId: choice.id, rejected: 'multilinea' })
+  assert.deepEqual(choose('x'.repeat(501)), { eventId: choice.id, rejected: 'largo' })
+  assert.deepEqual(choose('x'.repeat(498) + '\n\ny'), { eventId: choice.id, body: 'x'.repeat(498) + ' y' })
   for (const text of ['a', 'a) pero sin el paso 2']) {
     const first = { ...choice, id: 'invalid', text }
     const answered = { ...item, events: [made, published, first, choice] }
-    assert.deepEqual(ownerChoice(answered, question, brief, undefined), { eventId: first.id, rejected: 'opcion_invalida' })
+    assert.deepEqual(ownerChoice(answered, question, brief, undefined), { eventId: first.id, body: text })
     assert.equal(ownerChoice(answered, question, brief, first.id), undefined)
   }
 })
@@ -176,31 +183,62 @@ test('rejects one button with distinct source options but accepts identical opti
     { eventId: choice.id, body: original })
 })
 
-test('retains free answers exactly and rejects empty, multiline, control or oversize bodies', () => {
+test('normalizes written free answers to one line and rejects empty or oversize bodies', () => {
   const source = { ...question, options: [] }
   const expected = { ...brief, buttons: [] }
   const ask = { ...published, ask: { prompt: brief.ask, labels: [] } }
   const select = (fields: Partial<BotEvent>) =>
     ownerChoice({ ...item, events: [made, ask, { ...choice, ...fields }] }, source, expected, undefined)
-  assert.deepEqual(select({ text: '  Texto  ' }), { eventId: choice.id, body: '  Texto  ' })
+  assert.deepEqual(select({ text: '  Texto  ' }), { eventId: choice.id, body: 'Texto' })
+  assert.deepEqual(select({ text: 'dos\nlíneas' }), { eventId: choice.id, body: 'dos líneas' })
+  assert.deepEqual(select({ text: 'control\u0085' }), { eventId: choice.id, body: 'control' })
+  assert.deepEqual(select({ text: 'otra\u2028línea' }), { eventId: choice.id, body: 'otra línea' })
   assert.deepEqual(select({ text: 'x'.repeat(500) }), { eventId: choice.id, body: 'x'.repeat(500) })
-  for (const text of ['', '  ', 'dos\nlíneas', 'control\u0085', 'otra\u2028línea']) {
+  assert.deepEqual(select({ text: 'x'.repeat(498) + '\n\ny' }), { eventId: choice.id, body: 'x'.repeat(498) + ' y' })
+  for (const text of ['', '  ', ' \n ']) {
     assert.equal(replyBodyError(text), 'multilinea')
     assert.deepEqual(select({ text }), { eventId: choice.id, rejected: 'multilinea' })
+  }
+  for (const text of ['dos\nlíneas', 'control\u0085', 'otra\u2028línea']) {
+    assert.equal(replyBodyError(text), 'multilinea')
   }
   assert.equal(replyBodyError('x'.repeat(501)), 'largo')
   assert.deepEqual(select({ text: undefined, textLength: 501 }), { eventId: choice.id, rejected: 'largo' })
   assert.deepEqual(select({ text: 'x'.repeat(501) }), { eventId: choice.id, rejected: 'largo' })
 })
 
-test('checks the full option body even when its normalized button is valid', () => {
-  for (const [option, rejected] of [['a) Dos\nlíneas', 'multilinea'], ['a) ' + 'x'.repeat(500), 'largo']]) {
+test('normalizes a matched option to one line, preserves exact options, and still checks empty or length limits', () => {
+  for (const [option, expectedResult] of [
+    ['a) Dos\nlíneas', { eventId: choice.id, body: 'a) Dos líneas' }],
+    ['a) Autorizar', { eventId: choice.id, body: 'a) Autorizar' }],
+    ['a) CSV (UTF-8) | plano', { eventId: choice.id, body: 'a) CSV (UTF-8) | plano' }],
+    ['a) ' + 'x'.repeat(500), { eventId: choice.id, rejected: 'largo' }]
+  ] as const) {
     const source = { ...question, options: [option] }
     const button = optionButton(option)
     const expected = { ...brief, buttons: [button] }
     const events = [{ ...made, title: expected.ask }, { ...published, ask: { prompt: expected.ask, labels: expected.buttons } }, { ...choice, text: button }]
-    assert.deepEqual(ownerChoice({ ...item, events }, source, expected, undefined), { eventId: choice.id, rejected })
+    assert.deepEqual(ownerChoice({ ...item, events }, source, expected, undefined), expectedResult)
   }
+  // Empty button/option after normalization is rejected.
+  const emptySource = { ...question, options: [' \n '] }
+  const emptyExpected = { ...brief, buttons: [''] }
+  const emptyEvents = [{ ...made, title: emptyExpected.ask }, { ...published, ask: { prompt: emptyExpected.ask, labels: emptyExpected.buttons } }, { ...choice, text: '' }]
+  assert.deepEqual(ownerChoice({ ...item, events: emptyEvents }, emptySource, emptyExpected, undefined), { eventId: choice.id, rejected: 'multilinea' })
+})
+
+test('matches a button by its position in brief.buttons even when optionButton cuts differently now', () => {
+  const long = 'a) ' + 'palabra '.repeat(25).trimEnd()
+  const oldButton = long.slice(0, 149) + '…'
+  assert.notEqual(oldButton, optionButton(long))
+  const source = { ...question, options: [long] }
+  const oldBrief = { ...brief, buttons: [oldButton] }
+  const events = [
+    made,
+    { ...published, ask: { prompt: oldBrief.ask, labels: oldBrief.buttons } },
+    { ...choice, text: oldButton }
+  ]
+  assert.deepEqual(ownerChoice({ ...item, events }, source, oldBrief, undefined), { eventId: choice.id, body: long })
 })
 
 test('the brief quotes only allowed fields, keeps the full options, and gives the exact ask and buttons', () => {
@@ -322,7 +360,7 @@ test('rejects a made from another question, missing creation fields and edited h
   assert.deepEqual(ownerChoice(valid, question, brief, undefined), { eventId: choice.id, body: choice.text })
   assert.equal(linkedItem(question.msg_id, [{ ...item, number: 1 }, valid], item.chatId, brief), valid)
   assert.deepEqual(ownerChoice({ ...valid, events: [made, published, { ...choice, text: ' a) Seguir ' }] },
-    question, brief, undefined), { eventId: choice.id, rejected: 'opcion_invalida' })
+    question, brief, undefined), { eventId: choice.id, body: 'a) Seguir' })
 })
 
 test('cuts by activation and sends earlier ones once on si', () => {

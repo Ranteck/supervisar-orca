@@ -315,7 +315,7 @@ def bot_event(event):
     if data.get("answers") is not None:
         mapped["answers"] = checked(data["answers"], str)
     if data.get("text") is not None:
-        text = checked(data["text"], str)
+        text = re.sub(r"[\\s\\x00-\\x1f\\x7f-\\x9f]+", " ", checked(data["text"], str)).strip()
         # Count UTF-16 units to match the panel's body length check.
         length = len(text.encode("utf-16-le")) // 2
         if length > 500:

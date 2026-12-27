@@ -377,7 +377,7 @@ test('a single corrupt bot:sent mark does not paralyze valid choices or new forw
   const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     const view = await readAfterBotRefresh(worker)
-    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', '  El lunes  ', '--json', '--full']])
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_beta', '--body', 'El lunes', '--json', '--full']])
     assert.equal(commands(env, 'handoff').length, 1)
     assert.ok(view.bot)
     assert.equal(view.bot.pending.some(row => row.msgId === 'msg_corrupt'), false)
@@ -538,12 +538,18 @@ test('adversarial table: forgery, stale ask, colliding buttons, and body validat
     ['edited after choice', { events: [made1, ask1, { id: 'e3', kind: 'commented', actor: 'owner', answers: 'e2', text: 'a) sí' }, { id: 'e4', kind: 'edited', actor: 'bot' }] }],
     ['made title mismatch', { events: [{ ...made1, title: 'Otro?' }, ask1, { id: 'e3', kind: 'commented', actor: 'owner', answers: 'e2', text: 'a) sí' }] }],
     ['reordered buttons', { events: [made1, { ...ask1, ask: { prompt: b1.ask, labels: ['b) no', 'a) sí'] } }, { id: 'e3', kind: 'commented', actor: 'owner', answers: 'e2', text: 'a) sí' }] }],
-    ['extra button', { events: [made1, { ...ask1, ask: { prompt: b1.ask, labels: [...b1.buttons, 'c) quizás'] } }, { id: 'e3', kind: 'commented', actor: 'owner', answers: 'e2', text: 'a) sí' }] }],
-    ['handwritten label', { events: [made1, ask1, { id: 'e3', kind: 'commented', actor: 'owner', answers: 'e2', text: 'a' }] }],
-    ['handwritten prefix', { events: [made1, ask1, { id: 'e3', kind: 'commented', actor: 'owner', answers: 'e2', text: 'a) sí pero sin paso 2' }] }]
+    ['extra button', { events: [made1, { ...ask1, ask: { prompt: b1.ask, labels: [...b1.buttons, 'c) quizás'] } }, { id: 'e3', kind: 'commented', actor: 'owner', answers: 'e2', text: 'a) sí' }] }]
   ]
   for (const [label, patch] of badPublications) {
     assert.deepEqual(ownerChoice({ ...itemBase, ...patch }, q1, b1, undefined), { eventId: 'e3', rejected: 'opcion_invalida' }, label)
+  }
+
+  for (const [label, text] of [['handwritten label', 'a'], ['handwritten prefix', 'a) sí pero sin paso 2']]) {
+    assert.deepEqual(
+      ownerChoice({ ...itemBase, events: [made1, ask1, { id: 'e3', kind: 'commented', actor: 'owner', answers: 'e2', text }] }, q1, b1, undefined),
+      { eventId: 'e3', body: text },
+      label
+    )
   }
 
   // Two distinct >150-char options colliding on truncated button -> rejected, never guesses

@@ -107,16 +107,18 @@ export function ownerChoice(item: BotItem, question: Question, brief: PublishedQ
 
   if (!matchesPublication(item, brief)) return { eventId, rejected: 'opcion_invalida' }
   if (choice.textLength !== undefined) return { eventId, rejected: 'largo' }
-  const text = choice.text ?? ''
+  const text = singleLine(choice.text ?? '')
   const textError = replyBodyError(text)
   if (textError) return { eventId, rejected: textError }
   if (!question.options.length) return { eventId, body: text }
 
-  const matches = new Set(question.options.filter(value => optionButton(value) === text))
+  const matches = new Set(question.options.filter((_, i) => brief.buttons[i] === text))
   const [option] = matches
-  if (matches.size !== 1 || option === undefined) return { eventId, rejected: 'opcion_invalida' }
-  const optionError = replyBodyError(option)
-  return optionError ? { eventId, rejected: optionError } : { eventId, body: option }
+  if (matches.size > 1) return { eventId, rejected: 'opcion_invalida' }
+  if (matches.size === 0 || option === undefined) return { eventId, body: text }
+  const body = singleLine(option)
+  const optionError = replyBodyError(body)
+  return optionError ? { eventId, rejected: optionError } : { eventId, body }
 }
 
 function singleLine(text: string): string {
