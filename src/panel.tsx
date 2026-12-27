@@ -4,6 +4,7 @@ import { atom, Badge, Box, Button, Callout, Card, Collapsible, EmptyState, Field
 import type { PanelContext, PluginRequests, Tone } from 'orca'
 import type { BotStatus, Channel, ChannelsInput, ChannelsView, Conflict, ProjectView, Question, Reason, ReplyInput, Snapshot, TabNotice } from './protocol'
 import { jobName, LineDetail, lineProjectCount, LineSection, needsYou, selectedLineFila, setupLine } from './linea-panel'
+import { UNNAMED, askerName, cutAtWord, isPath, jobLabel, safeSlice, withoutReplacement } from './pregunta'
 import { until } from './wait'
 
 type PanelQuestion = Question & { recommended?: number | null; options_text?: string }
@@ -84,10 +85,6 @@ type BotErrorState = { message: string; place: 'top' | 'collapsible' }
 const botError = atom<BotErrorState | null>(null)
 const botRestartNotice = atom<string | null>(null)
 
-// `estado` sends `orq-?` when the question is not tied to any job; that output does not change, and only the panel words it.
-const UNNAMED = 'orq-?'
-const askerName = (name: string, unnamed = 'quien preguntó') => name === UNNAMED ? unnamed : name
-const jobLabel = (name: string) => askerName(name, 'Sin trabajo anotado')
 // Closed notices are persisted as text, so ones saved earlier still carry it, always at the start.
 const rewordSaved = (text: string) => text
   .replace(`La pregunta de ${UNNAMED} `, 'La pregunta que tenías abierta ')
@@ -397,30 +394,11 @@ async function respond(entry: Entry, input: ReplyInput, source?: 'draft' | numbe
   }
 }
 
-/** Slice `text` to at most `max` UTF-16 code units without splitting a surrogate pair. */
-function safeSlice(text: string, max: number) {
-  if (max <= 0) return ''
-  if (text.length <= max) return text
-  const lead = text.charCodeAt(max - 1)
-  const trail = text.charCodeAt(max)
-  const end = lead >= 0xd800 && lead <= 0xdbff && trail >= 0xdc00 && trail <= 0xdfff ? max - 1 : max
-  return text.slice(0, end)
-}
-
 function cleanDraft(value: string) {
   const collapsed = value.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029 ]+/g, match =>
     /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(match) ? ' ' : match
   )
   return safeSlice(collapsed, 500)
-}
-
-/** Truncate `text` to at most `max` chars, cut at the last space (mid-word if none) plus '…'; `consumed` is the cut offset in `text`. */
-function cutAtWord(text: string, max: number): { heading: string; consumed: number } {
-  if (text.length <= max) return { heading: text, consumed: text.length }
-  const slice = safeSlice(text, max - 1)
-  const space = slice.lastIndexOf(' ')
-  const prefix = (space > 0 ? slice.slice(0, space) : slice).trimEnd()
-  return { heading: prefix + '…', consumed: prefix.length }
 }
 
 /** Up to the first line break or sentence end (., ?, ! after at least 14 chars; a period only before a capital, ¿, ¡ or at the end), then `cutAtWord` to at most `max` chars; `consumed` is the offset in `text` where the remainder begins. */
@@ -430,10 +408,6 @@ function cutTitle(text: string, max: number): { heading: string; consumed: numbe
   const head = text.slice(0, headEnd).trimEnd()
   if (head.length <= max) return { heading: head, consumed: headEnd }
   return cutAtWord(head, max)
-}
-
-function withoutReplacement(question: string) {
-  return question.replace(/\s*(?:[·—–-]\s*)?(?:\(\s*reemplaza a\s+msg_[\p{L}\p{N}_-]+(?:[\s,]+(?:y\s+)?msg_[\p{L}\p{N}_-]+)*\s*\)|\breemplaza a\s+msg_[\p{L}\p{N}_-]+(?:[\s,]+(?:y\s+)?msg_[\p{L}\p{N}_-]+)*)/giu, '')
 }
 
 // The waiting line hides a question only when it holds all of it: estado cuts long ones.
@@ -946,8 +920,6 @@ function FallenRow({ project, item, hint }: { project: ProjectView; item: PanelF
   </ListItem>
 }
 
-const PATH = /^(?:[\w.@~-]+\/)+[\w.@~-]+$|^\/(?:[\w.@~-]+\/)*[\w.@~-]+$/
-
 function optionLabel(option: string) {
   const sep = option.indexOf(')')
   return sep === -1 ? null : option.slice(0, sep).trim().toLowerCase()
@@ -1011,7 +983,7 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
   const uncertainRow = 'incierto:' + id
   const { heading, rest } = splitQuestion(withoutReplacement(item.question), 200)
   const context = item.context.trim()
-  const isPath = PATH.test(context)
+  const path = isPath(context)
   const at = Date.parse(item.created_at)
   const optionLabels = item.options.map(optionLabel)
   const matchedLabels = new Set(optionLabels.filter((label): label is string => label !== null))
@@ -1043,12 +1015,12 @@ function Detail({ entries, index, outsideQueue = false }: { entries: Entry[]; in
         <TabButton terminal={terminal} disabled={false} onPress={() => focus(id)} />
       </Row>
       <Separator />
-      {context && !isPath && <Box maxHeight={240} scroll="y" shrink={false}>
+      {context && !path && <Box maxHeight={240} scroll="y" shrink={false}>
         <Card>
           <Markdown content={context} />
         </Card>
       </Box>}
-      {isPath && <KeyValue items={[{ label: 'Contexto', value: context, code: true }]} />}
+      {path && <KeyValue items={[{ label: 'Contexto', value: context, code: true }]} />}
       {conflict && <Stack gap="sm">
         <Callout tone="warning" title="Respondieron distinto">
           <Text>

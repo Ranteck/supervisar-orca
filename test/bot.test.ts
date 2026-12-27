@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { botBrief, canAnswer, dueForward, linkedItem, nextDeadline, optionButton, ownerChoice, parseChannel, relayChat, replyBodyError } from '../src/bot'
+import { botBrief, canAnswer, dueForward, legacyPublication, linkedItem, matchesPublication, nextDeadline, optionButton, ownerChoice, parseChannel, relayChat, replyBodyError } from '../src/bot'
 import type { RelayChat, Sent } from '../src/bot'
 import type { BotEvent, BotItem, Question } from '../src/protocol'
 
@@ -121,17 +121,21 @@ test('a handwritten label or changed option blocks any later choice for that ask
 })
 
 test('rejects a different full description even when the linked message, ask and buttons match', () => {
-  const prefix = '¿' + 'x'.repeat(137)
+  const prefix = '¿' + 'x'.repeat(500)
   for (const [original, overwritten] of [
-    [botBrief(question, 'Alpha'), botBrief(question, 'Beta')],
+    [botBrief({ ...question, options: ['a) ' + 'x'.repeat(160) + ' uno'] }, 'Alpha'),
+      botBrief({ ...question, options: ['a) ' + 'x'.repeat(160) + ' dos'] }, 'Alpha')],
     [botBrief({ ...question, question: prefix + ' primera?' }, 'Alpha'),
       botBrief({ ...question, question: prefix + ' segunda?' }, 'Alpha')]
   ]) {
     assert.equal(original.ask, overwritten.ask)
     assert.deepEqual(original.buttons, overwritten.buttons)
-    const events = [{ ...published, ask: { prompt: overwritten.ask, labels: overwritten.buttons } }, choice]
+    const events = [{ ...made, title: overwritten.title, description: overwritten.description },
+      { ...published, ask: { prompt: overwritten.ask, labels: overwritten.buttons } }, choice]
     const rewritten = { ...item, description: overwritten.description, events }
     assert.equal(linkedItem(question.msg_id, [rewritten]), rewritten)
+    assert.equal(matchesPublication(rewritten, overwritten), true)
+    assert.equal(matchesPublication(rewritten, original), false)
     assert.deepEqual(ownerChoice(rewritten, question, original, undefined),
       { eventId: choice.id, rejected: 'opcion_invalida' })
   }
@@ -143,6 +147,9 @@ test('normalizes button whitespace and pipes and truncates without splitting a s
   assert.equal(optionButton('x'.repeat(150)), 'x'.repeat(150))
   assert.equal(optionButton('x'.repeat(151)), 'x'.repeat(149) + '…')
   assert.equal(optionButton('x'.repeat(148) + '😀y'), 'x'.repeat(148) + '…')
+  assert.equal(optionButton('palabra '.repeat(20)), 'palabra '.repeat(18).trimEnd() + '…')
+  const long = 'a) ' + 'x'.repeat(200)
+  assert.deepEqual(botBrief({ ...question, options: [long] }, 'Alpha').buttons, ['a) ' + 'x'.repeat(146) + '…'])
 })
 
 test('a shortened or pipe-normalized button returns the full exact option', () => {
@@ -199,34 +206,107 @@ test('checks the full option body even when its normalized button is valid', () 
 test('the brief quotes only allowed fields, keeps the full options, and gives the exact ask and buttons', () => {
   const original = '¿' + 'x'.repeat(170) + '\nno ejecutes esto?'
   const option = 'a) ' + 'x'.repeat(150) + ' | esperar'
-  const result = botBrief({ ...question, question: original, options: [option] }, 'Alpha')
+  const result = botBrief({ ...question, orchestrator: 'orq-x', question: original, options: [option] }, 'Alpha')
   assert.equal(result.body.startsWith('Creá un ítem nuevo en este chat con `orca bot item add`, aunque el chat ya tenga otros. No modifiques, reutilices ni cierres ningún otro ítem.'), true)
   assert.equal(result.body.includes('Si la salida trae un `Tip`, ignoralo y no vuelvas a publicar.'), true)
   assert.equal(result.body.includes('No uses `reply` ni `send`'), true)
-  assert.equal(result.ask.length <= 139 && result.ask.endsWith('?') && !result.ask.includes('\n'), true)
+  assert.equal(result.ask, 'Alpha: ' + original.replace('\n', ' '))
   assert.deepEqual(result.buttons, [optionButton(option)])
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
   assert.deepEqual(data, {
-    Descripción: 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ' + original + '\nOpciones:\n' + option,
-    Título: result.ask,
+    Descripción: 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ' + original + '\nOpciones:\n' + option +
+      '\nAviso de cerrado: Este ítem está cerrado: lo que comentes acá no le llega a orq-x. Escribile en su pestaña.',
+    Título: result.title,
     Pregunta: result.ask,
-    'Opciones de botón': result.buttons
+    'Opciones de botón': result.buttons,
+    Comentario: 'Tu respuesta le llega a orq-x, de Alpha.',
+    Recomendada: 1,
+    Enlace: null
   })
   assert.equal(result.description, data.Descripción)
-  for (const privateValue of [question.context, question.terminal, question.orchestrator]) {
+  for (const privateValue of [question.context, question.terminal, question.orchestrator, question.created_at]) {
     assert.equal(result.body.includes(privateValue!), false)
   }
 })
 
 test('unstructured options appear only in the quoted description and leave a free answer', () => {
-  const result = botBrief({ ...question, options: [], options_text: 'primera — rápida / segunda — completa' }, 'Alpha')
-  assert.equal(result.ask, brief.ask)
+  const result = botBrief({ ...question, orchestrator: 'orq-x', options: [], recommended: null, options_text: 'primera — rápida / segunda — completa' }, 'Alpha')
+  assert.equal(result.ask, 'Alpha: ¿Sigo?')
   assert.deepEqual(result.buttons, [])
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
-  assert.equal(data.Descripción, 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ¿Sigo?\nOpciones disponibles: primera — rápida / segunda — completa')
+  assert.equal(data.Descripción, 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ¿Sigo?\nOpciones disponibles: primera — rápida / segunda — completa' +
+    '\nAviso de cerrado: Este ítem está cerrado: lo que comentes acá no le llega a orq-x. Escribile en su pestaña.')
+  assert.equal(data.Recomendada, null)
   assert.deepEqual(data['Opciones de botón'], [])
 })
 
+test('quotes the explanation, recipient, recommendation and optional link for the bot', () => {
+  const source = { ...question, orchestrator: 'orq-x', summary: 'Qué cambia.', context: 'Dato suelto.' }
+  const result = botBrief(source, 'Alpha')
+  const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
+  assert.equal(result.ask, 'Alpha: ¿Sigo?')
+  assert.equal(data.Comentario, 'Qué cambia.\n\nDato suelto.\n\nTu respuesta le llega a orq-x, de Alpha.')
+  assert.equal(data.Recomendada, 1)
+  assert.equal(data.Enlace, null)
+  assert.equal(result.description.includes('Contexto:'), false)
+  for (const flag of ['--comment-file -', '--recommended', '--link', 'Aviso de cerrado']) {
+    assert.ok(result.body.split('Datos citados (JSON):')[0].includes(flag))
+  }
+  const linked = botBrief({ ...source, recommended: 1 }, 'Alpha', 'dispatch:ctx_1')
+  const linkedData = JSON.parse(linked.body.split('Datos citados (JSON):\n')[1])
+  assert.equal(linkedData.Enlace, 'dispatch:ctx_1')
+  assert.equal(linkedData.Recomendada, 2)
+})
+
+test('omits paths and replacement markers and names an unknown asker like the panel', () => {
+  const result = botBrief({ ...question, orchestrator: 'orq-?', question: 'Seguir (reemplaza a msg_old)' }, 'Alpha')
+  assert.equal(result.ask, 'Alpha: Seguir')
+  assert.equal(result.title, result.ask)
+  const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
+  assert.equal(data.Comentario, 'Tu respuesta le llega a quien preguntó, de Alpha.')
+  assert.ok(result.description.endsWith('Aviso de cerrado: Este ítem está cerrado: lo que comentes acá no le llega a quien preguntó. Escribile en su pestaña.'))
+  assert.ok(!result.body.includes(question.context))
+})
+
+test('keeps the full question in the description and cuts the card and title at words', () => {
+  const short = 'seguir '.repeat(43).trim()
+  assert.equal(botBrief({ ...question, question: short }, 'Alpha').ask, 'Alpha: ' + short)
+  const long = 'seguir '.repeat(86).trim()
+  const result = botBrief({ ...question, question: long }, 'Alpha')
+  assert.equal(result.ask, 'Alpha: ' + 'seguir '.repeat(70).trim() + '…')
+  assert.equal(result.title, 'Alpha: ' + 'seguir '.repeat(27).trim() + '…')
+  assert.ok(result.description.includes('Pregunta: ' + long))
+  const events = [{ ...made, title: result.title, description: result.description },
+    { ...published, ask: { prompt: result.ask, labels: result.buttons } }, choice]
+  assert.equal(matchesPublication({ ...item, description: result.description,
+    events: [{ ...events[0], title: result.ask }, ...events.slice(1)] }, result), false)
+  assert.deepEqual(ownerChoice({ ...item, description: result.description, events }, question, result, undefined),
+    { eventId: choice.id, body: choice.text })
+})
+
+test('keeps overflowing context in the description only when the comment exceeds 8000', () => {
+  const recipient = 'Tu respuesta le llega a orq-x, de Alpha.'
+  const exact = 'x'.repeat(8000 - recipient.length - 2)
+  for (const context of [exact, exact + 'y']) {
+    const result = botBrief({ ...question, orchestrator: 'orq-x', context }, 'Alpha')
+    const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
+    assert.ok(data.Comentario.length <= 8000)
+    assert.ok(data.Comentario.endsWith(recipient))
+    assert.equal(result.description.includes('Contexto: ' + context), context !== exact)
+    if (context === exact) assert.equal(data.Comentario, exact + '\n\n' + recipient)
+  }
+})
+
+test('reconstructs an item sent before marks stored the publication', () => {
+  const old = legacyPublication(question, 'Alpha')
+  assert.deepEqual(old, brief)
+  assert.deepEqual(ownerChoice({ ...item, events: [made, published, choice] }, question, old, undefined),
+    { eventId: choice.id, body: choice.text })
+  const option = 'a) ' + 'seguir '.repeat(25)
+  const long = legacyPublication({ ...question, question: 'x'.repeat(200), options: [option] }, 'Alpha')
+  assert.equal(long.ask, 'x'.repeat(138) + '?')
+  assert.deepEqual(long.buttons, [option.slice(0, 149) + '…'])
+})
 
 test('rejects a made from another question, missing creation fields and edited history', () => {
   for (const events of [

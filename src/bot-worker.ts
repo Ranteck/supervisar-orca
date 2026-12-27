@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
-import { botBrief, canAnswer, dueForward, eligibleForActivation, ITEM_WAIT, QUESTIONS_PER_CHAT, linkedItem, matchesPublication, nextDeadline, ownerChoice, ownerEvent, parseChannel, relayChat } from './bot'
+import { botBrief, canAnswer, dueForward, eligibleForActivation, ITEM_WAIT, QUESTIONS_PER_CHAT, legacyPublication, linkedItem, matchesPublication, nextDeadline, ownerChoice, ownerEvent, parseChannel, relayChat } from './bot'
 import type { RelayChat, Sent } from './bot'
 import { botPaused, homeChat, identifier, noteBotItem, readBotItems, record, restartHome, string, sendToBot, SourceError } from './fuentes'
 import type { ClosedReason, readProjectState, snapshot } from './fuentes'
@@ -198,6 +198,7 @@ function storedMark(value: JsonValue, key: string): Sent {
   return { msgId, activation, project: string(row.project), at, trigger, state, item, choiceEventId, answer,
     reason: validReason, noted, closedAt, chatId: row.chatId === undefined ? undefined : string(row.chatId),
     publication: publication && { ask: string(publication.ask), description: string(publication.description),
+      ...(publication.title !== undefined && { title: string(publication.title) }),
       buttons: (publication.buttons as unknown[]).map(string) } }
 }
 
@@ -477,7 +478,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
           continue
         }
-        const publication = mark.publication ?? (row && botBrief(row.question, row.name))
+        const publication = mark.publication ?? (row && legacyPublication(row.question, row.name))
         const candidates = items.filter(item => canAnswer(item, mark) &&
           (item.number === mark.item || chatItems?.some(candidate => candidate.number === item.number)))
         const item = linkedItem(mark.msgId, candidates, mark.chatId, publication)
