@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import { botBrief, canAnswer, dueForward, eligibleForActivation, ITEM_WAIT, QUESTIONS_PER_CHAT, legacyPublication, linkedItem, matchesPublication, nextDeadline, ownerChoice, ownerEvent, parseChannel, relayChat } from './bot'
 import type { RelayChat, Sent } from './bot'
-import { botPaused, homeChat, identifier, noteBotItem, readBotItems, record, restartHome, string, sendToBot, SourceError } from './fuentes'
+import { botPaused, homeChat, identifier, linkBotItem, noteBotItem, readBotItems, record, restartHome, string, sendToBot, SourceError, tabDispatch } from './fuentes'
 import type { ClosedReason, readProjectState, snapshot } from './fuentes'
 import type { Activation, AnswerOrigin, BotItem, BotStatus, Channel, ChannelsState, ChannelStatus, Question, Reason } from './protocol'
 
@@ -193,10 +193,11 @@ function storedMark(value: JsonValue, key: string): Sent {
   const reasons: Reason[] = ['respondida', 'reemplazada', 'caida', 'conflicto', 'multilinea', 'largo', 'opcion_invalida', 'fallo_envio']
   const validReason = reasons.find(value => value === reason)
   if (reason !== undefined && !validReason) throw new TypeError('invalid sent reason')
+  const tab = row.tab === undefined ? undefined : identifier(row.tab, /^term_/)
   const publication = row.publication === undefined ? undefined : record(row.publication)
   if (publication && !Array.isArray(publication.buttons)) throw new TypeError('invalid publication buttons')
   return { msgId, activation, project: string(row.project), at, trigger, state, item, choiceEventId, answer,
-    reason: validReason, noted, closedAt, chatId: row.chatId === undefined ? undefined : string(row.chatId),
+    reason: validReason, noted, tab, closedAt, chatId: row.chatId === undefined ? undefined : string(row.chatId),
     publication: publication && { ask: string(publication.ask), description: string(publication.description),
       ...(publication.title !== undefined && { title: string(publication.title) }),
       buttons: (publication.buttons as unknown[]).map(string) } }
@@ -297,13 +298,13 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     const save = async (mark: Sent) => {
       operation = 'storage.set'
       const { msgId, activation, project, at, trigger, state, chatId, item, publication, choiceEventId, answer,
-        reason, noted, closedAt } = mark
+        reason, noted, tab, closedAt } = mark
       await set(prefix + msgId, { msgId, activation, project, at, trigger, state,
         ...(chatId !== undefined && { chatId }), ...(item !== undefined && { item }),
         ...(publication !== undefined && { publication }),
         ...(choiceEventId !== undefined && { choiceEventId }), ...(answer !== undefined && { answer }),
         ...(reason !== undefined && { reason }), ...(noted !== undefined && { noted }),
-        ...(closedAt !== undefined && { closedAt }) })
+        ...(tab !== undefined && { tab }), ...(closedAt !== undefined && { closedAt }) })
       marks.set(mark.msgId, mark)
       transient.delete(mark.msgId)
     }
@@ -592,6 +593,20 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
           log('bot.note', { msg_id: mark.msgId, reason: note, outcome: noteFailure ? 'error' : 'success', ...noteFailure })
         }
+        if (activation && row && !gone && item && linked && item.status === 'needs_you' && !ownerEvent(item) &&
+          row.question.terminal !== null && row.question.terminal !== mark.tab) {
+          await save(mark = { ...mark, tab: row.question.terminal })
+          const clock = new Date(now)
+          const title = `Ir a la pestaña nueva · ${String(clock.getHours()).padStart(2, '0')}:${String(clock.getMinutes()).padStart(2, '0')}`
+          let linkFailure: ReturnType<typeof issue> | undefined
+          try {
+            const link = await tabDispatch(...args, row.question.terminal, title)
+            await linkBotItem(...args, item.number, link)
+          } catch (cause) {
+            linkFailure = issue(cause, 'enlazar pestaña')
+          }
+          log('bot.link', { msg_id: mark.msgId, outcome: linkFailure ? 'error' : 'success', ...linkFailure })
+        }
         if ((gone && expired) ||
           (!gone && closed && closedAt !== undefined && ((item && linked && isClosed(item)) ||
           (mark.item !== undefined && missingItems.has(mark.item)) || expired))) {
@@ -695,8 +710,20 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
               restart = undefined
             }
           }
-          const { body, ...publication } = botBrief(row.question, row.name)
-          const mark: Sent = { msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, at: Date.now(), state: 'enviando' }
+          let link: string | undefined
+          let tab: string | undefined
+          if (row.question.terminal !== null) {
+            let linkFailure: ReturnType<typeof issue> | undefined
+            try {
+              link = await tabDispatch(...args, row.question.terminal, 'Ir a la pestaña')
+              tab = row.question.terminal
+            } catch (cause) {
+              linkFailure = issue(cause, 'orca orchestration dispatch')
+            }
+            log('bot.link', { msg_id: msgId, outcome: linkFailure ? 'error' : 'success', ...linkFailure })
+          }
+          const { body, ...publication } = botBrief(row.question, row.name, link)
+          const mark: Sent = { msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }) }
           await save(mark)
           chat = { id: home.id, count: (chat?.count ?? 0) + 1 }
           await set('bot:chat', chat)

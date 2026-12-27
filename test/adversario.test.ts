@@ -94,6 +94,14 @@ elif args[:2] == ["bot", "list"]:
     key = "list"
 elif args[:2] == ["orchestration", "send"]:
     key = "send"
+elif args[:2] == ["orchestration", "run-create"]:
+    key = "run-create"
+elif args[:2] == ["orchestration", "task-create"]:
+    key = "task-create"
+elif args[:2] == ["orchestration", "dispatch"]:
+    key = "dispatch"
+elif args[:2] == ["orchestration", "task-update"]:
+    key = "task-update"
 else:
     pathlib.Path(os.environ["ORCA_UNMOCKED"]).touch()
     sys.exit(99)
@@ -110,6 +118,14 @@ if key == "chats":
         response = responses["after-restart"]
 if response is None and key == "list":
     response = {"result": {"bots": [{"name": "Supervisor", "paused": False}]}}
+if response is None and key == "run-create":
+    response = {"result": {"runId": "run_link_1", "objective": "bot: ir a la pestaña"}}
+if response is None and key == "task-create":
+    response = {"result": {"taskId": "task_link_1", "status": "ready"}}
+if response is None and key == "dispatch":
+    response = {"result": {"dispatch": {"id": "ctx_link_1", "task_id": "task_link_1", "status": "dispatched"}}}
+if response is None and key == "task-update":
+    response = {"result": {"taskId": "task_link_1", "status": "completed"}}
 if response is None and "--after" in args:
     response = {"result": {"events": []}}
 if response is None:

@@ -334,3 +334,11 @@ test('cuts by activation and sends earlier ones once on si', () => {
   assert.deepEqual(dueForward(questions, new Map(), [], yes).map(row => row.msgId), [earlier.msg_id, question.msg_id])
   assert.deepEqual(dueForward(questions, new Map([[earlier.msg_id, { ...sent, msgId: earlier.msg_id, activation: 'b'.repeat(32), state: 'envio_sin_confirmar' }]]), [], yes).map(row => row.msgId), [question.msg_id])
 })
+
+test('a linked event after the ask does not invalidate the owner choice', () => {
+  const linked = { id: 'link_one', kind: 'linked', actor: 'bot' }
+  const events = [made, published, linked, choice]
+  assert.equal(matchesPublication({ ...item, events }, brief), true)
+  assert.deepEqual(ownerChoice({ ...item, events }, question, brief, undefined),
+    { eventId: choice.id, body: choice.text })
+})

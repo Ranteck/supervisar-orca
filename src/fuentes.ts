@@ -419,6 +419,18 @@ def perform(params):
         body=body.encode())
 `
 
+const botTabDispatch = `
+def perform(params):
+    objective, terminal, title = params
+    run_id = checked(cli(["orchestration", "run-create", *flag("--objective", objective)])["runId"], str)
+    task_id = checked(cli(["orchestration", "task-create", *flag("--run", run_id),
+                           *flag("--task-title", title), *flag("--spec", title)])["taskId"], str)
+    dispatch_id = checked(checked(cli(["orchestration", "dispatch", *flag("--task", task_id),
+                                       *flag("--run", run_id), *flag("--to", terminal)])["dispatch"], dict)["id"], str)
+    cli(["orchestration", "task-update", *flag("--id", task_id), *flag("--run", run_id), "--status", "completed"])
+    return "dispatch:" + dispatch_id
+`
+
 const botResult = `
 try:
     path = pathlib.Path(request_path)
@@ -1120,6 +1132,36 @@ export function noteBotItem(
     '\'`, usando el número del ítem al que llegó este aviso. Si ya está cerrado, no lo reabras. ' +
     'Limitate a ese ítem. No uses `reply` ni `send` y no le respondas a nadie por fuera del ítem.'
   return handoffToBot(orca, workspaceId, own, bot, '--item', String(item), 'Cerrar ítem', brief)
+}
+
+const tabRunObjective = 'bot: ir a la pestaña'
+const dispatchLinkPattern = /^dispatch:ctx_[A-Za-z0-9_-]+$/
+
+export async function tabDispatch(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, terminal: string, title: string
+): Promise<string> {
+  if (!terminal) {
+    throw new SourceError('orca orchestration dispatch', 'invalid_terminal', 'La terminal de la pregunta no es válida.')
+  }
+  const link = await runBotCommand<string>(
+    orca, workspaceId, own, 'orca orchestration dispatch', bot, [tabRunObjective, terminal, title], botTabDispatch
+  )
+  if (typeof link !== 'string' || !dispatchLinkPattern.test(link)) {
+    throw new SourceError('orca orchestration dispatch', 'invalid_output', botErrors.invalid_output)
+  }
+  return link
+}
+
+export function linkBotItem(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, item: number, link: string
+): Promise<void> {
+  if (!dispatchLinkPattern.test(link)) {
+    return Promise.reject(new SourceError('orca orchestration send', 'invalid_link', 'El enlace de la pestaña no es válido.'))
+  }
+  const brief = `Corré una sola vez "orca bot item link <n> ${link}", con el número del ítem al que llegó ` +
+    'este aviso. No cambies su estado, su pregunta, su título ni su descripción, y no lo comentes. ' +
+    'Si está cerrado o Orca rechaza el enlace, no hagas nada más. No uses reply ni send.'
+  return handoffToBot(orca, workspaceId, own, bot, '--item', String(item), 'Enlazar pestaña', brief)
 }
 
 async function runOrcaCommand(

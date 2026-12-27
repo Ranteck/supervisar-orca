@@ -99,6 +99,14 @@ elif args[:2] == ["bot", "list"]:
     key = "list"
 elif args[:2] == ["orchestration", "send"]:
     key = "send"
+elif args[:2] == ["orchestration", "run-create"]:
+    key = "run-create"
+elif args[:2] == ["orchestration", "task-create"]:
+    key = "task-create"
+elif args[:2] == ["orchestration", "dispatch"]:
+    key = "dispatch"
+elif args[:2] == ["orchestration", "task-update"]:
+    key = "task-update"
 else:
     pathlib.Path(os.environ["ORCA_UNMOCKED"]).touch()
     sys.exit(99)
@@ -114,6 +122,14 @@ if key == "chats" and any("new-chat" in row["args"] for row in map(json.loads, p
     response = responses.get("after-restart", response)
 if response is None and key == "list":
     response = {"result": {"bots": [{"name": "Supervisor", "paused": False}]}}
+if response is None and key == "run-create":
+    response = {"result": {"runId": "run_link_1", "objective": "bot: ir a la pestaña"}}
+if response is None and key == "task-create":
+    response = {"result": {"taskId": "task_link_1", "status": "ready"}}
+if response is None and key == "dispatch":
+    response = {"result": {"dispatch": {"id": "ctx_link_1", "task_id": "task_link_1", "status": "dispatched"}}}
+if response is None and key == "task-update":
+    response = {"result": {"taskId": "task_link_1", "status": "completed"}}
 if response is None and "--after" in args:
     response = {"result": {"events": []}}
 if response is None:
@@ -2028,11 +2044,13 @@ const hour = 3_600_000
 const betaQuestion = fixture.beta.questions[0]
 const markFor = (question = alphaQuestion, options: {
   project?: string; chatId?: string; at?: number; item?: number; state?: string; answer?: string;
-  closedAt?: number; choiceEventId?: string; reason?: string; noted?: boolean
+  closedAt?: number; choiceEventId?: string; reason?: string; noted?: boolean; tab?: string
 } = {}) => {
   const { body: _body, ...publication } = botBrief(question, options.project ?? 'alpha')
+  const { tab: givenTab, ...rest } = options
+  const tab = 'tab' in options ? givenTab : question.terminal ?? undefined
   return { msgId: question.msg_id, project: 'alpha', chatId: 'home', trigger: 'umbral', at: Date.now(),
-    state: 'enviado', publication, ...options }
+    state: 'enviado', publication, ...(tab !== undefined && { tab }), ...rest }
 }
 const key = 'bot:sent:msg_alpha'
 const openHome = { 'page:': page(), chats: chatList('home'), 'new-chat': sendOk, send: sendOk }
@@ -5689,4 +5707,270 @@ print(report)`))
     }
     await reread
   }, { results: { 'terminal.focus': { focused: true } } })
+})
+
+const tabDispatchCalls = (env: ReturnType<typeof setupPanelEnv>) =>
+  env.botCalls().filter(call => call.args[0] === 'orchestration' &&
+    ['run-create', 'task-create', 'dispatch', 'task-update'].includes(call.args[1]))
+const linkNoticeCalls = (env: ReturnType<typeof setupPanelEnv>) =>
+  env.botCalls().filter(call => call.args[0] === 'orchestration' && call.args[1] === 'send' &&
+    call.args.includes('--item') && call.args.includes('Enlazar pestaña'))
+const expectedLinkNotice = (link: string) =>
+  `Corré una sola vez "orca bot item link <n> ${link}", con el número del ítem al que llegó ` +
+  'este aviso. No cambies su estado, su pregunta, su título ni su descripción, y no lo comentes. ' +
+  'Si está cerrado o Orca rechaza el enlace, no hagas nada más. No uses reply ni send.'
+
+test('bot publish creates and completes a tab dispatch without --inject and passes dispatch link in brief', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  const question = { ...alphaQuestion, terminal: 'term_a' }
+  sourceState(env, { ...fixture.alpha, questions: [question] })
+  env.botResponses(openHome)
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    const seq = tabDispatchCalls(env)
+    assert.deepEqual(seq.map(call => call.args[1]), ['run-create', 'task-create', 'dispatch', 'task-update'])
+    assert.ok(seq[0].args.includes('--objective') && seq[0].args.includes('bot: ir a la pestaña'))
+    assert.ok(seq[1].args.includes('--run') && seq[1].args.includes('run_link_1'))
+    assert.ok(seq[1].args.includes('--task-title') && seq[1].args.includes('Ir a la pestaña'))
+    assert.ok(seq[2].args.includes('--task') && seq[2].args.includes('task_link_1'))
+    assert.ok(seq[2].args.includes('--to') && seq[2].args.includes('term_a'))
+    assert.ok(!seq[2].args.includes('--inject'))
+    assert.ok(seq[3].args.includes('--id') && seq[3].args.includes('task_link_1'))
+    assert.ok(seq[3].args.includes('--status') && seq[3].args.includes('completed'))
+    const handoff = commands(env, 'handoff')[0]
+    assert.ok(handoff.body)
+    const data = JSON.parse(handoff.body.split('Datos citados (JSON):\n')[1])
+    assert.equal(data.Enlace, 'dispatch:ctx_link_1')
+    assert.equal((env.host.data().storage[key] as { tab?: string }).tab, 'term_a')
+    assert.ok(worker.logs.some(log => log.includes('"event":"bot.link"') && log.includes('"outcome":"success"')))
+    assert.ok(!worker.logs.some(log => log.includes(alphaQuestion.question)))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('bot publish with terminal null does not create a tab dispatch', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  sourceState(env, { ...fixture.alpha, questions: [{ ...alphaQuestion, terminal: null }] })
+  env.botResponses(openHome)
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.equal(tabDispatchCalls(env).length, 0)
+    const handoff = commands(env, 'handoff')[0]
+    assert.ok(handoff.body)
+    const data = JSON.parse(handoff.body.split('Datos citados (JSON):\n')[1])
+    assert.equal(data.Enlace, null)
+    assert.equal((env.host.data().storage[key] as { tab?: string }).tab, undefined)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('bot publish proceeds without a link when dispatch fails and never logs question text', async () => {
+  const env = setupPanelEnv(undefined, false, true)
+  sourceState(env, { ...fixture.alpha, questions: [{ ...alphaQuestion, terminal: 'term_a' }] })
+  env.botResponses({ ...openHome, dispatch: { error: 'not_found' } })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.deepEqual(tabDispatchCalls(env).map(call => call.args[1]), ['run-create', 'task-create', 'dispatch'])
+    const handoff = commands(env, 'handoff')[0]
+    assert.ok(handoff.body)
+    const data = JSON.parse(handoff.body.split('Datos citados (JSON):\n')[1])
+    assert.equal(data.Enlace, null)
+    assert.equal((env.host.data().storage[key] as { tab?: string }).tab, undefined)
+    assert.ok(worker.logs.some(log => log.includes('"event":"bot.link"') &&
+      log.includes('"outcome":"error"') && log.includes('"code":"orca_command_failed"')))
+    assert.ok(!worker.logs.some(log => log.includes(alphaQuestion.question)))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('handover links the new tab once, ignores the next cycle and restart, and delivers a later button click', async () => {
+  const moved = { ...alphaQuestion, terminal: 'term_b' }
+  const env = setupPanelEnv(undefined, false, true, {
+    storage: { [key]: { ...markFor(moved, { item: 9 }), tab: 'term_a' } }
+  })
+  const item = mockItem(moved, 'home', 9)
+  sourceState(env, { ...fixture.alpha, questions: [moved] })
+  env.botResponses({ ...openHome, 'item:9': { result: item } })
+  let worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    const seq = tabDispatchCalls(env)
+    assert.deepEqual(seq.map(call => call.args[1]), ['run-create', 'task-create', 'dispatch', 'task-update'])
+    assert.ok(seq[1].args.some(arg => /^Ir a la pestaña nueva · \d{2}:\d{2}$/.test(arg)))
+    assert.ok(seq[2].args.includes('--to') && seq[2].args.includes('term_b'))
+    assert.ok(!seq[2].args.includes('--inject'))
+    const notices = linkNoticeCalls(env)
+    assert.equal(notices.length, 1)
+    assert.ok(notices[0].args.includes('9'))
+    assert.equal(notices[0].body, expectedLinkNotice('dispatch:ctx_link_1'))
+    assert.equal((env.host.data().storage[key] as { tab?: string }).tab, 'term_b')
+
+    await refreshBotCycle(worker)
+    assert.equal(tabDispatchCalls(env).length, 4)
+    assert.equal(linkNoticeCalls(env).length, 1)
+
+    await worker.deactivate()
+    worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    await readAfterBotRefresh(worker)
+    assert.equal(tabDispatchCalls(env).length, 4)
+    assert.equal(linkNoticeCalls(env).length, 1)
+
+    const clicked = mockItem(moved, 'home', 9, moved.options[0], 'done')
+    env.botResponses({ ...openHome, 'item:9': { result: clicked } })
+    await refreshBotCycle(worker)
+    assert.equal(tabDispatchCalls(env).length, 4)
+    assert.equal(linkNoticeCalls(env).length, 1)
+    assert.equal(env.readCommands().length, 1)
+    assert.ok(env.readCommands()[0].includes(moved.options[0]))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+for (const failStep of ['dispatch', 'send'] as const) {
+  test(`handover ${failStep} failure updates only tab, does not fail refresh, and still delivers a later answer`, async () => {
+    const moved = { ...alphaQuestion, terminal: 'term_b' }
+    const env = setupPanelEnv(undefined, false, true, {
+      storage: { [key]: { ...markFor(moved, { item: 9, answer: 'rechazada', reason: 'largo', noted: true }), tab: 'term_a' } }
+    })
+    const item = mockItem(moved, 'home', 9)
+    // Put a second ask without ownerEvent so the item is already reopened while keeping mark.answer/reason/noted untouched.
+    item.events.push({ id: 'e4', kind: 'commented', actor: { kind: 'bot' },
+      data: { ask: { questions: [{ prompt: botBrief(moved, 'alpha').ask, options: botBrief(moved, 'alpha').buttons.map(label => ({ label })) }] } } })
+    sourceState(env, { ...fixture.alpha, questions: [moved] })
+    env.botResponses({ ...openHome, 'item:9': { result: item }, [failStep]: { error: 'backend_error' } })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      await readAfterBotRefresh(worker)
+      const saved = env.host.data().storage[key] as { tab?: string; answer?: string; reason?: string; noted?: boolean }
+      assert.equal(saved.tab, 'term_b')
+      assert.equal(saved.answer, 'rechazada')
+      assert.equal(saved.reason, 'largo')
+      assert.equal(saved.noted, true)
+      assert.ok(worker.logs.some(log => log.includes('"event":"bot.link"') && log.includes('"outcome":"error"')))
+      assert.ok(worker.logs.some(log => log.includes('"event":"bot.refresh"') && log.includes('"outcome":"success"')))
+      assert.ok(!worker.logs.some(log => log.includes(alphaQuestion.question)))
+
+      // Next cycle does not retry for term_b.
+      const before = tabDispatchCalls(env).length
+      await refreshBotCycle(worker)
+      assert.equal(tabDispatchCalls(env).length, before)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+test('handover failure on dispatch still allows answering a normal item afterwards', async () => {
+  const moved = { ...alphaQuestion, terminal: 'term_b' }
+  const env = setupPanelEnv(undefined, false, true, {
+    storage: { [key]: { ...markFor(moved, { item: 9 }), tab: 'term_a' } }
+  })
+  const item = mockItem(moved, 'home', 9)
+  sourceState(env, { ...fixture.alpha, questions: [moved] })
+  env.botResponses({ ...openHome, 'item:9': { result: item }, dispatch: { error: 'backend_error' } })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.equal((env.host.data().storage[key] as { tab?: string }).tab, 'term_b')
+    assert.equal(linkNoticeCalls(env).length, 0)
+    const clicked = mockItem(moved, 'home', 9, moved.options[0], 'done')
+    env.botResponses({ ...openHome, 'item:9': { result: clicked } })
+    await refreshBotCycle(worker)
+    assert.equal(env.readCommands().length, 1)
+    assert.ok(env.readCommands()[0].includes(moved.options[0]))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+for (const scenario of ['null-terminal', 'closed-item', 'answered-this-cycle', 'busy-this-cycle', 'pending-reopen', 'inactive-channel'] as const) {
+  test(`handover does not fire for ${scenario}`, async () => {
+    const moved = { ...alphaQuestion, terminal: scenario === 'null-terminal' ? null : 'term_b' }
+    const markOpts = scenario === 'pending-reopen'
+      ? { item: 9, answer: 'rechazada', reason: 'largo', noted: true }
+      : { item: 9 }
+    const env = setupPanelEnv(undefined, false, true, {
+      canal: scenario === 'inactive-channel' ? 'panel\n' : 'bot\n',
+      storage: { [key]: { ...markFor(moved, markOpts), tab: 'term_a' } }
+    })
+    const item = mockItem(moved, 'home', 9,
+      scenario === 'answered-this-cycle' || scenario === 'busy-this-cycle' || scenario === 'pending-reopen'
+        ? moved.options[0] : undefined,
+      scenario === 'closed-item' ? 'done' : 'needs_you')
+    sourceState(env, { ...fixture.alpha, questions: [moved] })
+    env.botResponses({ ...openHome, 'item:9': { result: item } })
+    if (scenario === 'busy-this-cycle') env.setSendExit(1)
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      await readAfterBotRefresh(worker)
+      assert.equal(tabDispatchCalls(env).length, 0)
+      assert.equal(linkNoticeCalls(env).length, 0)
+      assert.equal((env.host.data().storage[key] as { tab?: string }).tab, 'term_a')
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+test('handover fires once the item is reopened and for an old mark without tab', async () => {
+  for (const kind of ['reopened', 'legacy-no-tab'] as const) {
+    const moved = { ...alphaQuestion, terminal: 'term_b' }
+    const stored = kind === 'reopened'
+      ? markFor(moved, { item: 9, answer: 'rechazada', reason: 'largo', noted: true, tab: 'term_a' })
+      : markFor(moved, { item: 9, tab: undefined })
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: stored } })
+    const item = mockItem(moved, 'home', 9)
+    if (kind === 'reopened') {
+      item.events.push({ id: 'e4', kind: 'commented', actor: { kind: 'bot' },
+        data: { ask: { questions: [{ prompt: botBrief(moved, 'alpha').ask, options: botBrief(moved, 'alpha').buttons.map(label => ({ label })) }] } } })
+    }
+    sourceState(env, { ...fixture.alpha, questions: [moved] })
+    env.botResponses({ ...openHome, 'item:9': { result: item } })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      await readAfterBotRefresh(worker)
+      assert.deepEqual(tabDispatchCalls(env).map(call => call.args[1]), ['run-create', 'task-create', 'dispatch', 'task-update'])
+      assert.equal(linkNoticeCalls(env).length, 1)
+      assert.equal((env.host.data().storage[key] as { tab?: string }).tab, 'term_b')
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  }
+})
+
+test('an old mark without tab with a pending owner answer sends the answer without linking', async () => {
+  const moved = { ...alphaQuestion, terminal: 'term_b' }
+  const env = setupPanelEnv(undefined, false, true, {
+    storage: { [key]: markFor(moved, { item: 9, tab: undefined }) }
+  })
+  const answered = mockItem(moved, 'home', 9, moved.options[0], 'needs_you')
+  sourceState(env, { ...fixture.alpha, questions: [moved] })
+  env.botResponses({ ...openHome, 'item:9': { result: answered } })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.equal(env.readCommands().length, 1)
+    assert.ok(env.readCommands()[0].includes(moved.options[0]))
+    assert.equal(tabDispatchCalls(env).length, 0)
+    assert.equal(linkNoticeCalls(env).length, 0)
+    assert.equal((env.host.data().storage[key] as { tab?: string }).tab, undefined)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
 })
