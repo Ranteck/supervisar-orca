@@ -5521,6 +5521,36 @@ test('REQ-4: when the deadline read fails, the next good one shows the notice', 
   })
 })
 
+test('REQ-4: a failed deadline read shows the notice in the bar at once, marked incomplete', async () => {
+  await withTabNotices(async ({ env, notices, tap, advance, bar }) => {
+    sourceState(env, { ...fixture.alpha, questions: [], conflicts: [], caidos: [], suspendidos: [], avisos_pestana: [pided] })
+    await advance(minute + 1)
+    await notices()
+    await advance(0)
+    await tap()
+    assert.equal(bar(), '0 preguntas')
+    env.failProjectList(true)
+    await advance(3 * minute)
+    assert.equal(bar(), '1 pregunta')
+    assert.equal((env.host.callsOf('statusBar.update').at(-1) as { tone: string }).tone, 'warning')
+    env.failProjectList(false)
+    await advance(minute + 1)
+    assert.equal(bar(), '1 pregunta')
+  })
+})
+
+test('REQ-3: Actualizar within 5 seconds of a tap rereads an old view', async () => {
+  await withTabNotices(async ({ worker, tap, advance, report, reads }) => {
+    await advance(2 * minute)
+    report([pided, stuck])
+    const before = reads()
+    await tap()
+    const fresh = await worker.request('pendientes', { refresh: true }) as Snapshot
+    assert.equal(reads(), before + 1)
+    assert.deepEqual(fresh.projects[0].avisos_pestana, [touchedPided, stuck])
+  })
+})
+
 test('REQ-4: two notices tapped at different times come back each on its own', async () => {
   await withTabNotices(async ({ notices, tap, advance, report }) => {
     report([pided, stuck])
