@@ -430,7 +430,7 @@ def perform(params):
         global deadline
         for attempt in range(2):
             # Reserve a short margin past the main deadline without exceeding readFrames (23 s).
-            deadline = min(cap, time.monotonic() + 2)
+            deadline = min(cap, max(deadline, time.monotonic() + 2))
             try:
                 cli(["orchestration", "task-update", *flag("--id", task_id), *flag("--run", run_id), "--status", "completed"])
                 return

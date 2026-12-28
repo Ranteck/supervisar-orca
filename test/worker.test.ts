@@ -6045,8 +6045,15 @@ test('bot publish drops the link and reports the error when task-update fails tw
   }
 })
 
-for (const closeOk of [true, false] as const) {
-  test(`tabDispatch closes with its own margin after dispatch times out (closeOk=${closeOk})`, async () => {
+for (const { closeOk, dispatchTimeout } of [
+  { closeOk: true, dispatchTimeout: true },
+  { closeOk: false, dispatchTimeout: true },
+  { closeOk: true, dispatchTimeout: false }
+]) {
+  const scenario = dispatchTimeout
+    ? `closes with its own margin after dispatch times out (closeOk=${closeOk})`
+    : 'keeps the remaining deadline for a slow task-update after a fast dispatch'
+  test(`tabDispatch ${scenario}`, async () => {
     let capturedCommand = ''
     const captureHost = {
       host: {
@@ -6069,7 +6076,7 @@ for (const closeOk of [true, false] as const) {
     const [b64, marker, operation, bot, requestPath] = quotedArgs
     const original = inflateSync(Buffer.from(b64, 'base64')).toString('utf8')
     assert.ok(original.includes('deadline = time.monotonic() + 18'))
-    const patched = original.replace('deadline = time.monotonic() + 18', 'deadline = time.monotonic() + 0.3')
+    const patched = original.replace('deadline = time.monotonic() + 18', `deadline = time.monotonic() + ${dispatchTimeout ? 0.3 : 6}`)
 
     const dir = mkdtempSync(join(tmpdir(), 'supervisar-t4-timeout-'))
     try {
@@ -6088,9 +6095,10 @@ if cmd == ["orchestration", "run-create"]:
 elif cmd == ["orchestration", "task-create"]:
     print(json.dumps({"id": rid, "ok": True, "result": {"taskId": "task_t1"}}))
 elif cmd == ["orchestration", "dispatch"]:
-    time.sleep(0.8)
+    time.sleep(${dispatchTimeout ? 0.8 : 0})
     print(json.dumps({"id": rid, "ok": True, "result": {"dispatch": {"id": "ctx_t1"}}}))
 elif cmd == ["orchestration", "task-update"]:
+    time.sleep(${dispatchTimeout ? 0 : 2.5})
     if ${closeOk ? 'True' : 'False'}:
         print(json.dumps({"id": rid, "ok": True, "result": {"taskId": "task_t1", "status": "completed"}}))
     else:
@@ -6115,7 +6123,11 @@ elif cmd == ["orchestration", "task-update"]:
           ? ['run-create', 'task-create', 'dispatch', 'task-update']
           : ['run-create', 'task-create', 'dispatch', 'task-update', 'task-update']
       )
-      assert.deepEqual(payload, { error: 'orca_timeout' })
+      if (dispatchTimeout) {
+        assert.deepEqual(payload, { error: 'orca_timeout' })
+      } else {
+        assert.deepEqual(payload, { value: 'dispatch:ctx_t1' })
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
