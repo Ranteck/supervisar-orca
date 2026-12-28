@@ -357,6 +357,26 @@ test('bot sends handoffs to the requested chat or item, feeds the body to stdin 
   }
 })
 
+test('every notice names its item, because Orca does not show the bot which item the mail reached', async () => {
+  const env = setupBotEnv({ send: { result: {} } })
+  const publication = { ask: '¿Sigo?', buttons: ['a) Sí'], description: 'Mensaje original: msg_alpha' }
+  try {
+    await fuentes.noteBotItem(...env.context, 'Supervisor', 9, { action: 'cerrar', text: 'Listo.' })
+    await fuentes.noteBotItem(...env.context, 'Supervisor', 9, { action: 'avisar', text: 'Listo.' })
+    await fuentes.noteBotItem(...env.context, 'Supervisor', 9, { action: 'reabrir', text: 'Listo.', publication, recommended: null })
+    await fuentes.linkBotItem(...env.context, 'Supervisor', 9, 'dispatch:ctx_1')
+    const bodies = env.calls().map(call => call.body ?? '')
+    assert.equal(bodies.length, 4)
+    for (const body of bodies) {
+      assert.match(body, /ítem 9\b/)
+      assert.doesNotMatch(body, /este aviso/)
+    }
+    assert.ok(bodies[3].includes('orca bot item link 9 dispatch:ctx_1'))
+  } finally {
+    env.cleanup()
+  }
+})
+
 test('bot sends 20,000 characters through stdin and cleans private requests on success and failure', async () => {
   const tmp = mkdtempSync(join(tmpdir(), "supervisar bot's requests-"))
   const options = Array.from({ length: 350 }, (_, i) => createHash('sha256').update(String(i)).digest('hex'))
@@ -5815,9 +5835,9 @@ const tabDispatchCalls = (env: ReturnType<typeof setupPanelEnv>) =>
 const linkNoticeCalls = (env: ReturnType<typeof setupPanelEnv>) =>
   env.botCalls().filter(call => call.args[0] === 'orchestration' && call.args[1] === 'send' &&
     call.args.includes('--item') && call.args.includes('Enlazar pestaña'))
-const expectedLinkNotice = (link: string) =>
-  `Corré una sola vez "orca bot item link <n> ${link}", con el número del ítem al que llegó ` +
-  'este aviso. No cambies su estado, su pregunta, su título ni su descripción, y no lo comentes. ' +
+const expectedLinkNotice = (item: number, link: string) =>
+  `Corré una sola vez "orca bot item link ${item} ${link}", para el ítem ${item}. ` +
+  'No cambies su estado, su pregunta, su título ni su descripción, y no lo comentes. ' +
   'Si está cerrado o Orca rechaza el enlace, no hagas nada más. No uses reply ni send.'
 
 test('bot publish creates and completes a tab dispatch without --inject and passes dispatch link in brief', async () => {
@@ -5911,7 +5931,7 @@ test('handover links the new tab once, ignores the next cycle and restart, and d
     const notices = linkNoticeCalls(env)
     assert.equal(notices.length, 1)
     assert.ok(notices[0].args.includes('9'))
-    assert.equal(notices[0].body, expectedLinkNotice('dispatch:ctx_link_1'))
+    assert.equal(notices[0].body, expectedLinkNotice(9, 'dispatch:ctx_link_1'))
     assert.equal((env.host.data().storage[key] as { tab?: string }).tab, 'term_b')
 
     await refreshBotCycle(worker)

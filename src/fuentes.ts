@@ -1176,7 +1176,8 @@ export async function sendCommentToTerminal(
 export function noteBotItem(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, item: number, note: ItemNote
 ): Promise<void> {
-  const limit = 'Limitate al ítem al que llegó este aviso. No uses `reply` ni `send` y no le respondas a nadie por fuera del ítem.'
+  // The mail Orca shows the bot does not say which item it reached, so every notice names it.
+  const limit = 'Limitate al ítem ' + item + '. No uses `reply` ni `send` y no le respondas a nadie por fuera del ítem.'
   const set = 'orca bot item set ' + item
   let brief: string
   let subject: string
@@ -1232,8 +1233,8 @@ export function linkBotItem(
   if (!dispatchLinkPattern.test(link)) {
     return Promise.reject(new SourceError('orca orchestration send', 'invalid_link', 'El enlace de la pestaña no es válido.'))
   }
-  const brief = `Corré una sola vez "orca bot item link <n> ${link}", con el número del ítem al que llegó ` +
-    'este aviso. No cambies su estado, su pregunta, su título ni su descripción, y no lo comentes. ' +
+  const brief = `Corré una sola vez "orca bot item link ${item} ${link}", para el ítem ${item}. ` +
+    'No cambies su estado, su pregunta, su título ni su descripción, y no lo comentes. ' +
     'Si está cerrado o Orca rechaza el enlace, no hagas nada más. No uses reply ni send.'
   return handoffToBot(orca, workspaceId, own, bot, '--item', String(item), 'Enlazar pestaña', brief)
 }
