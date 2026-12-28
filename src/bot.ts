@@ -1,4 +1,4 @@
-import type { Activation, BotItem, Channel, Question, Reason } from './protocol'
+import type { Activation, BotEvent, BotItem, Channel, Question, Reason } from './protocol'
 import { askerName, cutAtWord, isPath, safeSlice, withoutReplacement } from './pregunta'
 
 // 'fuera' and 'umbral' are no longer produced; bot:sent: marks saved before canales still carry them.
@@ -11,7 +11,7 @@ export type ItemNote =
   | { action: 'reabrir'; text: string; publication: PublishedQuestion; recommended: number | null }
 
 export function noteText(
-  reason: Reason | 'sin_confirmar' | 'item_distinto' | 'comentario_sin_pestana' | 'comentario_sin_confirmar',
+  reason: Reason | 'sin_confirmar' | 'item_distinto' | 'comentario_sin_pestana' | 'comentario_rechazado' | 'comentario_sin_confirmar',
   orchestrator: string
 ): string {
   return {
@@ -22,6 +22,7 @@ export function noteText(
     fallo_envio: 'Orca no pudo entregar tu respuesta. Contestá de nuevo.',
     sin_confirmar: `No se sabe si tu respuesta le llegó a ${askerName(orchestrator)}. No se volvió a mandar: fijate en su pestaña.`,
     comentario_sin_pestana: `Tu comentario no le llegó a ${askerName(orchestrator)}: su pestaña ya no está.`,
+    comentario_rechazado: `Orca no pudo entregar tu comentario a ${askerName(orchestrator)}. Escribilo en su pestaña.`,
     comentario_sin_confirmar: `No se sabe si tu comentario le llegó a ${askerName(orchestrator)}. No se volvió a mandar: fijate en su pestaña.`,
     respondida: 'Esta pregunta ya se contestó desde otro lado.',
     reemplazada: 'Otra pregunta reemplazó a esta.',

@@ -15,6 +15,7 @@ import * as panel from '../src/panel'
 import { readAfterBotRefresh, waitForBotRefresh } from './bot-refresh.fixture.ts'
 import * as fuentes from '../src/fuentes.ts'
 import { botBrief } from '../src/bot.ts'
+import type { Sent } from '../src/bot.ts'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 
 const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
@@ -2951,7 +2952,7 @@ for (const unavailable of ['missing directory', 'null estado', 'unreadable estad
         await refreshBotCycle(worker)
         assert.equal(env.host.data().storage[key], undefined)
         assert.equal(commands(env, '--item').length, 1)
-        assert.match(commands(env, '--item')[0].body ?? '', /quien preguntó ya no espera esta respuesta\./)
+        assert.match(commands(env, '--item')[0].body ?? '', /orq-importar ya no espera esta respuesta\./)
       }
     } finally {
       await worker.deactivate()
@@ -6470,9 +6471,9 @@ const unconfirmedSend = { raw: 'sin confirmar' }
 // first/second: what went out on the cycle that sees the comments and on the next one.
 for (const { name, send, first, second } of [
   { name: 'rejected send, notice accepted', send: [rejectedSend, sendOk],
-    first: ['primero', 'sin_pestana', 'segundo'], second: [] },
+    first: ['primero', 'rechazado', 'segundo'], second: [] },
   { name: 'rejected send, notice rejected once', send: [rejectedSend, rejectedSend, rejectedSend, sendOk],
-    first: ['primero', 'sin_pestana'], second: ['primero', 'sin_pestana', 'segundo'] },
+    first: ['primero', 'rechazado'], second: ['primero', 'rechazado', 'segundo'] },
   { name: 'unconfirmed send, notice accepted', send: [unconfirmedSend, sendOk],
     first: ['primero', 'sin_confirmar', 'segundo'], second: [] },
   { name: 'unconfirmed send, notice rejected once', send: [unconfirmedSend, rejectedSend, sendOk],
@@ -6495,7 +6496,7 @@ for (const { name, send, first, second } of [
       env.botResponses({ 'page:': page(withLastEvent(item)), 'item:9': { result: withLastEvent(item) }, send })
       const sends = () => env.botCalls().filter(call => call.args[1] === 'send').map(call => {
         if (call.args.includes('term_alpha_orq')) return call.body?.split('\n\n')[1]
-        if (call.body?.includes('su pestaña ya no está')) return 'sin_pestana'
+        if (call.body?.includes('Orca no pudo entregar tu comentario')) return 'rechazado'
         if (call.body?.includes('No se sabe si tu comentario')) return 'sin_confirmar'
         return call.body
       })
@@ -6658,3 +6659,201 @@ test('REQ-12: legacy mark without comment fields still parses and rejects malfor
     }
   }
 })
+
+for (const closure of ['conflict', 'panel', 'read failure', 'before terminal', 'rejected', 'unconfirmed'] as const) {
+  test('REQ-12: pending comment after ' + closure, async () => {
+    const mark = markFor(alphaQuestion, { item: 9 })
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: mark } })
+    const item = mockItem(alphaQuestion, 'home', 9, undefined, 'done')
+    const report = closure === 'conflict' ? { ...fixture.alpha, questions: [],
+      conflicts: [{ ...alphaQuestion, answers: fixture.alpha.conflicts[0].answers }] } : closedAlphaWithTab('term_alpha_orq')
+    sourceState(env, report)
+    env.botResponses({ 'item:9': { result: item }, send: sendOk })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      await readAfterBotRefresh(worker)
+      item.events.push({ id: 'e3', kind: 'commented', actor: { kind: 'owner' }, data: { text: 'detalle privado' } })
+      const send = closure === 'rejected' ? [rejectedSend, sendOk]
+        : closure === 'unconfirmed' ? [unconfirmedSend, rejectedSend, sendOk] : sendOk
+      env.botResponses({ 'page:': page(withLastEvent(item)), 'item:9': { result: withLastEvent(item) }, send })
+      if (closure === 'read failure') env.beforeBot(() => sourceState(env, {}))
+      if (closure === 'before terminal') env.beforeBot(command => {
+        if (command.includes('orchestration send')) throw Object.assign(new Error('offline'), { code: 'unavailable' })
+      })
+      await refreshBotCycle(worker)
+      if (closure === 'read failure' || closure === 'before terminal') {
+        assert.equal((env.host.data().storage[key] as Sent).commentEventId, 'e2')
+        assert.equal(commands(env, '--item').length, 0)
+        env.beforeBot(() => sourceState(env, report))
+        sourceState(env, report)
+      }
+      await refreshBotCycle(worker)
+      await refreshBotCycle(worker)
+      const sent = commands(env, 'term_alpha_orq')
+      assert.equal(sent.length, 1, worker.logs.join('\n'))
+      assert.match(sent[0].body ?? '', /detalle privado$/)
+      const events = worker.logs.map(line => JSON.parse(line)).filter(event => event.event === 'bot.comment')
+      if (closure === 'rejected') {
+        assert.match(commands(env, '--item')[0].body ?? '', /Orca no pudo entregar tu comentario.*Escribilo en su pestaña/)
+        assert.equal(events[0].code, 'orca_command_failed')
+      } else if (closure === 'unconfirmed') {
+        assert.equal(events[0].code, 'invalid_output')
+        assert.equal(events[0].notice_code, 'orca_command_failed')
+        assert.equal(commands(env, '--item').length, 2)
+      } else {
+        assert.equal(commands(env, '--item').length, 0)
+      }
+      assert.ok(worker.logs.every(line => !line.includes('detalle privado')))
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+for (const answer of ['rechazada', 'respuesta_sin_confirmar']) {
+  test('REQ-7: rejected notice stays visible and retries on unchanged item for ' + answer, async () => {
+    const mark = markFor(alphaQuestion, { item: 9, answer, choiceEventId: 'e3' })
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: mark } })
+    sourceState(env, closedAlpha)
+    const item = withLastEvent(mockItem(alphaQuestion, 'home', 9, 'a) CSV', 'done'))
+    const responses = { 'page:': page(item), 'item:9': { result: item } }
+    env.botResponses({ ...responses, send: rejectedSend })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      const view = await readAfterBotRefresh(worker)
+      const pending = view.bot?.pending
+      env.botResponses({ ...responses, send: sendOk })
+      assert.deepEqual((await refreshBotCycle(worker)).pending, [])
+      await refreshBotCycle(worker)
+      assert.deepEqual(commands(env, '--item').map(call => call.args[call.args.indexOf('--subject') + 1]), [answer === 'rechazada' ? 'Cerrar ítem' : 'Avisar en ítem',
+        answer === 'rechazada' ? 'Cerrar ítem' : 'Avisar en ítem'])
+      assert.deepEqual(pending, [{ msgId: 'msg_alpha', state: answer, reason: 'respondida' }])
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+for (const status of ['done', 'needs_you']) {
+  test('REQ-7: a watched question returns with item ' + status, async () => {
+    const mark = { ...markFor(alphaQuestion, { item: 9, reason: 'caida', noted: true, closedAt: Date.now() }),
+      commentAt: Date.now(), commentEventId: 'e2' }
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: mark } })
+    const item = mockItem(alphaQuestion, 'home', 9, undefined, status)
+    sourceState(env, { ...fixture.alpha, questions: [alphaQuestion] })
+    env.botResponses({ ...openHome, 'item:9': { result: item } })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      await readAfterBotRefresh(worker)
+      await refreshBotCycle(worker)
+      assert.equal(commands(env, '--chat').filter(call => call.args[1] === 'send').length, status === 'done' ? 1 : 0)
+      const saved = env.host.data().storage[key] as Sent
+      assert.equal(saved.commentAt, undefined)
+      assert.equal(saved.noted, undefined)
+      assert.equal(saved.reason, undefined)
+      if (status === 'needs_you') {
+        item.events.push({ id: 'e3', kind: 'commented', actor: { kind: 'owner' }, data: { answers: 'e2', text: 'x'.repeat(501) } })
+        env.botResponses({ 'item:9': { result: item }, send: sendOk })
+        assert.deepEqual((await refreshBotCycle(worker)).pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'largo' }])
+      }
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+test('REQ-12: a removed project expires even mid-comment', async () => {
+  const old = Date.now() - 8 * 24 * hour
+  const mark = { ...markFor(alphaQuestion, { item: 9, project: 'gone', closedAt: old, reason: 'caida' }),
+    commentAt: old, commentState: 'enviando', commentEventId: 'e3' }
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: mark } })
+  const item = mockItem(alphaQuestion, 'home', 9, undefined, 'done')
+  env.botResponses({ 'item:9': { result: item } })
+  sourceState(env, closedAlpha)
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.equal(env.host.data().storage[key], undefined)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('REQ-7: an uncertain reopen is never repeated', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  const item = mockItem(alphaQuestion, 'home', 9, 'x'.repeat(501), 'done')
+  env.botResponses({ 'item:9': { result: item }, send: unconfirmedSend })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    await refreshBotCycle(worker)
+    assert.equal((env.host.data().storage[key] as Sent).noted, 'reabrir')
+    assert.equal(commands(env, '--item').length, 1)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('REQ-7: a closure without a name uses the saved orchestrator', async () => {
+  const mark = { ...markFor(alphaQuestion, { item: 9, answer: 'respuesta_sin_confirmar' }), orchestrator: 'orq-respaldo' }
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: mark } })
+  sourceState(env, closedAlpha)
+  env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV', 'done') }, send: sendOk })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.match(commands(env, '--item')[0].body ?? '', /orq-respaldo/)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('REQ-10: the first link on a legacy item has the initial tab title', async () => {
+  const mark = markFor(alphaQuestion, { item: 9, tab: undefined })
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: mark } })
+  env.botResponses({ ...openHome, 'item:9': { result: mockItem(alphaQuestion) } })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.ok(tabDispatchCalls(env)[1].args.includes('Ir a la pestaña'))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+for (const inFlight of [false, true]) {
+  test('REQ-12: unavailable terminal retries only the pending comment notice, in flight ' + inFlight, async () => {
+    const mark = { ...markFor(alphaQuestion, { item: 9, answer: 'respondida' }), commentAt: Date.now(),
+      commentEventId: inFlight ? 'e3' : 'e2', ...(inFlight && { commentState: 'enviando' }) }
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: mark } })
+    const item = mockItem(alphaQuestion, 'home', 9, undefined, 'done')
+    item.events.push({ id: 'e3', kind: 'commented', actor: { kind: 'owner' }, data: { text: 'comentario' } })
+    sourceState(env, closedAlphaWithTab(inFlight ? 'term_alpha_orq' : null))
+    env.botResponses({ 'page:': page(withLastEvent(item)), 'item:9': { result: withLastEvent(item) }, send: sendOk })
+    env.beforeBot(command => {
+      if (command.includes('orchestration send')) throw Object.assign(new Error('offline'), { code: 'unavailable' })
+    })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      await readAfterBotRefresh(worker)
+      const first = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'bot.comment')
+      env.beforeBot(() => {})
+      await refreshBotCycle(worker)
+      await refreshBotCycle(worker)
+      assert.equal(commands(env, '--item').length, 1)
+      assert.equal(commands(env, 'term_alpha_orq').length, 0)
+      assert.equal(first.code, inFlight ? 'sin_confirmar' : 'sin_pestana')
+      assert.equal(first.notice_code, 'terminal_host_error')
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
