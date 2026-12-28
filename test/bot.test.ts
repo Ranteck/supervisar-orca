@@ -255,7 +255,7 @@ test('the brief quotes only allowed fields, keeps the full options, and gives th
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
   assert.deepEqual(data, {
     Descripción: 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ' + original + '\nOpciones:\n' + option +
-      '\nAviso de cerrado: Se lo paso a orq-x como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.',
+      '\nSi comentás después de cerrado: Se lo paso a orq-x como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.',
     Título: result.title,
     Pregunta: result.ask,
     'Opciones de botón': result.buttons,
@@ -275,7 +275,7 @@ test('unstructured options appear only in the quoted description and leave a fre
   assert.deepEqual(result.buttons, [])
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
   assert.equal(data.Descripción, 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ¿Sigo?\nOpciones disponibles: primera — rápida / segunda — completa' +
-    '\nAviso de cerrado: Se lo paso a orq-x como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.')
+    '\nSi comentás después de cerrado: Se lo paso a orq-x como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.')
   assert.equal(data.Recomendada, null)
   assert.deepEqual(data['Opciones de botón'], [])
 })
@@ -289,7 +289,7 @@ test('quotes the explanation, recipient, recommendation and optional link for th
   assert.equal(data.Recomendada, 1)
   assert.equal(data.Enlace, null)
   assert.equal(result.description.includes('Contexto:'), false)
-  for (const flag of ['--comment-file -', '--recommended', '--link', 'Aviso de cerrado']) {
+  for (const flag of ['--comment-file -', '--recommended', '--link', 'Si comentás después de cerrado']) {
     assert.ok(result.body.split('Datos citados (JSON):')[0].includes(flag))
   }
   const linked = botBrief({ ...source, recommended: 1 }, 'Alpha', 'dispatch:ctx_1')
@@ -304,7 +304,7 @@ test('omits paths and replacement markers and names an unknown asker like the pa
   assert.equal(result.title, result.ask)
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
   assert.equal(data.Comentario, 'Tu respuesta le llega a quien preguntó, de Alpha.')
-  assert.ok(result.description.endsWith('Aviso de cerrado: Se lo paso a quien preguntó como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.'))
+  assert.ok(result.description.endsWith('Si comentás después de cerrado: Se lo paso a quien preguntó como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.'))
   assert.ok(!result.body.includes(question.context))
 })
 

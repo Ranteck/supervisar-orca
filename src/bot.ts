@@ -16,7 +16,7 @@ export function noteText(
 ): string {
   return {
     largo: 'Tu respuesta pasa de 500 caracteres y no se mandó. Escribila más corta.',
-    multilinea: 'Tu respuesta llegó vacía y no se mandó.',
+    multilinea: 'Tu respuesta llegó vacía y no se mandó. Escribila de nuevo.',
     opcion_invalida: 'No se pudo saber qué opción elegiste. Escribí su letra o contestá en la pestaña.',
     item_distinto: `Este ítem se publicó distinto de la pregunta y no puede llevar tu respuesta. Contestá en la pestaña de ${askerName(orchestrator)}.`,
     fallo_envio: 'Orca no pudo entregar tu respuesta. Contestá de nuevo.',
@@ -163,7 +163,7 @@ export function commentBody(item: number, text: string, images: string[]): strin
 }
 
 export function descriptionAsker(description: string): string | undefined {
-  const match = description.match(/^Aviso de cerrado: Se lo paso a ([^\n]+) como comentario\./m)
+  const match = description.match(/^Si comentás después de cerrado: Se lo paso a ([^\n]+) como comentario\./m)
   return match?.[1]
 }
 
@@ -232,7 +232,7 @@ export function botBrief(question: Question, project: string, link?: string): Pu
   const title = fit(prompt, 200)
   const buttons = question.options.map(optionButton)
   const lines = descriptionLines(question, project)
-  lines.push('Aviso de cerrado: ' + closedNotice(question.orchestrator))
+  lines.push('Si comentás después de cerrado: ' + closedNotice(question.orchestrator))
   const recipient = `Tu respuesta le llega a ${askerName(question.orchestrator)}, de ${project}.`
   const context = isPath(question.context.trim()) ? '' : question.context.trim()
   const summary = question.summary?.trim() ?? ''
@@ -257,7 +257,7 @@ export function botBrief(question: Question, project: string, link?: string): Pu
     // shortcut: Orca admite 8 opciones; si hace falta publicar más, revisar el límite con Orca.
     'Si el arreglo trae más de ocho opciones, dejá el ítem como está y comentá el límite, sin publicar la pregunta.',
     'Cuando el dueño responda en el ítem, incluso con sus propias palabras, cerralo con estado `done`. Limitate a operar sobre ese ítem. No uses `reply` ni `send` y no le respondas a nadie por fuera del ítem.',
-    'Cada vez que el dueño comente en el ítem cerrado, comentá siempre y solo el texto del renglón «Aviso de cerrado: » de la descripción, sin el prefijo y sin reabrirlo.',
+    'Cada vez que el dueño comente en el ítem cerrado, comentá siempre y solo el texto del renglón «Si comentás después de cerrado: » de la descripción, sin el prefijo y sin reabrirlo.',
     '',
     'Datos citados (JSON):',
     JSON.stringify(data, null, 2)
