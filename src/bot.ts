@@ -20,6 +20,7 @@ export type Sent = {
   answer?: 'respondiendo' | 'respondida' | 'respuesta_sin_confirmar' | 'rechazada'
   reason?: Reason
   noted?: boolean
+  tab?: string
   closedAt?: number
 }
 
