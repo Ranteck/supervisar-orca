@@ -104,6 +104,8 @@ function relayFixture() {
           throw Object.assign(new Error('offline'), { code: 'unavailable' })
         }
         if (data.command.includes('item show')) env.shows++
+        // The relay already read the item: from here on, no request file can be written.
+        if (env.fault === 'sin disco' && data.command.includes('item show')) process.env.TMPDIR = join(dir, 'no-existe')
         let value: unknown = { items: [item], missing: [] }
         if (data.command.includes('orchestration send')) {
           env.sends.push(args)
@@ -370,4 +372,27 @@ test('REQ-12: a missing tab still gets one warning if the first notice cannot ev
   assert.deepEqual(env.sends.map(args => args.slice(0, 3)), [['--item', '9', 'Avisar en ítem']])
   assert.match(env.sends[0][3], /su pestaña ya no está/)
   assert.deepEqual(env.replies, [])
+})
+
+test('REQ-12: a comment whose request file could not be written is sent on the next cycle', async () => {
+  const { env, cycle } = relayFixture()
+  env.open = false
+  env.mark.answer = 'respondida'
+  env.mark.choiceEventId = 'reply'
+  env.fault = 'sin disco'
+  env.item.events.push(answer('reply', 'b) Rechazar'), comment('c1', 'aclaración'))
+  const tmp = process.env.TMPDIR
+  try {
+    await cycle()
+  } finally {
+    if (tmp === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = tmp
+  }
+  assert.deepEqual(env.sends, [])
+  assert.ok(env.logs.some(line => line.includes('request_file_failed')))
+  env.fault = ''
+  await cycle()
+  await cycle()
+  assert.deepEqual(env.sends.map(args => args[0]), ['term_new'])
+  assert.match(env.sends[0][2], /aclaración$/)
 })

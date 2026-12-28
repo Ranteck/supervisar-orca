@@ -1076,8 +1076,10 @@ async function runBotCommand<T>(
       requestPath = join(directory, 'request.json')
       await writeFile(requestPath, JSON.stringify(params), { mode: 0o600 })
     } catch (cause) {
-      throw new SourceError('preparar petición temporal del bot', 'request_file_failed',
+      const error = new SourceError('preparar petición temporal del bot', 'request_file_failed',
         'No se pudo preparar la petición temporal del bot.', cause)
+      error.beforeTerminal = true
+      throw error
     }
     const command = framedPythonCommand(botPython + program + botResult, marker, [marker, operation, bot, requestPath])
     if (command.length > 4096) {
