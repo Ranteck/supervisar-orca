@@ -3,8 +3,6 @@
 
 import argparse
 from dataclasses import dataclass
-import importlib.machinery
-import importlib.util
 import json
 import logging
 import os
@@ -409,13 +407,10 @@ def _enviar_reply(solicitud: _SolicitudValidada, unit_id: str, inicio: float, av
 
 def _run_del_supervisor(common_dir: Path) -> str | None:
     """Run anotado en `<common_dir>/supervisar/run`; None si falta o no es válido."""
-    # Con la lectura de `estado`: `control.py` no viaja en el plugin de Orca.
-    path = Path(__file__).resolve().with_name("estado")
-    loader = importlib.machinery.SourceFileLoader("supervisar_estado", str(path))
-    estado = importlib.util.module_from_spec(importlib.util.spec_from_loader("supervisar_estado", loader))
-    loader.exec_module(estado)
-    text, error = estado._read_state_file(common_dir / "supervisar" / "run", 256, "invalid_run")
-    run = "" if error else text.strip()
+    try:
+        run = (common_dir / "supervisar" / "run").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):  # `estado` lo leyó recién: si cambió en el medio, vale el error de siempre.
+        return None
     return run if re.fullmatch(r"run_[\w-]+", run) else None
 
 
