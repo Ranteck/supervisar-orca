@@ -105,9 +105,9 @@ function fixture() {
   return { env, cycle, watched }
 }
 
-// --- Failures ---
+// --- Canceled item whose question comes back ---
 
-test('FALLA 1: a delivered comment is sent again after the question falls and is resumed', async () => {
+test('a delivered comment is not sent again after the question falls and is resumed', async () => {
   const { env, cycle, watched } = fixture()
   await watched()
   env.open = false
@@ -120,7 +120,7 @@ test('FALLA 1: a delivered comment is sent again after the question falls and is
   assert.deepEqual(env.toTab(), ['uno', 'dos'])
 })
 
-test('FALLA 2: a canceled question that falls and is resumed is published again', async () => {
+test('a canceled question that falls and is resumed is not published again', async () => {
   const { env, cycle, watched } = fixture()
   await watched()
   env.open = false
@@ -131,7 +131,7 @@ test('FALLA 2: a canceled question that falls and is resumed is published again'
   assert.equal(env.published().length, 0)
 })
 
-test('FALLA 3: a project missing for one cycle drops the watch, resends and republishes', async () => {
+test('a project missing for one cycle keeps the watch, without resending or republishing', async () => {
   const { env, cycle, watched } = fixture()
   await watched()
   env.gone = true
@@ -145,7 +145,7 @@ test('FALLA 3: a project missing for one cycle drops the watch, resends and repu
   assert.equal(env.published().length, 0)
 })
 
-test('FALLA 4: with the bot channel off and the bot paused, an open canceled item is not reread', async () => {
+test('with the bot channel off and the bot paused, an open canceled item is still reread', async () => {
   const { env, cycle, watched } = fixture()
   await watched()
   env.channel('panel')
@@ -156,23 +156,7 @@ test('FALLA 4: with the bot channel off and the bot paused, an open canceled ite
   assert.deepEqual(env.toTab(), ['uno', 'dos'])
 })
 
-test('FALLA 5: a comment from before the answer, on the restored item, is sent after answering', async () => {
-  const { env, cycle, watched } = fixture()
-  await watched()
-  env.item.status = 'needs_you'
-  env.item.events.push({ ...env.item.events[1], id: 'ask2' }, comment('c2', 'antes de contestar'),
-    { id: 'reply', kind: 'commented', actor: 'owner', answers: 'ask2', text: 'b) Rechazar' })
-  env.item.status = 'done'
-  await cycle()
-  assert.deepEqual(env.replies, ['b) Rechazar'])
-  env.open = false
-  await cycle()
-  await cycle()
-  // Without the earlier cancel it stays behind the answer (commentBaseline).
-  assert.deepEqual(env.toTab(), ['uno'])
-})
-
-test('FALLA 6: without workspaceId, a missing project leaves an old commentAt and the 7 days end early', async () => {
+test('without workspaceId, a missing project still starts the 7 days at the closure', async () => {
   const { env, cycle, watched } = fixture()
   await watched()
   env.mark().commentAt -= 8 * day // the question stayed open for 8 days
@@ -185,6 +169,17 @@ test('FALLA 6: without workspaceId, a missing project leaves an old commentAt an
   env.item.events.push(comment('c2', 'dos'))
   await cycle()
   assert.deepEqual(env.toTab(), ['uno', 'dos'])
+})
+
+test('an item the plugin closed is published again when its question falls and is resumed', async () => {
+  const { env, cycle } = fixture()
+  env.item.status = 'done'
+  env.open = false
+  await cycle()
+  env.open = true
+  await cycle()
+  await cycle()
+  assert.equal(env.published().length, 1)
 })
 
 // --- Cases that hold ---

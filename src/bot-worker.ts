@@ -192,6 +192,10 @@ function pendingMark(mark: Sent, unread = false): BotStatus['pending'][number][]
   return state ? [{ msgId: mark.msgId, state, ...(mark.reason && { reason: mark.reason }) }] : []
 }
 
+// The 7 days run from the closure, also for a watch that started with the question open.
+const commentAtOnClose = (mark: Sent, now: number): number | undefined =>
+  mark.closedAt === undefined && mark.commentAt !== undefined ? now : mark.commentAt
+
 function storedMark(value: JsonValue, key: string): Sent {
   const row = record(value)
   const msgId = identifier(row.msgId, /^msg_/)
@@ -385,7 +389,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         for (const mark of marks.values()) {
           if (!projects.has(mark.project)) {
             if (mark.closedAt !== undefined && now >= mark.closedAt + retention) await drop(mark.msgId)
-            else if (mark.closedAt === undefined) await save({ ...mark, closedAt: now })
+            else if (mark.closedAt === undefined) await save({ ...mark, closedAt: now, commentAt: commentAtOnClose(mark, now) })
           } else if (open.has(mark.msgId) && mark.closedAt !== undefined && mark.commentAt === undefined) {
             await save({ ...mark, closedAt: undefined, ...(mark.reason === 'caida' && { reason: undefined }) })
           }
@@ -448,7 +452,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const live = reread.filter(mark => open.has(mark.msgId))
         if (live.length) {
           try {
-            if (await botPaused(...args)) for (const mark of live) skipped.add(mark.msgId)
+            if (await botPaused(...args)) for (const mark of live) if (mark.commentAt === undefined) skipped.add(mark.msgId)
           } catch (cause) {
             // Reading anyway is the safe fallback: a stale view of an answered item is worse than an extra read.
             pauseIssue = issue(cause, 'orca bot list')
@@ -532,7 +536,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           const closedAt = mark.closedAt ?? now
           if (now >= closedAt + retention) await drop(mark.msgId)
           else {
-            if (closedAt !== mark.closedAt) await save({ ...mark, closedAt })
+            if (closedAt !== mark.closedAt) await save({ ...mark, closedAt, commentAt: commentAtOnClose(mark, now) })
             if (mark.state === 'enviado' && now < mark.at + ITEM_WAIT) awaiting.add(mark.msgId)
           }
           continue
@@ -547,7 +551,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
         const ownedElsewhere = item && stored.some(other => other.msgId !== mark.msgId && other.item === item.number)
         const linked = !ownedElsewhere && !!item && !!publication && matchesPublication(item, publication)
-        if (!gone && row && mark.commentAt !== undefined && mark.closedAt !== undefined && (!item || isClosed(item))) {
+        if (!gone && row && mark.commentAt !== undefined && mark.closedAt !== undefined && (!item || item.status === 'done')) {
           await drop(mark.msgId)
           continue
         }
@@ -598,10 +602,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const nextReason = (answer !== 'respondida' ? reason : undefined) ?? (clearReason ? undefined : mark.reason)
         const nextItem = linked ? item.number : item && row && publication ? undefined : mark.item
         const nextOrchestrator = row && !mark.orchestrator ? row.question.orchestrator : mark.orchestrator
-        const unwatch = !gone && !closed && mark.commentAt !== undefined && mark.closedAt !== undefined
-        // The 7 days run from the closure, also for a watch that started with the question open.
-        const nextCommentAt = unwatch ? undefined
-          : closed && mark.closedAt === undefined && mark.commentAt !== undefined ? now : mark.commentAt
+        // An item the owner canceled stays watched: dropping its comment marks would resend and republish.
+        const unwatch = !gone && !closed && mark.commentAt !== undefined && mark.closedAt !== undefined &&
+          item?.status !== 'canceled'
+        const nextCommentAt = unwatch ? undefined : closed ? commentAtOnClose(mark, now) : mark.commentAt
         const nextCommentEventId = unwatch ? undefined : mark.commentEventId
         const nextCommentState = unwatch ? undefined : mark.commentState
         const nextNoted = (linked && mark.item !== nextItem) || unwatch ? undefined : mark.noted
