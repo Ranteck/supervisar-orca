@@ -6463,6 +6463,55 @@ test('REQ-12: two consecutive comments arrive in order, one each, and a bot comm
   }
 })
 
+const rejectedSend = { error: 'delivery_failed' }
+const unconfirmedSend = { raw: 'sin confirmar' }
+
+// send: answers to every `orchestration send` (comments and notices) in call order.
+// first/second: what went out on the cycle that sees the comments and on the next one.
+for (const { name, send, first, second } of [
+  { name: 'rejected send, notice accepted', send: [rejectedSend, sendOk],
+    first: ['primero', 'sin_pestana', 'segundo'], second: [] },
+  { name: 'rejected send, notice rejected once', send: [rejectedSend, rejectedSend, rejectedSend, sendOk],
+    first: ['primero', 'sin_pestana'], second: ['primero', 'sin_pestana', 'segundo'] },
+  { name: 'unconfirmed send, notice accepted', send: [unconfirmedSend, sendOk],
+    first: ['primero', 'sin_confirmar', 'segundo'], second: [] },
+  { name: 'unconfirmed send, notice rejected once', send: [unconfirmedSend, rejectedSend, sendOk],
+    first: ['primero', 'sin_confirmar'], second: ['sin_confirmar', 'segundo'] },
+  { name: 'unconfirmed send, notice unconfirmed', send: [unconfirmedSend, unconfirmedSend, sendOk],
+    first: ['primero', 'sin_confirmar', 'segundo'], second: [] }
+]) {
+  test('REQ-12: ' + name, async () => {
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9, answer: 'respondida' }) } })
+    const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV', 'done')
+    sourceState(env, closedAlphaWithTab('term_alpha_orq'))
+    env.botResponses({ 'page:': page(withLastEvent(item)), 'item:9': { result: withLastEvent(item) }, send: sendOk })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      await readAfterBotRefresh(worker)
+      item.events.push(
+        { id: 'e4', kind: 'commented', actor: { kind: 'owner' }, data: { text: 'primero' } },
+        { id: 'e5', kind: 'commented', actor: { kind: 'owner' }, data: { text: 'segundo' } }
+      )
+      env.botResponses({ 'page:': page(withLastEvent(item)), 'item:9': { result: withLastEvent(item) }, send })
+      const sends = () => env.botCalls().filter(call => call.args[1] === 'send').map(call => {
+        if (call.args.includes('term_alpha_orq')) return call.body?.split('\n\n')[1]
+        if (call.body?.includes('su pestaña ya no está')) return 'sin_pestana'
+        if (call.body?.includes('No se sabe si tu comentario')) return 'sin_confirmar'
+        return call.body
+      })
+      await refreshBotCycle(worker)
+      assert.deepEqual(sends(), first)
+      await refreshBotCycle(worker)
+      assert.deepEqual(sends(), [...first, ...second])
+      await refreshBotCycle(worker)
+      assert.deepEqual(sends(), [...first, ...second])
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
 test('REQ-12: a comment longer than 500 characters arrives whole', async () => {
   const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9, answer: 'respondida' }) } })
   const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV', 'done')

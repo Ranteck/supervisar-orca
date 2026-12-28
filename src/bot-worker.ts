@@ -732,48 +732,38 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
                 const previousCommentEventId = mark.commentEventId
                 const images = comment.images ?? []
                 const rawText = comment.rawText ?? ''
-                if (!closedTerminal) {
-                  await save(mark = { ...mark, commentEventId: comment.id, commentState: undefined })
-                  let noteFailure: ReturnType<typeof issue> | undefined
-                  try {
-                    await noteBotItem(...args, item.number, { action: 'avisar', text: noteText('comentario_sin_pestana', commentAsker) })
-                  } catch (cause) {
-                    noteFailure = issue(cause, 'avisar al ítem')
-                    failure ??= noteFailure
-                    if (noteFailure.code === 'orca_command_failed') {
-                      await save(mark = { ...mark, commentEventId: previousCommentEventId })
-                      commentAborted = true
-                    }
-                  }
-                  log('bot.comment', { msg_id: mark.msgId, event_id: comment.id, images: images.length,
-                    outcome: 'error', code: 'sin_pestana', ...noteFailure })
-                  if (commentAborted) break
-                  continue
-                }
-                await save(mark = { ...mark, commentEventId: comment.id, commentState: 'enviando' })
                 let sendFailure: ReturnType<typeof issue> | undefined
-                try {
-                  await sendCommentToTerminal(...args, closedTerminal, mark.msgId, commentBody(item.number, rawText, images))
-                } catch (cause) {
-                  sendFailure = issue(cause, 'orca orchestration send')
-                  failure ??= sendFailure
-                }
-                await save(mark = { ...mark, commentEventId: comment.id, commentState: undefined })
-                if (sendFailure) {
-                  const code = sendFailure.code === 'orca_command_failed' ? 'sin_pestana' : 'sin_confirmar'
-                  const noticeReason = code === 'sin_pestana' ? 'comentario_sin_pestana' : 'comentario_sin_confirmar'
-                  let noteFailure: ReturnType<typeof issue> | undefined
+                if (closedTerminal) {
+                  await save(mark = { ...mark, commentEventId: comment.id, commentState: 'enviando' })
                   try {
-                    await noteBotItem(...args, item.number, { action: 'avisar', text: noteText(noticeReason, commentAsker) })
+                    await sendCommentToTerminal(...args, closedTerminal, mark.msgId, commentBody(item.number, rawText, images))
                   } catch (cause) {
-                    noteFailure = issue(cause, 'avisar al ítem')
-                    failure ??= noteFailure
+                    sendFailure = issue(cause, 'orca orchestration send')
+                    failure ??= sendFailure
                   }
-                  log('bot.comment', { msg_id: mark.msgId, event_id: comment.id, images: images.length,
-                    outcome: 'error', code, ...noteFailure })
-                } else {
-                  log('bot.comment', { msg_id: mark.msgId, event_id: comment.id, images: images.length, outcome: 'success' })
+                  if (!sendFailure) {
+                    await save(mark = { ...mark, commentState: undefined })
+                    log('bot.comment', { msg_id: mark.msgId, event_id: comment.id, images: images.length, outcome: 'success' })
+                    continue
+                  }
                 }
+                const unconfirmed = !!sendFailure && sendFailure.code !== 'orca_command_failed'
+                // An unconfirmed send stays 'enviando' until its notice is out: the next cycle repeats only the notice.
+                await save(mark = { ...mark, commentEventId: comment.id, commentState: unconfirmed ? 'enviando' : undefined })
+                let noteFailure: ReturnType<typeof issue> | undefined
+                try {
+                  const noticeReason = unconfirmed ? 'comentario_sin_confirmar' : 'comentario_sin_pestana'
+                  await noteBotItem(...args, item.number, { action: 'avisar', text: noteText(noticeReason, commentAsker) })
+                } catch (cause) {
+                  noteFailure = issue(cause, 'avisar al ítem')
+                  failure ??= noteFailure
+                  commentAborted = noteFailure.code === 'orca_command_failed'
+                }
+                if (unconfirmed && !commentAborted) await save(mark = { ...mark, commentState: undefined })
+                else if (commentAborted && !unconfirmed) await save(mark = { ...mark, commentEventId: previousCommentEventId })
+                log('bot.comment', { msg_id: mark.msgId, event_id: comment.id, images: images.length,
+                  outcome: 'error', code: unconfirmed ? 'sin_confirmar' : 'sin_pestana', ...noteFailure })
+                if (commentAborted) break
               }
             }
           }
