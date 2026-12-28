@@ -340,12 +340,12 @@ test('bot sends handoffs to the requested chat or item, feeds the body to stdin 
     await assert.rejects(() => fuentes.sendToBot(...env.context, 'Supervisor', 'Otro asunto', brief, 'new'),
       sourceFailure('orca orchestration send', 'invalid_home_id'))
     await fuentes.sendToBot(...env.context, 'Supervisor', 'Otro asunto', brief, 'chat_a')
-    await fuentes.noteBotItem(...env.context, 'Supervisor', 9, 'respondida')
+    await fuentes.noteBotItem(...env.context, 'Supervisor', 9, { action: 'cerrar', text: 'Esta pregunta ya se contestó desde otro lado.' })
     const [next, note] = env.calls()
     const send = ['orchestration', 'send', '--to', 'bot:Supervisor', '--type', 'handoff']
     assert.deepEqual(next, { args: [...send, '--chat', 'chat_a', '--subject', 'Otro asunto', '--body-file', '-', '--json'], body: brief })
     assert.deepEqual(note.args, [...send, '--item', '9', '--subject', 'Cerrar ítem', '--body-file', '-', '--json'])
-    assert.ok(note.body?.includes("--status done --comment 'respondida'"))
+    assert.ok(note.body?.includes("--status done --comment 'Esta pregunta ya se contestó desde otro lado.'"))
     assert.ok(note.body?.includes('No uses `reply` ni `send`'))
     await assert.rejects(() => fuentes.sendToBot(...failed.context, 'Supervisor', 'Un asunto', brief, 'chat_a'),
       { operation: 'orca orchestration send', code: 'orca_command_failed' })
@@ -2273,7 +2273,7 @@ test('interrupted reply reconciles answered estado and never repeats an unconfir
       item: 9, answer: 'respondiendo', choiceEventId: 'e3'
     }) } })
     const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV')
-    env.botResponses({ 'item:9': { result: item } })
+    env.botResponses({ 'item:9': { result: item }, send: sendOk })
     if (closed) sourceState(env, closedAlpha)
     const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
     try {
@@ -2282,7 +2282,7 @@ test('interrupted reply reconciles answered estado and never repeats an unconfir
       assert.equal((env.host.data().storage[key] as { answer: string }).answer,
         closed ? 'respondida' : 'respuesta_sin_confirmar')
       assert.equal(env.readCommands().length, 0)
-      assert.equal(commands(env, 'handoff').length, 0)
+      assert.equal(commands(env, 'handoff').length, closed ? 0 : 1)
     } finally {
       await worker.deactivate()
       env.cleanup()
@@ -2331,7 +2331,7 @@ test('a PC answer followed by an app choice gets one closure note and an expired
       await refreshBotCycle(worker)
       const notes = commands(env, '--item')
       assert.equal(notes.length, elapsed === hour ? 1 : 0)
-      if (notes.length) assert.match(notes[0].body ?? '', /'respondida'/)
+      if (notes.length) assert.match(notes[0].body ?? '', /Esta pregunta ya se contestó desde otro lado./)
       assert.equal(env.host.data().storage[key], undefined)
       assert.equal(env.readCommands().length, 0)
     } finally {
@@ -2400,7 +2400,7 @@ test('a loose comment does not relay, and an invalid free answer is preserved wi
         [{ msgId: 'msg_alpha', state: 'rechazada', reason }], worker.logs.join('\n'))
       await refreshBotCycle(worker)
       assert.equal(commands(env, '--item').length, 1)
-      assert.ok(commands(env, '--item')[0].body?.includes(reason))
+      assert.ok(commands(env, '--item')[0].body?.includes(reason === 'largo' ? 'Tu respuesta pasa de 500 caracteres y no se mandó. Escribila más corta.' : 'Tu respuesta llegó vacía y no se mandó.'))
       assert.equal(env.readCommands().length, 0)
       assert.equal(choice.events[2].data.text, text)
     } finally {
@@ -2511,6 +2511,8 @@ test('a failed bot reply is recorded and never retried or logged with its body',
     await refreshBotCycle(worker)
     assert.equal(env.readCommands().length, 1)
     assert.equal(commands(env, '--item').length, 1)
+    assert.ok(commands(env, '--item')[0].body?.includes('Orca no pudo entregar tu respuesta. Contestá de nuevo.'))
+    assert.match(commands(env, '--item')[0].body ?? '', /--status needs-you/)
     assert.ok(worker.logs.every(line => !line.includes('b) JSON')))
   } finally {
     await worker.deactivate()
@@ -2566,7 +2568,7 @@ test('a forged choice cannot consume the first real choice that arrives later', 
   const invalid = mockItem(alphaQuestion, 'home', 9, 'a) CSV')
   invalid.events[0].data.description = botBrief({ ...alphaQuestion, msg_id: 'msg_other' }, 'alpha').description
   const valid = mockItem(alphaQuestion, 'home', 10, 'b) JSON')
-  env.botResponses({ 'page:': page(invalid), 'item:9': { result: invalid } })
+  env.botResponses({ 'page:': page(invalid), 'item:9': { result: invalid }, send: sendOk })
   const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending,
@@ -2575,7 +2577,11 @@ test('a forged choice cannot consume the first real choice that arrives later', 
     env.botResponses({ 'page:': page(invalid, valid), 'item:9': { result: invalid }, 'item:10': { result: valid }, send: sendOk })
     await refreshBotCycle(worker)
     assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json', '--full']])
-    assert.equal(commands(env, '--item').length, 0)
+    const notes = commands(env, '--item')
+    assert.equal(notes.length, 1)
+    assert.ok(notes[0].args.includes('9'))
+    assert.ok(notes[0].body?.includes('Este ítem se publicó distinto de la pregunta y no puede llevar tu respuesta. Contestá en la pestaña de orq-importar.'))
+    assert.equal((env.host.data().storage[key] as { noted?: boolean }).noted, undefined)
   } finally {
     await worker.deactivate()
     env.cleanup()
@@ -2657,7 +2663,7 @@ test('review 1: a removed project closes its linked item as caida, keeps the mar
     await refreshBotCycle(worker)
     assert.equal(env.host.data().storage[key], undefined)
     assert.deepEqual(commands(env, '--item').map(call => call.args[7]), ['9'])
-    assert.match(commands(env, '--item')[0].body ?? '', /caida/)
+    assert.match(commands(env, '--item')[0].body ?? '', /quien preguntó ya no espera esta respuesta\./)
   } finally {
     await worker.deactivate()
     mock.timers.reset()
@@ -2665,7 +2671,7 @@ test('review 1: a removed project closes its linked item as caida, keeps the mar
   }
 })
 
-test('review 2: a reply sent without readable confirmation stays unconfirmed and gets no closing note', async () => {
+test('review 2: a reply sent without readable confirmation stays unconfirmed and gets one warning', async () => {
   const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
   env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
   env.failSendRead()
@@ -2675,7 +2681,10 @@ test('review 2: a reply sent without readable confirmation stays unconfirmed and
     const status = await refreshBotCycle(worker)
     assert.equal(env.readCommands().length, 1)
     assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
-    assert.equal(commands(env, '--item').length, 0)
+    const notes = commands(env, '--item')
+    assert.equal(notes.length, 1)
+    assert.ok(notes[0].body?.includes('No se sabe si tu respuesta le llegó a orq-importar. No se volvió a mandar: fijate en su pestaña.'))
+    assert.doesNotMatch(notes[0].body ?? '', /--status/)
     assert.ok(worker.logs.some(line => line.includes('"event":"bot.answer"') && line.includes('"code":"terminal_close_failed"')))
   } finally {
     await worker.deactivate()
@@ -2859,7 +2868,7 @@ for (const noWorkspace of [false, true]) {
       await refreshBotCycle(worker)
       assert.equal(env.host.data().storage[key], undefined)
       assert.equal(commands(env, '--item').length, 1)
-      assert.match(commands(env, '--item')[0].body ?? '', /caida/)
+      assert.match(commands(env, '--item')[0].body ?? '', /quien preguntó ya no espera esta respuesta\./)
     } finally {
       await worker.deactivate()
       mock.timers.reset()
@@ -2933,7 +2942,7 @@ for (const unavailable of ['missing directory', 'null estado', 'unreadable estad
         await refreshBotCycle(worker)
         assert.equal(env.host.data().storage[key], undefined)
         assert.equal(commands(env, '--item').length, 1)
-        assert.match(commands(env, '--item')[0].body ?? '', /caida/)
+        assert.match(commands(env, '--item')[0].body ?? '', /quien preguntó ya no espera esta respuesta\./)
       }
     } finally {
       await worker.deactivate()
@@ -2987,11 +2996,11 @@ for (const createFails of [true, false]) {
       assert.equal(env.readCommands().length, createFails ? 0 : 1)
       if (createFails) {
         assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
-        assert.equal(commands(env, '--item').length, 0)
+        assert.equal(commands(env, '--item').length, 1)
       } else {
         assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'fallo_envio' }])
         assert.equal(commands(env, '--item').length, 1)
-        assert.match(commands(env, '--item')[0].body ?? '', /fallo_envio/)
+        assert.match(commands(env, '--item')[0].body ?? '', /Orca no pudo entregar tu respuesta. Contestá de nuevo./)
       }
       const code = createFails ? 'terminal_host_error' : 'orca_command_failed'
       assert.ok(worker.logs.some(line => line.includes('"event":"bot.answer"') && line.includes('"code":"' + code + '"')))
@@ -3057,7 +3066,7 @@ for (const unavailable of ['missing directory', 'null estado', 'non-local', 'non
       await refreshBotCycle(worker)
       assert.equal(env.host.data().storage[key], undefined)
       assert.equal(commands(env, '--item').length, 1)
-      assert.match(commands(env, '--item')[0].body ?? '', /caida/)
+      assert.match(commands(env, '--item')[0].body ?? '', /quien preguntó ya no espera esta respuesta\./)
     } finally {
       await worker.deactivate()
       mock.timers.reset()
@@ -3146,7 +3155,7 @@ test('a bot reply that fails with ' + cause + ' is rejected, not left unconfirme
   }
 })
 
-test('review 3.2: treats terminal.create failure during bot reply as respuesta_sin_confirmar without item note', async () => {
+test('review 3.2: treats terminal.create failure during bot reply as respuesta_sin_confirmar with one warning', async () => {
   const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
   env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
   env.beforeSend(() => { throw new Error('fixture: terminal creation failed') })
@@ -3155,7 +3164,7 @@ test('review 3.2: treats terminal.create failure during bot reply as respuesta_s
     const status = await refreshBotCycle(worker)
     assert.equal(env.readCommands().length, 0)
     assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
-    assert.equal(commands(env, '--item').length, 0)
+    assert.equal(commands(env, '--item').length, 1)
     assert.ok(worker.logs.some(line => line.includes('"event":"bot.answer"') && line.includes('"code":"terminal_host_error"')))
   } finally {
     await worker.deactivate()
@@ -3172,7 +3181,7 @@ test('review 3.2: treats unknown non-orca_command_failed reply error as respuest
   try {
     const status = await refreshBotCycle(worker)
     assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
-    assert.equal(commands(env, '--item').length, 0)
+    assert.equal(commands(env, '--item').length, 1)
   } finally {
     await worker.deactivate()
     env.cleanup()
@@ -3250,10 +3259,10 @@ test('review 3.2: treats unknown non-orca_command_failed reply error as respuest
       if (beforeTerminal) {
         assert.deepEqual(relay.status().pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'fallo_envio' }])
         assert.equal(commands(relayEnv, '--item').length, 1)
-        assert.match(commands(relayEnv, '--item')[0].body ?? '', /fallo_envio/)
+        assert.match(commands(relayEnv, '--item')[0].body ?? '', /Orca no pudo entregar tu respuesta. Contestá de nuevo./)
       } else {
         assert.deepEqual(relay.status().pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
-        assert.equal(commands(relayEnv, '--item').length, 0)
+        assert.equal(commands(relayEnv, '--item').length, 1)
       }
     } finally {
       relayEnv.cleanup()
@@ -3319,7 +3328,7 @@ test('review 4.1: offline project for one cycle stays open and delivers choice o
     mock.timers.tick(hour)
     await refreshBotCycle(expiredWorker)
     assert.equal(commands(expiredEnv, '--item').length, 1)
-    assert.match(commands(expiredEnv, '--item')[0].body ?? '', /caida/)
+    assert.match(commands(expiredEnv, '--item')[0].body ?? '', /quien preguntó ya no espera esta respuesta\./)
     assert.equal(expiredEnv.host.data().storage[key], undefined)
   } finally {
     await expiredWorker.deactivate()
@@ -3341,7 +3350,7 @@ test('review 4.1: project returning after closing while offline reads real closu
     sourceState(env, closedAlpha)
     await refreshBotCycle(worker)
     assert.equal(commands(env, '--item').length, 1)
-    assert.match(commands(env, '--item')[0].body ?? '', /'respondida'/)
+    assert.match(commands(env, '--item')[0].body ?? '', /Esta pregunta ya se contestó desde otro lado./)
     assert.equal((env.host.data().storage[key] as { reason?: string } | undefined)?.reason, 'respondida')
   } finally {
     await worker.deactivate()
@@ -3360,7 +3369,7 @@ for (const hostCode of ['not_permitted', 'capability_denied', 'unavailable', 'in
       assert.equal(env.readCommands().length, 0)
       assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'rechazada', reason: 'fallo_envio' }])
       assert.equal(commands(env, '--item').length, 1)
-      assert.match(commands(env, '--item')[0].body ?? '', /fallo_envio/)
+      assert.match(commands(env, '--item')[0].body ?? '', /Orca no pudo entregar tu respuesta. Contestá de nuevo./)
       assert.ok(worker.logs.some(line => line.includes('"event":"bot.answer"') && line.includes('"code":"terminal_host_error"')))
     } finally {
       await worker.deactivate()
@@ -3370,7 +3379,7 @@ for (const hostCode of ['not_permitted', 'capability_denied', 'unavailable', 'in
 }
 
 for (const hostCode of ['timeout', 'rate_limited'] as const) {
-  test('review 4.2: keeps terminal.create ' + hostCode + ' as respuesta_sin_confirmar without item note', async () => {
+  test('review 4.2: keeps terminal.create ' + hostCode + ' as respuesta_sin_confirmar with one warning', async () => {
     const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
     env.botResponses({ 'item:9': { result: mockItem(alphaQuestion, 'home', 9, 'a) CSV') }, send: sendOk })
     env.beforeSend(() => { throw Object.assign(new Error('host error: ' + hostCode), { code: hostCode }) })
@@ -3379,7 +3388,7 @@ for (const hostCode of ['timeout', 'rate_limited'] as const) {
       const status = await refreshBotCycle(worker)
       assert.equal(env.readCommands().length, 0)
       assert.deepEqual(status.pending, [{ msgId: 'msg_alpha', state: 'respuesta_sin_confirmar' }])
-      assert.equal(commands(env, '--item').length, 0)
+      assert.equal(commands(env, '--item').length, 1)
     } finally {
       await worker.deactivate()
       env.cleanup()
@@ -3701,7 +3710,7 @@ test('bot relay still rejects conflicts with closed: conflict without sending a 
     const view = await readAfterBotRefresh(worker)
     assert.deepEqual(env.readCommands(), [])
     assert.ok(view.bot?.pending.some(row => row.msgId === 'msg_alpha' && row.state === 'rechazada' && row.reason === 'conflicto'))
-    assert.ok(commands(env, '--item').some(call => call.args.includes('9') && (call.body ?? '').includes('`conflicto`')))
+    assert.ok(commands(env, '--item').some(call => call.args.includes('9') && (call.body ?? '').includes('Hay dos respuestas distintas. Elegí cuál vale en el panel.')))
     const answerEvent = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'bot.answer')
     assert.equal(answerEvent.outcome, 'rejected')
     assert.equal(answerEvent.code, 'question_conflict')
@@ -6203,6 +6212,109 @@ elif cmd == ["orchestration", "task-update"]:
       }
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}
+
+test('REQ-7: dos respuestas largas se reabren y la tercera se entrega una vez', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  const item = mockItem(alphaQuestion, 'home', 9, 'x'.repeat(501), 'done')
+  env.botResponses({ 'item:9': { result: item }, send: sendOk })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    const brief = botBrief(alphaQuestion, 'alpha')
+    for (const [id, text] of [['e4', 'y'.repeat(501)], ['e6', 'b) JSON']]) {
+      await refreshBotCycle(worker)
+      const notes = commands(env, '--item')
+      assert.equal(notes.length, id === 'e4' ? 1 : 2)
+      const body = notes.at(-1)?.body ?? ''
+      assert.match(body, /--status in-progress[\s\S]*--status needs-you/)
+      const data = JSON.parse(body.split('Datos citados (JSON):\n')[1])
+      assert.deepEqual(data, {
+        Pregunta: brief.ask, 'Opciones de botón': brief.buttons, Recomendada: alphaQuestion.recommended + 1,
+        Comentario: 'Tu respuesta pasa de 500 caracteres y no se mandó. Escribila más corta.'
+      })
+      assert.equal(env.readCommands().length, 0)
+      item.events.push({ ...item.events[1], id }, { ...item.events[2], id: id + '-owner', data: { answers: id, text } })
+      env.botResponses({ 'item:9': { result: item }, send: sendOk })
+      await refreshBotCycle(worker)
+    }
+    await refreshBotCycle(worker)
+    assert.equal(commands(env, '--item').length, 2)
+    assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json', '--full']])
+    assert.ok(worker.logs.every(line => !line.includes(alphaQuestion.question) && !line.includes('x'.repeat(501))))
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+for (const status of ['done', 'needs_you']) {
+  test('REQ-7: cierre del panel después de reabrir, con rechazo de Orca y estado ' + status, async () => {
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+    const item = mockItem(alphaQuestion, 'home', 9, 'x'.repeat(501), 'done')
+    env.botResponses({ 'item:9': { result: item }, send: { error: 'delivery_failed' } })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      await readAfterBotRefresh(worker)
+      env.botResponses({ 'item:9': { result: item }, send: sendOk })
+      await refreshBotCycle(worker)
+      await refreshBotCycle(worker)
+      assert.equal(commands(env, '--item').length, 2)
+      assert.equal(commands(env, '--item')[0].body, commands(env, '--item')[1].body)
+      assert.match(commands(env, '--item')[1].body ?? '', /--status needs-you/)
+      sourceState(env, closedAlpha)
+      item.item.status = status
+      env.botResponses({ 'item:9': { result: item }, send: { error: 'delivery_failed' } })
+      await refreshBotCycle(worker)
+      assert.equal((env.host.data().storage[key] as { reason: string }).reason, 'respondida')
+      env.botResponses({ 'item:9': { result: item }, send: sendOk })
+      await refreshBotCycle(worker)
+      await refreshBotCycle(worker)
+      const notes = commands(env, '--item')
+      assert.equal(notes.length, 4)
+      assert.equal(notes[2].body, notes[3].body)
+      assert.ok(notes[3].body?.includes('Esta pregunta ya se contestó desde otro lado.'))
+      assert.match(notes[3].body ?? '', /--status done/)
+      assert.deepEqual(env.readCommands(), [])
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+for (const difference of ['buttons', 'title', 'edited']) {
+  test('REQ-7: una publicación distinta se reabre solo una vez: ' + difference, async () => {
+    const mark = markFor(alphaQuestion, difference === 'edited' ? { item: 9 } : {})
+    const env = setupPanelEnv(undefined, false, true, { storage: { [key]: mark } })
+    const item = mockItem(alphaQuestion, 'home', 9, 'a) CSV', 'done')
+    if (difference === 'buttons') item.events[1].data.ask!.questions[0].options.reverse()
+    if (difference === 'title') item.events[0].data.title = 'Otro título'
+    if (difference === 'edited') item.events.push({ id: 'e4', kind: 'edited', actor: { kind: 'bot' }, data: {} })
+    env.botResponses({ 'page:': page(item), 'item:9': { result: item }, send: sendOk })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      await readAfterBotRefresh(worker)
+      await refreshBotCycle(worker)
+      assert.equal(commands(env, '--item').length, 1)
+      assert.equal((env.host.data().storage[key] as { item?: number }).item, undefined)
+      const note = commands(env, '--item')[0]
+      assert.match(note.body ?? '', /--status needs-you/)
+      assert.ok(note.body?.includes(difference === 'buttons'
+        ? 'No se pudo saber qué opción elegiste. Escribí su letra o contestá en la pestaña.'
+        : 'Este ítem se publicó distinto de la pregunta y no puede llevar tu respuesta. Contestá en la pestaña de orq-importar.'))
+      assert.equal(env.readCommands().length, 0)
+      const valid = mockItem(alphaQuestion, 'home', difference === 'buttons' ? 9 : 10, 'b) JSON')
+      if (difference === 'buttons') valid.events[2].id = 'e6'
+      env.botResponses({ 'page:': page(valid), ['item:' + valid.item.number]: { result: valid }, send: sendOk })
+      await refreshBotCycle(worker)
+      assert.deepEqual(env.readCommands(), [['orchestration', 'reply', '--id', 'msg_alpha', '--body', 'b) JSON', '--json', '--full']])
+      assert.equal(commands(env, '--item').length, 1)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
     }
   })
 }

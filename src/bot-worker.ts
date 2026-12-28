@@ -2,8 +2,9 @@ import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
-import { botBrief, canAnswer, dueForward, eligibleForActivation, ITEM_WAIT, QUESTIONS_PER_CHAT, legacyPublication, linkedItem, matchesPublication, nextDeadline, ownerChoice, ownerEvent, parseChannel, relayChat } from './bot'
-import type { RelayChat, Sent } from './bot'
+import { botBrief, canAnswer, dueForward, eligibleForActivation, ITEM_WAIT, QUESTIONS_PER_CHAT, legacyPublication, linkedItem, matchesItem, matchesPublication, nextDeadline, noteText, ownerChoice, ownerEvent, parseChannel, relayChat } from './bot'
+import type { ItemNote, RelayChat, Sent } from './bot'
+import { UNNAMED } from './pregunta'
 import { botPaused, homeChat, identifier, linkBotItem, noteBotItem, readBotItems, record, restartHome, string, sendToBot, SourceError, tabDispatch } from './fuentes'
 import type { ClosedReason, readProjectState, snapshot } from './fuentes'
 import type { Activation, AnswerOrigin, BotItem, BotStatus, Channel, ChannelsState, ChannelStatus, Question, Reason } from './protocol'
@@ -186,7 +187,7 @@ function storedMark(value: JsonValue, key: string): Sent {
     (choiceEventId !== undefined && typeof choiceEventId !== 'string') ||
     (answer !== undefined && answer !== 'respondiendo' && answer !== 'respondida' &&
       answer !== 'respuesta_sin_confirmar' && answer !== 'rechazada') ||
-    (noted !== undefined && typeof noted !== 'boolean') ||
+    (noted !== undefined && typeof noted !== 'boolean' && noted !== 'reabrir') ||
     (closedAt !== undefined && (typeof closedAt !== 'number' || !Number.isFinite(closedAt)))) {
     throw new TypeError('invalid sent mark')
   }
@@ -487,8 +488,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         if (shown && !canAnswer(shown, mark) && linkedItem(mark.msgId, [shown])) {
           transient.set(mark.msgId, { msgId: mark.msgId, state: 'sin_chat' })
         }
-        const linked = !!item && !!publication && matchesPublication(item, publication)
+        const ownedElsewhere = item && stored.some(other => other.msgId !== mark.msgId && other.item === item.number)
+        const linked = !ownedElsewhere && !!item && !!publication && matchesPublication(item, publication)
         const closed = !row
+        let orchestrator = row?.question.orchestrator ?? UNNAMED
         let reason: Reason | undefined
         let state = mark.state
         let answer = mark.answer
@@ -505,8 +508,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           // A newer report can have reopened the question while this cycle was reading items.
           const current = latest.report.questions.find(question => question.msg_id === mark.msgId)
           if (current && current.free_text === undefined) continue
-          const closure = current?.free_text !== undefined ? 'answered' : latest.report.conflicts.some(question => question.msg_id === mark.msgId)
-            ? 'conflict' : latest.closedQuestion?.reason
+          const conflict = latest.report.conflicts.find(question => question.msg_id === mark.msgId)
+          orchestrator = current?.orchestrator ?? conflict?.orchestrator ?? UNNAMED
+          const closure = current?.free_text !== undefined ? 'answered' : conflict ? 'conflict' : latest.closedQuestion?.reason
           if (answer === 'respondiendo') {
             const pub = publication ?? (current && legacyPublication(current, projects.get(mark.project)?.name ?? mark.project))
             const chosen = item && pub && current?.free_text !== undefined && mark.choiceEventId
@@ -525,45 +529,52 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         if (linked) state = 'enviado'
         else if (state === 'enviando' || (mark.item !== undefined && missingItems.has(mark.item)) ||
           (state === 'enviado' && now >= mark.at + ITEM_WAIT)) state = 'envio_sin_confirmar'
-        const previousReason = ((linked || closed) && provisionalReason) || (!gone && !closed && mark.reason === 'caida')
-          ? undefined : mark.reason
-        const nextReason = previousReason ?? (answer !== 'respondida' ? reason : undefined)
-        if ((linked && mark.item !== item.number) || state !== mark.state || answer !== mark.answer ||
+        const clearReason = (linked && provisionalReason) || (!gone && !closed && mark.reason === 'caida')
+        const nextReason = (answer !== 'respondida' ? reason : undefined) ?? (clearReason ? undefined : mark.reason)
+        const nextItem = linked ? item.number : item && row && publication ? undefined : mark.item
+        if (nextItem !== mark.item || state !== mark.state || answer !== mark.answer ||
           closedAt !== mark.closedAt || nextReason !== mark.reason) {
-          mark = { ...mark, state, answer, closedAt, reason: nextReason, ...(linked && { item: item.number }) }
+          mark = { ...mark, state, answer, closedAt, reason: nextReason, item: nextItem,
+            noted: linked && mark.item !== nextItem ? undefined : mark.noted }
           await save(mark)
         }
 
         const choice = item && row && publication ? ownerChoice(item, row.question, publication, mark.choiceEventId) : undefined
         const chosen = choice?.eventId
-        let note: Reason | undefined
+        let note: Reason | 'sin_confirmar' | 'item_distinto' | undefined
         let newlyRejected = false
         const expired = closedAt !== undefined && now >= closedAt + retention
         if (gone) {
-          if (item && linked && expired && !isClosed(item)) note = reason
-        } else if (item && linked && closed && !expired && mark.answer !== 'respondida' && mark.answer !== 'respuesta_sin_confirmar') {
+          if (item && expired && ((linked && !isClosed(item)) || mark.noted === 'reabrir')) note = reason
+        } else if (item && closed && (mark.noted === 'reabrir' || (linked && !expired)) &&
+          mark.answer !== 'respondida' && mark.answer !== 'respuesta_sin_confirmar') {
           const owner = ownerEvent(item)
           const closureReason = reason ?? mark.reason
-          if (owner && !mark.choiceEventId && closureReason) {
+          if (linked && owner && !mark.choiceEventId && closureReason) {
             await save(mark = { ...mark, choiceEventId: owner.id, answer: 'rechazada', reason: closureReason })
             log('bot.answer', { msg_id: mark.msgId, outcome: 'rejected', code: closureReason })
             newlyRejected = true
           }
-          if (newlyRejected || !isClosed(item) || mark.answer === 'rechazada') note = closureReason
+          if (newlyRejected || !isClosed(item) || mark.answer === 'rechazada' || mark.noted === 'reabrir') note = closureReason
         } else if (item && linked && !closed && mark.answer === 'rechazada') {
           note = mark.reason
         }
-        if (chosen && !linked && !mark.answer && mark.reason !== 'opcion_invalida') {
-          // An unrelated publication supplies a diagnostic, but cannot consume an owner's choice.
-          await save(mark = { ...mark, reason: 'opcion_invalida' })
-          log('bot.answer', { msg_id: mark.msgId, outcome: 'rejected', code: 'opcion_invalida' })
-        } else if (chosen && linked && !mark.answer && choice && 'rejected' in choice && choice.rejected !== 'sin_eleccion') {
-          await save(mark = { ...mark, choiceEventId: chosen, answer: 'rechazada', reason: choice.rejected })
+        const canChoose = !mark.answer || mark.answer === 'rechazada'
+        if (chosen && !linked && canChoose && item && publication) {
+          // A mismatched item cannot consume the event or prevent discovery of the real item.
+          if (mark.reason !== 'opcion_invalida') {
+            await save(mark = { ...mark, reason: 'opcion_invalida' })
+            log('bot.answer', { msg_id: mark.msgId, outcome: 'rejected', code: 'opcion_invalida' })
+          }
+          if (!ownedElsewhere) note = matchesItem(item, publication) ? 'opcion_invalida' : 'item_distinto'
+        } else if (chosen && linked && canChoose && choice && 'rejected' in choice && choice.rejected !== 'sin_eleccion') {
+          await save(mark = { ...mark, choiceEventId: chosen, answer: 'rechazada', reason: choice.rejected, noted: undefined })
           log('bot.answer', { msg_id: mark.msgId, outcome: 'rejected', code: choice.rejected })
           note = choice.rejected
-        } else if (chosen && linked && !mark.answer && choice && 'body' in choice) {
+        } else if (chosen && linked && canChoose && choice && 'body' in choice) {
           const previous = mark
-          await save(mark = { ...mark, choiceEventId: chosen, answer: 'respondiendo' })
+          note = undefined
+          await save(mark = { ...mark, choiceEventId: chosen, answer: 'respondiendo', reason: undefined, noted: undefined })
           let result: AnswerResult | undefined
           try {
             result = await answerQuestion(mark.project, mark.msgId, 'reply', choice.body, 'bot')
@@ -589,16 +600,27 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             await save(mark = { ...mark, answer: 'rechazada', reason: note })
           }
         }
-        if (note && item && !mark.noted) {
-          await save(mark = { ...mark, noted: true })
+        if (item && linked && mark.answer === 'respuesta_sin_confirmar') note = 'sin_confirmar'
+        const reopen = row && publication && (note === 'largo' || note === 'multilinea' || note === 'opcion_invalida' ||
+          note === 'item_distinto' || note === 'fallo_envio')
+        if (note && item && !ownedElsewhere && (!mark.noted || (mark.noted === 'reabrir' && !reopen))) {
+          const text = noteText(note, orchestrator)
+          const notice: ItemNote = reopen
+            ? { action: 'reabrir', text, publication, recommended: row.question.recommended }
+            : { action: note === 'sin_confirmar' ? 'avisar' : 'cerrar', text }
+          const previous = mark
+          await save(mark = { ...mark, noted: reopen ? 'reabrir' : true })
           let noteFailure: ReturnType<typeof issue> | undefined
           try {
-            await noteBotItem(...args, item.number, note)
+            await noteBotItem(...args, item.number, notice)
           } catch (cause) {
-            noteFailure = issue(cause, 'avisar cierre de ítem')
+            noteFailure = issue(cause, 'avisar al ítem')
             failure ??= noteFailure
+            // Only an explicit rejection proves that the bot did not receive the handoff.
+            if (noteFailure.code === 'orca_command_failed') await save(mark = previous)
           }
-          log('bot.note', { msg_id: mark.msgId, reason: note, outcome: noteFailure ? 'error' : 'success', ...noteFailure })
+          log('bot.note', { msg_id: mark.msgId, reason: note, action: notice.action,
+            outcome: noteFailure ? 'error' : 'success', ...noteFailure })
         }
         if (activation && row && !gone && item && linked && item.status === 'needs_you' && !ownerEvent(item) &&
           row.question.terminal !== null && row.question.terminal !== mark.tab) {
@@ -614,9 +636,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
           log('bot.link', { msg_id: mark.msgId, outcome: linkFailure ? 'error' : 'success', ...linkFailure })
         }
-        if ((gone && expired) ||
-          (!gone && closed && closedAt !== undefined && ((item && linked && isClosed(item)) ||
-          (mark.item !== undefined && missingItems.has(mark.item)) || expired))) {
+        const finished = (item && linked && isClosed(item)) || (mark.item !== undefined && missingItems.has(mark.item))
+        if ((mark.noted !== 'reabrir' || !item) && (expired || (!gone && closed && closedAt !== undefined && finished))) {
           await drop(mark.msgId)
           if (newlyRejected && mark.activation === activation?.id) for (const row of pendingMark(mark)) transient.set(row.msgId, row)
         } else if (!linked && state === 'enviado' && now < mark.at + ITEM_WAIT) {

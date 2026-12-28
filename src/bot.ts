@@ -6,6 +6,25 @@ type Trigger = 'canal' | 'fuera' | 'umbral'
 type BodyError = 'multilinea' | 'largo'
 export type PublishedQuestion = { ask: string; buttons: string[]; description: string; title?: string }
 
+export type ItemNote =
+  | { action: 'cerrar' | 'avisar'; text: string }
+  | { action: 'reabrir'; text: string; publication: PublishedQuestion; recommended: number | null }
+
+export function noteText(reason: Reason | 'sin_confirmar' | 'item_distinto', orchestrator: string): string {
+  return {
+    largo: 'Tu respuesta pasa de 500 caracteres y no se mandó. Escribila más corta.',
+    multilinea: 'Tu respuesta llegó vacía y no se mandó.',
+    opcion_invalida: 'No se pudo saber qué opción elegiste. Escribí su letra o contestá en la pestaña.',
+    item_distinto: `Este ítem se publicó distinto de la pregunta y no puede llevar tu respuesta. Contestá en la pestaña de ${askerName(orchestrator)}.`,
+    fallo_envio: 'Orca no pudo entregar tu respuesta. Contestá de nuevo.',
+    sin_confirmar: `No se sabe si tu respuesta le llegó a ${askerName(orchestrator)}. No se volvió a mandar: fijate en su pestaña.`,
+    respondida: 'Esta pregunta ya se contestó desde otro lado.',
+    reemplazada: 'Otra pregunta reemplazó a esta.',
+    caida: `${askerName(orchestrator)} ya no espera esta respuesta.`,
+    conflicto: 'Hay dos respuestas distintas. Elegí cuál vale en el panel.'
+  }[reason]
+}
+
 export type Sent = {
   msgId: string
   activation: string
@@ -19,7 +38,7 @@ export type Sent = {
   choiceEventId?: string
   answer?: 'respondiendo' | 'respondida' | 'respuesta_sin_confirmar' | 'rechazada'
   reason?: Reason
-  noted?: boolean
+  noted?: boolean | 'reabrir'
   tab?: string
   closedAt?: number
 }
@@ -76,11 +95,15 @@ export function linkedItem(msgId: string, items: BotItem[], chatId?: string, bri
 
 export function matchesPublication(item: BotItem, brief: PublishedQuestion): boolean {
   const ask = item.events.findLast(event => event.ask !== undefined)?.ask
-  const made = item.events.find(event => event.kind === 'made')
-  // shortcut: reject every edit; compare the description changes if harmless edits need support.
   return !!ask && ask.prompt === brief.ask && ask.labels.length === brief.buttons.length &&
     ask.labels.every((label, i) => label === brief.buttons[i]) &&
-    item.description.trimEnd() === brief.description.trimEnd() &&
+    matchesItem(item, brief)
+}
+
+export function matchesItem(item: BotItem, brief: PublishedQuestion): boolean {
+  const made = item.events.find(event => event.kind === 'made')
+  // shortcut: reject every edit; compare the description changes if harmless edits need support.
+  return item.description.trimEnd() === brief.description.trimEnd() &&
     made?.title === (brief.title ?? brief.ask) && made.description?.trimEnd() === brief.description.trimEnd() &&
     !item.events.some(event => event.kind === 'edited')
 }
