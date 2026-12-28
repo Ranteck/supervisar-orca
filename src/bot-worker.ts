@@ -2,10 +2,10 @@ import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
-import { botBrief, canAnswer, dueForward, eligibleForActivation, ITEM_WAIT, QUESTIONS_PER_CHAT, legacyPublication, linkedItem, matchesItem, matchesPublication, nextDeadline, noteText, ownerChoice, ownerEvent, parseChannel, relayChat } from './bot'
+import { botBrief, canAnswer, commentBaseline, commentBody, descriptionAsker, dueForward, eligibleForActivation, ITEM_WAIT, QUESTIONS_PER_CHAT, legacyPublication, linkedItem, matchesItem, matchesPublication, nextDeadline, noteText, ownerChoice, ownerComments, ownerEvent, parseChannel, relayChat } from './bot'
 import type { ItemNote, RelayChat, Sent } from './bot'
 import { UNNAMED } from './pregunta'
-import { botPaused, homeChat, identifier, linkBotItem, noteBotItem, readBotItems, record, restartHome, string, sendToBot, SourceError, tabDispatch } from './fuentes'
+import { botPaused, homeChat, identifier, linkBotItem, noteBotItem, readBotItems, record, restartHome, sendCommentToTerminal, string, sendToBot, SourceError, tabDispatch } from './fuentes'
 import type { ClosedReason, readProjectState, snapshot } from './fuentes'
 import type { Activation, AnswerOrigin, BotItem, BotStatus, Channel, ChannelsState, ChannelStatus, Question, Reason } from './protocol'
 
@@ -18,6 +18,7 @@ type RestartReason = 'first' | 'count' | 'manual'
 const prefix = 'bot:sent:'
 const minute = 60_000
 const retention = 24 * 60 * minute
+const commentRetention = 7 * 24 * 60 * minute
 const TELEGRAM_HEARTBEAT_MAX_AGE_MS = 3 * minute
 const MAX_CANAL_BYTES = 64
 const isClosed = (item: BotItem) => item.status === 'done' || item.status === 'canceled'
@@ -167,6 +168,7 @@ function issue(cause: unknown, operation: string) {
 
 // `unread`: the relay skipped this closed mark, so nothing will ever confirm or drop its answer warning.
 function pendingMark(mark: Sent, unread = false): BotStatus['pending'][number][] {
+  if (mark.commentAt !== undefined) return []
   const state = (mark.answer === 'rechazada' || mark.answer === 'respuesta_sin_confirmar') && !(unread && mark.closedAt !== undefined) ? mark.answer
     : (mark.state === 'envio_sin_confirmar' || mark.state === 'enviando') && mark.closedAt === undefined
       ? 'envio_sin_confirmar'
@@ -177,7 +179,7 @@ function pendingMark(mark: Sent, unread = false): BotStatus['pending'][number][]
 function storedMark(value: JsonValue, key: string): Sent {
   const row = record(value)
   const msgId = identifier(row.msgId, /^msg_/)
-  const { at, trigger, state, item, choiceEventId, answer, reason, noted, closedAt } = row
+  const { at, trigger, state, item, choiceEventId, answer, reason, noted, closedAt, commentAt, commentEventId, commentState } = row
   const activation = row.activation === undefined ? legacyId : row.activation
   if (key !== prefix + msgId || typeof activation !== 'string' ||
     !activationId.test(activation) || typeof at !== 'number' || !Number.isFinite(at) ||
@@ -188,17 +190,22 @@ function storedMark(value: JsonValue, key: string): Sent {
     (answer !== undefined && answer !== 'respondiendo' && answer !== 'respondida' &&
       answer !== 'respuesta_sin_confirmar' && answer !== 'rechazada') ||
     (noted !== undefined && typeof noted !== 'boolean' && noted !== 'reabrir') ||
-    (closedAt !== undefined && (typeof closedAt !== 'number' || !Number.isFinite(closedAt)))) {
+    (closedAt !== undefined && (typeof closedAt !== 'number' || !Number.isFinite(closedAt))) ||
+    (commentAt !== undefined && (typeof commentAt !== 'number' || !Number.isFinite(commentAt))) ||
+    (commentEventId !== undefined && typeof commentEventId !== 'string') ||
+    (commentState !== undefined && commentState !== 'enviando')) {
     throw new TypeError('invalid sent mark')
   }
   const reasons: Reason[] = ['respondida', 'reemplazada', 'caida', 'conflicto', 'multilinea', 'largo', 'opcion_invalida', 'fallo_envio']
   const validReason = reasons.find(value => value === reason)
   if (reason !== undefined && !validReason) throw new TypeError('invalid sent reason')
   const tab = row.tab === undefined ? undefined : identifier(row.tab, /^term_/)
+  const orchestrator = row.orchestrator === undefined ? undefined : string(row.orchestrator)
   const publication = row.publication === undefined ? undefined : record(row.publication)
   if (publication && !Array.isArray(publication.buttons)) throw new TypeError('invalid publication buttons')
   return { msgId, activation, project: string(row.project), at, trigger, state, item, choiceEventId, answer,
-    reason: validReason, noted, tab, closedAt, chatId: row.chatId === undefined ? undefined : string(row.chatId),
+    reason: validReason, noted, tab, orchestrator, closedAt, commentAt, commentEventId, commentState,
+    chatId: row.chatId === undefined ? undefined : string(row.chatId),
     publication: publication && { ask: string(publication.ask), description: string(publication.description),
       ...(publication.title !== undefined && { title: string(publication.title) }),
       buttons: (publication.buttons as unknown[]).map(string) } }
@@ -298,14 +305,17 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     }
     const save = async (mark: Sent) => {
       operation = 'storage.set'
-      const { msgId, activation, project, at, trigger, state, chatId, item, publication, choiceEventId, answer,
-        reason, noted, tab, closedAt } = mark
+      const { msgId, activation, project, at, trigger, state, chatId, item, publication, orchestrator, choiceEventId, answer,
+        reason, noted, tab, closedAt, commentAt, commentEventId, commentState } = mark
       await set(prefix + msgId, { msgId, activation, project, at, trigger, state,
         ...(chatId !== undefined && { chatId }), ...(item !== undefined && { item }),
         ...(publication !== undefined && { publication }),
+        ...(orchestrator !== undefined && { orchestrator }),
         ...(choiceEventId !== undefined && { choiceEventId }), ...(answer !== undefined && { answer }),
         ...(reason !== undefined && { reason }), ...(noted !== undefined && { noted }),
-        ...(tab !== undefined && { tab }), ...(closedAt !== undefined && { closedAt }) })
+        ...(tab !== undefined && { tab }), ...(closedAt !== undefined && { closedAt }),
+        ...(commentAt !== undefined && { commentAt }), ...(commentEventId !== undefined && { commentEventId }),
+        ...(commentState !== undefined && { commentState }) })
       marks.set(mark.msgId, mark)
       transient.delete(mark.msgId)
     }
@@ -414,10 +424,11 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const stored = [...marks.values()]
       const numbers = new Set<number>()
       const lists = new Map<string, BotItem[] | undefined>()
-      // REQ-14: outside the bot channel only open questions are reread (REQ-6), and none while the bot is paused.
+      // REQ-14: outside the bot channel only open questions or watched comments are reread, and paused bots only skip open questions.
+      const isWatched = (mark: Sent) => mark.commentAt !== undefined || mark.answer === 'respondida'
       if (!activation) {
         const reread = stored.filter(mark => mark.item !== undefined || mark.chatId)
-        for (const mark of reread) if (!open.has(mark.msgId)) skipped.add(mark.msgId)
+        for (const mark of reread) if (!open.has(mark.msgId) && !isWatched(mark)) skipped.add(mark.msgId)
         const live = reread.filter(mark => open.has(mark.msgId))
         if (live.length) {
           try {
@@ -428,8 +439,32 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
         }
       }
+      const unreadMarks = new Set<string>()
+      const unchangedComments = new Set<string>()
+      const expiredWatches = new Set<string>()
       for (const mark of stored) {
         if (skipped.has(mark.msgId)) continue
+        const watchOnly = mark.commentAt !== undefined && mark.item !== undefined && !open.has(mark.msgId)
+        if (watchOnly && mark.commentState !== 'enviando' && now >= mark.commentAt! + commentRetention) {
+          expiredWatches.add(mark.msgId)
+          continue
+        }
+        if (watchOnly && mark.commentEventId !== undefined && mark.commentState !== 'enviando') {
+          const listKey = mark.chatId ?? ''
+          if (!lists.has(listKey)) {
+            lists.set(listKey, (await readItems({ all: true, ...(mark.chatId && { chatId: mark.chatId }) }))?.items)
+          }
+          const listedChat = lists.get(listKey)
+          if (!listedChat) {
+            unreadMarks.add(mark.msgId)
+            continue
+          }
+          const listed = listedChat.find(item => item.number === mark.item)
+          if (listed && listed.lastEventId !== undefined && listed.lastEventId === mark.commentEventId) {
+            unchangedComments.add(mark.msgId)
+            continue
+          }
+        }
         if (mark.item !== undefined) numbers.add(mark.item)
         if (!mark.chatId || (mark.item !== undefined && mark.msgId !== retry)) continue
         if (!lists.has(mark.chatId)) lists.set(mark.chatId, (await readItems({ all: true, chatId: mark.chatId }))?.items)
@@ -447,7 +482,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
       }
       const awaiting = new Set<string>()
-      const unreadMarks = new Set<string>()
 
       for (const initial of stored) {
         let mark = initial
@@ -461,6 +495,13 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             if (now >= closedAt + retention) await drop(mark.msgId)
             else if (closedAt !== mark.closedAt) await save({ ...mark, closedAt })
           }
+          continue
+        }
+        if (expiredWatches.has(mark.msgId)) {
+          await drop(mark.msgId)
+          continue
+        }
+        if (unchangedComments.has(mark.msgId) || (mark.commentAt !== undefined && unreadMarks.has(mark.msgId))) {
           continue
         }
         const itemUnread = (mark.item !== undefined && failedItems.has(mark.item)) ||
@@ -492,6 +533,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const linked = !ownedElsewhere && !!item && !!publication && matchesPublication(item, publication)
         const closed = !row
         let orchestrator = row?.question.orchestrator ?? UNNAMED
+        let closedStateRead = false
+        let closedTerminal: string | undefined
         let reason: Reason | undefined
         let state = mark.state
         let answer = mark.answer
@@ -505,6 +548,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           (!mark.reason && answer !== 'respondida'))) {
           operation = 'leer estado'
           const latest = await readState(mark.project, mark.msgId)
+          closedStateRead = true
+          closedTerminal = latest.closedQuestion?.terminal
           // A newer report can have reopened the question while this cycle was reading items.
           const current = latest.report.questions.find(question => question.msg_id === mark.msgId)
           if (current && current.free_text === undefined) continue
@@ -532,9 +577,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const clearReason = (linked && provisionalReason) || (!gone && !closed && mark.reason === 'caida')
         const nextReason = (answer !== 'respondida' ? reason : undefined) ?? (clearReason ? undefined : mark.reason)
         const nextItem = linked ? item.number : item && row && publication ? undefined : mark.item
+        const nextOrchestrator = row && !mark.orchestrator ? row.question.orchestrator : mark.orchestrator
         if (nextItem !== mark.item || state !== mark.state || answer !== mark.answer ||
-          closedAt !== mark.closedAt || nextReason !== mark.reason) {
-          mark = { ...mark, state, answer, closedAt, reason: nextReason, item: nextItem,
+          closedAt !== mark.closedAt || nextReason !== mark.reason || nextOrchestrator !== mark.orchestrator) {
+          mark = { ...mark, state, answer, closedAt, reason: nextReason, item: nextItem, orchestrator: nextOrchestrator,
             noted: linked && mark.item !== nextItem ? undefined : mark.noted }
           await save(mark)
         }
@@ -636,8 +682,112 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
           log('bot.link', { msg_id: mark.msgId, outcome: linkFailure ? 'error' : 'success', ...linkFailure })
         }
+        const watchingComments = !gone && closed && !ownedElsewhere && !!item && linked && isClosed(item) && mark.noted !== 'reabrir'
+        if (watchingComments) {
+          let commentAsker = orchestrator === UNNAMED ? (mark.orchestrator ?? descriptionAsker(item.description) ?? orchestrator) : orchestrator
+          if (mark.commentAt === undefined) {
+            if (mark.closedAt !== undefined && now >= mark.closedAt + retention) {
+              await drop(mark.msgId)
+              continue
+            }
+            const baseline = commentBaseline(item) ?? ''
+            await save(mark = { ...mark, commentAt: now, commentEventId: baseline })
+          }
+          if (mark.commentState === 'enviando') {
+            let noteFailure: ReturnType<typeof issue> | undefined
+            try {
+              await noteBotItem(...args, item.number, { action: 'avisar', text: noteText('comentario_sin_confirmar', commentAsker) })
+            } catch (cause) {
+              noteFailure = issue(cause, 'avisar al ítem')
+              failure ??= noteFailure
+            }
+            if (!noteFailure || noteFailure.code !== 'orca_command_failed') {
+              await save(mark = { ...mark, commentState: undefined })
+            }
+            log('bot.comment', { msg_id: mark.msgId, event_id: mark.commentEventId, outcome: 'error', code: 'sin_confirmar', ...noteFailure })
+          }
+          const pendingComments = mark.commentState === 'enviando' ? [] : ownerComments(item, mark.commentEventId)
+          let commentAborted = false
+          if (pendingComments.length) {
+            if (!closedStateRead) {
+              operation = 'leer estado'
+              try {
+                const latest = await readState(mark.project, mark.msgId)
+                closedTerminal = latest.closedQuestion?.terminal
+                const current = latest.report.questions.find(question => question.msg_id === mark.msgId)
+                const conflict = latest.report.conflicts.find(question => question.msg_id === mark.msgId)
+                const found = current?.orchestrator ?? conflict?.orchestrator
+                if (found) {
+                  orchestrator = found
+                  commentAsker = found
+                }
+                closedStateRead = true
+              } catch (cause) {
+                failure ??= issue(cause, 'leer estado')
+                commentAborted = true
+              }
+            }
+            if (!commentAborted) {
+              for (const comment of pendingComments) {
+                const previousCommentEventId = mark.commentEventId
+                const images = comment.images ?? []
+                const rawText = comment.rawText ?? ''
+                if (!closedTerminal) {
+                  await save(mark = { ...mark, commentEventId: comment.id, commentState: undefined })
+                  let noteFailure: ReturnType<typeof issue> | undefined
+                  try {
+                    await noteBotItem(...args, item.number, { action: 'avisar', text: noteText('comentario_sin_pestana', commentAsker) })
+                  } catch (cause) {
+                    noteFailure = issue(cause, 'avisar al ítem')
+                    failure ??= noteFailure
+                    if (noteFailure.code === 'orca_command_failed') {
+                      await save(mark = { ...mark, commentEventId: previousCommentEventId })
+                      commentAborted = true
+                    }
+                  }
+                  log('bot.comment', { msg_id: mark.msgId, event_id: comment.id, images: images.length,
+                    outcome: 'error', code: 'sin_pestana', ...noteFailure })
+                  if (commentAborted) break
+                  continue
+                }
+                await save(mark = { ...mark, commentEventId: comment.id, commentState: 'enviando' })
+                let sendFailure: ReturnType<typeof issue> | undefined
+                try {
+                  await sendCommentToTerminal(...args, closedTerminal, mark.msgId, commentBody(item.number, rawText, images))
+                } catch (cause) {
+                  sendFailure = issue(cause, 'orca orchestration send')
+                  failure ??= sendFailure
+                }
+                await save(mark = { ...mark, commentEventId: comment.id, commentState: undefined })
+                if (sendFailure) {
+                  const code = sendFailure.code === 'orca_command_failed' ? 'sin_pestana' : 'sin_confirmar'
+                  const noticeReason = code === 'sin_pestana' ? 'comentario_sin_pestana' : 'comentario_sin_confirmar'
+                  let noteFailure: ReturnType<typeof issue> | undefined
+                  try {
+                    await noteBotItem(...args, item.number, { action: 'avisar', text: noteText(noticeReason, commentAsker) })
+                  } catch (cause) {
+                    noteFailure = issue(cause, 'avisar al ítem')
+                    failure ??= noteFailure
+                  }
+                  log('bot.comment', { msg_id: mark.msgId, event_id: comment.id, images: images.length,
+                    outcome: 'error', code, ...noteFailure })
+                } else {
+                  log('bot.comment', { msg_id: mark.msgId, event_id: comment.id, images: images.length, outcome: 'success' })
+                }
+              }
+            }
+          }
+          if (!commentAborted && mark.commentState === undefined) {
+            const lastSeen = item.events.at(-1)?.id
+            if (lastSeen && lastSeen !== mark.commentEventId) {
+              await save(mark = { ...mark, commentEventId: lastSeen })
+            }
+          }
+        }
+        const watchActive = mark.commentAt !== undefined && !(mark.item !== undefined && missingItems.has(mark.item))
+        const watchExpired = watchActive && mark.commentState !== 'enviando' && now >= mark.commentAt! + commentRetention
         const finished = (item && linked && isClosed(item)) || (mark.item !== undefined && missingItems.has(mark.item))
-        if ((mark.noted !== 'reabrir' || !item) && (expired || (!gone && closed && closedAt !== undefined && finished))) {
+        if (watchExpired || (!watchActive && (mark.noted !== 'reabrir' || !item) && (expired || (!gone && closed && closedAt !== undefined && finished)))) {
           await drop(mark.msgId)
           if (newlyRejected && mark.activation === activation?.id) for (const row of pendingMark(mark)) transient.set(row.msgId, row)
         } else if (!linked && state === 'enviado' && now < mark.at + ITEM_WAIT) {
@@ -751,7 +901,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             log('bot.link', { msg_id: msgId, outcome: linkFailure ? 'error' : 'success', ...linkFailure })
           }
           const { body, ...publication } = botBrief(row.question, row.name, link)
-          const mark: Sent = { msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }) }
+          const mark: Sent = { msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, orchestrator: row.question.orchestrator, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }) }
           await save(mark)
           chat = { id: home.id, count: (chat?.count ?? 0) + 1 }
           await set('bot:chat', chat)

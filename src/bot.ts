@@ -10,7 +10,10 @@ export type ItemNote =
   | { action: 'cerrar' | 'avisar'; text: string }
   | { action: 'reabrir'; text: string; publication: PublishedQuestion; recommended: number | null }
 
-export function noteText(reason: Reason | 'sin_confirmar' | 'item_distinto', orchestrator: string): string {
+export function noteText(
+  reason: Reason | 'sin_confirmar' | 'item_distinto' | 'comentario_sin_pestana' | 'comentario_sin_confirmar',
+  orchestrator: string
+): string {
   return {
     largo: 'Tu respuesta pasa de 500 caracteres y no se mandó. Escribila más corta.',
     multilinea: 'Tu respuesta llegó vacía y no se mandó.',
@@ -18,6 +21,8 @@ export function noteText(reason: Reason | 'sin_confirmar' | 'item_distinto', orc
     item_distinto: `Este ítem se publicó distinto de la pregunta y no puede llevar tu respuesta. Contestá en la pestaña de ${askerName(orchestrator)}.`,
     fallo_envio: 'Orca no pudo entregar tu respuesta. Contestá de nuevo.',
     sin_confirmar: `No se sabe si tu respuesta le llegó a ${askerName(orchestrator)}. No se volvió a mandar: fijate en su pestaña.`,
+    comentario_sin_pestana: `Tu comentario no le llegó a ${askerName(orchestrator)}: su pestaña ya no está.`,
+    comentario_sin_confirmar: `No se sabe si tu comentario le llegó a ${askerName(orchestrator)}. No se volvió a mandar: fijate en su pestaña.`,
     respondida: 'Esta pregunta ya se contestó desde otro lado.',
     reemplazada: 'Otra pregunta reemplazó a esta.',
     caida: `${askerName(orchestrator)} ya no espera esta respuesta.`,
@@ -32,6 +37,7 @@ export type Sent = {
   chatId?: string
   item?: number
   publication?: PublishedQuestion
+  orchestrator?: string
   at: number
   trigger: Trigger
   state: 'enviando' | 'enviado' | 'envio_sin_confirmar'
@@ -41,6 +47,9 @@ export type Sent = {
   noted?: boolean | 'reabrir'
   tab?: string
   closedAt?: number
+  commentAt?: number
+  commentEventId?: string
+  commentState?: 'enviando'
 }
 
 export type RelayChat = { id: string; count: number }
@@ -122,6 +131,41 @@ export function ownerEvent(item: BotItem) {
   return ask && item.events.find(event => event.actor === 'owner' && event.answers === ask.id)
 }
 
+export function commentBaseline(item: BotItem): string | undefined {
+  const askIndex = item.events.findLastIndex(event => event.ask !== undefined)
+  const answer = ownerEvent(item)
+  const answerIndex = answer ? item.events.findIndex(event => event.id === answer.id) : -1
+  const index = Math.max(askIndex, answerIndex)
+  return index >= 0 ? item.events[index].id : undefined
+}
+
+export function ownerComments(item: BotItem, afterEventId: string | undefined): BotEvent[] {
+  let start = 0
+  if (afterEventId !== undefined && afterEventId !== '') {
+    const index = item.events.findIndex(event => event.id === afterEventId)
+    if (index < 0) return []
+    start = index + 1
+  }
+  return item.events.slice(start).filter(event =>
+    event.kind === 'commented' &&
+    event.actor === 'owner' &&
+    event.answers === undefined &&
+    Boolean(event.rawText?.trim() || event.images?.length)
+  )
+}
+
+export function commentBody(item: number, text: string, images: string[]): string {
+  const parts = [`Comentario en el ítem ${item}, ya contestado. No es una respuesta ni autoriza nada.`]
+  if (text) parts.push(text)
+  if (images.length) parts.push(images.map(path => 'Captura: ' + path).join('\n'))
+  return parts.join('\n\n')
+}
+
+export function descriptionAsker(description: string): string | undefined {
+  const match = description.match(/^Aviso de cerrado: Se lo paso a ([^\n]+) como comentario\./m)
+  return match?.[1]
+}
+
 export function ownerChoice(item: BotItem, question: Question, brief: PublishedQuestion, processed: string | undefined):
   { eventId: string; body: string } | { eventId?: string; rejected: 'sin_eleccion' | 'opcion_invalida' | BodyError } | undefined {
   const choice = ownerEvent(item)
@@ -178,7 +222,7 @@ export function legacyPublication(question: Question, project: string): Publishe
 }
 
 export function closedNotice(orchestrator: string): string {
-  return `Este ítem está cerrado: lo que comentes acá no le llega a ${askerName(orchestrator)}. Escribile en su pestaña.`
+  return `Se lo paso a ${askerName(orchestrator)} como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.`
 }
 
 export function botBrief(question: Question, project: string, link?: string): PublishedQuestion & { title: string; body: string } {

@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { botBrief, canAnswer, dueForward, legacyPublication, linkedItem, matchesPublication, nextDeadline, optionButton, ownerChoice, parseChannel, relayChat, replyBodyError } from '../src/bot'
+import { botBrief, canAnswer, closedNotice, commentBaseline, commentBody, dueForward, legacyPublication, linkedItem, matchesPublication, nextDeadline, noteText, optionButton, ownerChoice, ownerComments, parseChannel, relayChat, replyBodyError } from '../src/bot'
 import type { RelayChat, Sent } from '../src/bot'
 import type { BotEvent, BotItem, Question } from '../src/protocol'
 
@@ -255,7 +255,7 @@ test('the brief quotes only allowed fields, keeps the full options, and gives th
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
   assert.deepEqual(data, {
     Descripción: 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ' + original + '\nOpciones:\n' + option +
-      '\nAviso de cerrado: Este ítem está cerrado: lo que comentes acá no le llega a orq-x. Escribile en su pestaña.',
+      '\nAviso de cerrado: Se lo paso a orq-x como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.',
     Título: result.title,
     Pregunta: result.ask,
     'Opciones de botón': result.buttons,
@@ -275,7 +275,7 @@ test('unstructured options appear only in the quoted description and leave a fre
   assert.deepEqual(result.buttons, [])
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
   assert.equal(data.Descripción, 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ¿Sigo?\nOpciones disponibles: primera — rápida / segunda — completa' +
-    '\nAviso de cerrado: Este ítem está cerrado: lo que comentes acá no le llega a orq-x. Escribile en su pestaña.')
+    '\nAviso de cerrado: Se lo paso a orq-x como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.')
   assert.equal(data.Recomendada, null)
   assert.deepEqual(data['Opciones de botón'], [])
 })
@@ -304,7 +304,7 @@ test('omits paths and replacement markers and names an unknown asker like the pa
   assert.equal(result.title, result.ask)
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
   assert.equal(data.Comentario, 'Tu respuesta le llega a quien preguntó, de Alpha.')
-  assert.ok(result.description.endsWith('Aviso de cerrado: Este ítem está cerrado: lo que comentes acá no le llega a quien preguntó. Escribile en su pestaña.'))
+  assert.ok(result.description.endsWith('Aviso de cerrado: Se lo paso a quien preguntó como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.'))
   assert.ok(!result.body.includes(question.context))
 })
 
@@ -381,4 +381,51 @@ test('a linked event after the ask does not invalidate the owner choice', () => 
   assert.equal(matchesPublication({ ...item, events }, brief), true)
   assert.deepEqual(ownerChoice({ ...item, events }, question, brief, undefined),
     { eventId: choice.id, body: choice.text })
+})
+
+test('closedNotice and comment failure notices match REQ-12 text', () => {
+  assert.equal(closedNotice('orq-demo'),
+    'Se lo paso a orq-demo como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.')
+  assert.equal(closedNotice('orq-?'),
+    'Se lo paso a quien preguntó como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.')
+  assert.equal(noteText('comentario_sin_pestana', 'orq-demo'),
+    'Tu comentario no le llegó a orq-demo: su pestaña ya no está.')
+  assert.equal(noteText('comentario_sin_confirmar', 'orq-demo'),
+    'No se sabe si tu comentario le llegó a orq-demo. No se volvió a mandar: fijate en su pestaña.')
+})
+
+test('commentBody keeps the full text and one line per screenshot path', () => {
+  const longText = 'l'.repeat(600) + '\nsegunda línea'
+  assert.equal(commentBody(12, longText, ['/tmp/a.png', '/tmp/b.png']),
+    'Comentario en el ítem 12, ya contestado. No es una respuesta ni autoriza nada.\n\n' +
+    longText + '\n\nCaptura: /tmp/a.png\nCaptura: /tmp/b.png')
+  assert.equal(commentBody(12, '', ['/tmp/solo.png']),
+    'Comentario en el ítem 12, ya contestado. No es una respuesta ni autoriza nada.\n\nCaptura: /tmp/solo.png')
+  assert.equal(commentBody(12, 'solo texto', []),
+    'Comentario en el ítem 12, ya contestado. No es una respuesta ni autoriza nada.\n\nsolo texto')
+})
+
+test('ownerComments returns only owner comments after cursor and skips bot events and reopened answers', () => {
+  const botAck: BotEvent = { id: 'e6', kind: 'commented', actor: 'bot', text: 'ok' }
+  const ask2: BotEvent = { id: 'e4', kind: 'commented', actor: 'bot', ask: { prompt: brief.ask, labels: brief.buttons } }
+  const answer2: BotEvent = { id: 'e5', kind: 'commented', actor: 'owner', answers: 'e4', text: 'b) Esperar' }
+  const c1: BotEvent = { id: 'e7', kind: 'commented', actor: 'owner', rawText: 'primero' }
+  const c2: BotEvent = { id: 'e8', kind: 'commented', actor: 'owner', images: ['/tmp/shot.png'] }
+  const empty: BotEvent = { id: 'e9', kind: 'commented', actor: 'owner', rawText: '   \n  ' }
+  const reopened: BotItem = { ...item, events: [made, published, choice, ask2, answer2, botAck, c1, empty, c2] }
+  assert.equal(commentBaseline(reopened), 'e5')
+  assert.deepEqual(ownerComments(reopened, 'e5'), [c1, c2])
+  assert.deepEqual(ownerComments(reopened, 'e7'), [c2])
+  assert.deepEqual(ownerComments(reopened, 'e8'), [])
+  // Comment posted before the bot ack on the first watch cycle is still caught.
+  const raced: BotItem = { ...item, events: [made, published, choice, c1, botAck] }
+  assert.equal(commentBaseline(raced), 'choice_one')
+  assert.deepEqual(ownerComments(raced, 'choice_one'), [c1])
+  // Loose comment before the owner answered is skipped by baseline.
+  const loose: BotEvent = { id: 'e2b', kind: 'commented', actor: 'owner', rawText: 'antes' }
+  const withLoose: BotItem = { ...item, events: [made, published, loose, choice, c1] }
+  assert.equal(commentBaseline(withLoose), 'choice_one')
+  assert.deepEqual(ownerComments(withLoose, 'choice_one'), [c1])
+  // Unknown cursor returns nothing instead of replaying old comments.
+  assert.deepEqual(ownerComments(reopened, 'missing_id'), [])
 })

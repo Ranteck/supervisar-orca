@@ -134,6 +134,8 @@ def read_project(root, marker):
                     data["closed_question"] = {field: detail[field] for field in ("reason", "answers")}
                     if "origin" in detail:
                         data["closed_question"]["origin"] = detail["origin"]
+                    if "terminal" in detail:
+                        data["closed_question"]["terminal"] = detail["terminal"]
             current = run.read_text().strip()
             data["run"] = current
             if watch == "1":
@@ -315,7 +317,12 @@ def bot_event(event):
             mapped["ask"] = dict(prompt="", labels=[])
     if data.get("answers") is not None:
         mapped["answers"] = checked(data["answers"], str)
-    if data.get("text") is not None:
+    if mapped["kind"] == "commented" and mapped["actor"] == "owner" and "answers" not in mapped:
+        if data.get("text") is not None:
+            mapped["rawText"] = checked(data["text"], str)
+        if data.get("images") is not None:
+            mapped["images"] = [checked(checked(img, dict)["path"], str) for img in checked(data["images"], list)]
+    elif data.get("text") is not None:
         text = re.sub(r"[\\s\\x00-\\x1f\\x7f-\\x9f]+", " ", checked(data["text"], str)).strip()
         # Count UTF-16 units to match the panel's body length check.
         length = len(text.encode("utf-16-le")) // 2
@@ -331,10 +338,13 @@ def bot_item(item, events=None):
     number = checked(item["number"], int)
     if not 0 < number <= 9007199254740991:
         raise ValueError("invalid item number")
-    return dict(number=number, status=checked(item["status"], str),
-                chatId="" if chat is None else text_or_empty(checked(chat, dict).get("id")),
-                description=re.split(r"\\r\\n|[\\r\\n]", description, maxsplit=1)[0] if events is None else description,
-                events=[] if events is None else [bot_event(event) for event in events])
+    mapped = dict(number=number, status=checked(item["status"], str),
+                  chatId="" if chat is None else text_or_empty(checked(chat, dict).get("id")),
+                  description=re.split(r"\\r\\n|[\\r\\n]", description, maxsplit=1)[0] if events is None else description,
+                  events=[] if events is None else [bot_event(event) for event in events])
+    if item.get("lastEventId") is not None:
+        mapped["lastEventId"] = checked(item["lastEventId"], str)
+    return mapped
 
 def list_items(opts):
     args = ["bot", "item", "list", *flag("--bot", bot), "--limit", "100"]
@@ -417,6 +427,14 @@ def perform(params):
     target, destination, subject, body = params
     cli(["orchestration", "send", "--to", "bot:" + bot, "--type", "handoff",
          *flag(target, destination), *flag("--subject", subject), "--body-file", "-"],
+        body=body.encode())
+`
+
+const botCommentSend = `
+def perform(params):
+    terminal, subject, body = params
+    cli(["orchestration", "send", "--to", terminal,
+         *flag("--subject", subject), "--body-file", "-"],
         body=body.encode())
 `
 
@@ -1146,6 +1164,13 @@ export function sendToBot(
   return handoffToBot(orca, workspaceId, own, bot, '--chat', chat, subject, brief)
 }
 
+export async function sendCommentToTerminal(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, terminal: string, msgId: string, body: string
+): Promise<void> {
+  const target = identifier(terminal, /^term_/)
+  await runBotCommand(orca, workspaceId, own, 'orca orchestration send', bot, [target, 'comentario: ' + msgId, body], botCommentSend)
+}
+
 export function noteBotItem(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, item: number, note: ItemNote
 ): Promise<void> {
@@ -1515,9 +1540,13 @@ function parseClosedQuestion(value: unknown) {
   const reason = closureReasons.find(item => item === row.reason)
   const answers = list(row.answers).map(string)
   if (!reason || (reason === 'answered') !== (answers.length > 0)) throw new TypeError('closed_question')
-  if (reason === 'answered' && answers.length === 1) return { reason, answers, origin: answerOrigin(row.origin) }
+  const terminal = row.terminal === undefined || row.terminal === null || row.terminal === ''
+    ? undefined : identifier(row.terminal, /^term_/)
+  if (reason === 'answered' && answers.length === 1) {
+    return { reason, answers, origin: answerOrigin(row.origin), ...(terminal !== undefined && { terminal }) }
+  }
   if (row.origin !== undefined) throw new TypeError('origin')
-  return { reason, answers }
+  return { reason, answers, ...(terminal !== undefined && { terminal }) }
 }
 
 export async function readProjectState(orca: OrcaWorkerApi, projectId: string, msgId: string, own: Set<string>, estadoPath: string, cliDirectory: string | null = null) {

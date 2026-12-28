@@ -108,6 +108,8 @@ export type BotEvent = {
   answers?: string
   text?: string
   textLength?: number
+  rawText?: string
+  images?: string[]
   title?: string
   description?: string
 }
@@ -117,6 +119,7 @@ export type BotItem = {
   status: string
   chatId: string
   description: string
+  lastEventId?: string
   events: BotEvent[]
 }
 
