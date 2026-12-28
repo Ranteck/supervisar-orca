@@ -397,12 +397,12 @@ test('closedNotice and comment failure notices match REQ-12 text', () => {
 test('commentBody keeps the full text and one line per screenshot path', () => {
   const longText = 'l'.repeat(600) + '\nsegunda línea'
   assert.equal(commentBody(12, longText, ['/tmp/a.png', '/tmp/b.png']),
-    'Comentario en el ítem 12, ya contestado. No es una respuesta ni autoriza nada.\n\n' +
+    'Comentario en el ítem 12, ya cerrado. No es una respuesta ni autoriza nada.\n\n' +
     longText + '\n\nCaptura: /tmp/a.png\nCaptura: /tmp/b.png')
   assert.equal(commentBody(12, '', ['/tmp/solo.png']),
-    'Comentario en el ítem 12, ya contestado. No es una respuesta ni autoriza nada.\n\nCaptura: /tmp/solo.png')
+    'Comentario en el ítem 12, ya cerrado. No es una respuesta ni autoriza nada.\n\nCaptura: /tmp/solo.png')
   assert.equal(commentBody(12, 'solo texto', []),
-    'Comentario en el ítem 12, ya contestado. No es una respuesta ni autoriza nada.\n\nsolo texto')
+    'Comentario en el ítem 12, ya cerrado. No es una respuesta ni autoriza nada.\n\nsolo texto')
 })
 
 test('ownerComments returns only owner comments after cursor and skips bot events and reopened answers', () => {

@@ -6350,7 +6350,7 @@ for (const difference of ['buttons', 'title', 'edited']) {
 }
 
 const commentHeader = (itemNumber = 9) =>
-  `Comentario en el ítem ${itemNumber}, ya contestado. No es una respuesta ni autoriza nada.`
+  `Comentario en el ítem ${itemNumber}, ya cerrado. No es una respuesta ni autoriza nada.`
 
 const closedAlphaWithTab = (terminal: string | null, answers = ['a) CSV'], reason = 'answered') => ({
   ...fixture.alpha,
@@ -6877,3 +6877,108 @@ for (const inFlight of [false, true]) {
     }
   })
 }
+
+// REQ-12: the owner cancels the item from the phone while its question is still open.
+const openAlphaAt = (terminal: string | null) => ({ ...fixture.alpha, questions: [{ ...alphaQuestion, terminal }] })
+
+async function canceledOpen(terminal: string | null,
+  run: (ctx: Awaited<ReturnType<typeof canceledOpenEnv>>) => Promise<void>) {
+  const ctx = await canceledOpenEnv(terminal)
+  try {
+    await run(ctx)
+  } finally {
+    await ctx.worker.deactivate()
+    mock.timers.reset()
+    ctx.env.cleanup()
+  }
+}
+
+async function canceledOpenEnv(terminal: string | null) {
+  mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const env = setupPanelEnv(undefined, false, true, { storage: { [key]: markFor(alphaQuestion, { item: 9 }) } })
+  const item = mockItem(alphaQuestion, 'home', 9, undefined, 'canceled')
+  const publish = () => env.botResponses({ ...openHome, 'page:': page(withLastEvent(item)),
+    'item:9': { result: withLastEvent(item) }, send: sendOk })
+  sourceState(env, openAlphaAt(terminal))
+  publish()
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  await readAfterBotRefresh(worker)
+  return { env, item, worker,
+    async cycle() { publish(); return refreshBotCycle(worker) },
+    comment(id: string, text: string) { item.events.push({ id, kind: 'commented', actor: { kind: 'owner' }, data: { text } }) },
+    sends: (to: string) => commands(env, to).filter(call => call.args[1] === 'send').map(call => call.body) }
+}
+
+const body = (text: string) => `${commentHeader(9)}\n\n${text}`
+
+test('REQ-12: canceling an item with its question open sends nothing', async () => {
+  await canceledOpen('term_a', async ({ env, cycle, sends }) => {
+    await cycle()
+    await cycle()
+    assert.deepEqual(sends('term_a'), [])
+    assert.equal(commands(env, '--item').length, 0)
+    assert.equal(env.readCommands().length, 0)
+  })
+})
+
+test('REQ-12: comments on a canceled item reach the current tab of the open question once', async () => {
+  await canceledOpen('term_a', async ({ env, cycle, comment, sends }) => {
+    comment('c1', 'seguí sin mí')
+    assert.deepEqual((await cycle()).pending, [])
+    await cycle()
+    assert.deepEqual(sends('term_a'), [body('seguí sin mí')])
+    sourceState(env, openAlphaAt('term_b'))
+    comment('c2', 'a) CSV')
+    await cycle()
+    await cycle()
+    assert.deepEqual(sends('term_b'), [body('a) CSV')])
+    assert.equal(sends('term_a').length, 1)
+    // Nothing answers, reopens or republishes the question.
+    assert.equal(env.readCommands().length, 0)
+    assert.equal(commands(env, '--item').length, 0)
+    assert.equal(commands(env, '--chat').filter(call => call.args[1] === 'send').length, 0)
+  })
+})
+
+test('REQ-12: a comment on a canceled open item warns when the tab is gone', async () => {
+  await canceledOpen(null, async ({ env, cycle, comment }) => {
+    comment('c1', 'seguí sin mí')
+    await cycle()
+    await cycle()
+    assert.equal(commands(env, '--item').length, 1)
+  })
+})
+
+test('REQ-12: closing the question later repeats nothing and keeps delivering for 7 days', async () => {
+  await canceledOpen('term_a', async ({ env, cycle, comment, sends }) => {
+    comment('c1', 'uno')
+    await cycle()
+    mock.timers.tick(8 * 24 * hour)
+    await cycle()
+    assert.ok(env.host.data().storage[key], 'an open question never expires the watch')
+    sourceState(env, closedAlphaWithTab('term_a'))
+    await cycle()
+    comment('c2', 'dos')
+    await cycle()
+    assert.deepEqual(sends('term_a'), [body('uno'), body('dos')])
+    mock.timers.tick(7 * 24 * hour)
+    await cycle()
+    assert.equal(env.host.data().storage[key], undefined)
+  })
+})
+
+test('REQ-12: an item returned to needs_you is answered and repeats no comment', async () => {
+  await canceledOpen('term_a', async ({ env, item, cycle, comment, sends }) => {
+    comment('c1', 'uno')
+    await cycle()
+    item.item.status = 'needs_you'
+    await cycle()
+    item.item.status = 'canceled'
+    await cycle()
+    assert.deepEqual(sends('term_a'), [body('uno')])
+    item.item.status = 'needs_you'
+    item.events.push({ id: 'e9', kind: 'commented', actor: { kind: 'owner' }, data: { answers: 'e2', text: 'a) CSV' } })
+    await cycle()
+    assert.equal(env.readCommands().length, 1)
+  })
+})

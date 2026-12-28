@@ -156,7 +156,7 @@ export function ownerComments(item: BotItem, afterEventId: string | undefined): 
 }
 
 export function commentBody(item: number, text: string, images: string[]): string {
-  const parts = [`Comentario en el ítem ${item}, ya contestado. No es una respuesta ni autoriza nada.`]
+  const parts = [`Comentario en el ítem ${item}, ya cerrado. No es una respuesta ni autoriza nada.`]
   if (text) parts.push(text)
   if (images.length) parts.push(images.map(path => 'Captura: ' + path).join('\n'))
   return parts.join('\n\n')

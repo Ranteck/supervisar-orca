@@ -183,7 +183,8 @@ const stateTerminal = (
 
 // `unread`: the relay skipped this closed mark, so nothing will ever confirm or drop its answer warning.
 function pendingMark(mark: Sent, unread = false): BotStatus['pending'][number][] {
-  if (mark.commentAt !== undefined && !hasPendingNotice(mark)) return []
+  // A watch without closedAt belongs to a canceled item whose question is still open: its state still shows.
+  if (mark.commentAt !== undefined && mark.closedAt !== undefined && !hasPendingNotice(mark)) return []
   const state = (mark.answer === 'rechazada' || mark.answer === 'respuesta_sin_confirmar') && !(unread && mark.closedAt !== undefined) ? mark.answer
     : (mark.state === 'envio_sin_confirmar' || mark.state === 'enviando') && mark.closedAt === undefined
       ? 'envio_sin_confirmar'
@@ -385,7 +386,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           if (!projects.has(mark.project)) {
             if (mark.closedAt !== undefined && now >= mark.closedAt + retention) await drop(mark.msgId)
             else if (mark.closedAt === undefined) await save({ ...mark, closedAt: now })
-          } else if (open.has(mark.msgId) && mark.closedAt !== undefined) {
+          } else if (open.has(mark.msgId) && mark.closedAt !== undefined && mark.commentAt === undefined) {
             await save({ ...mark, closedAt: undefined, ...(mark.reason === 'caida' && { reason: undefined }) })
           }
         }
@@ -459,7 +460,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const expiredWatches = new Set<string>()
       for (const mark of stored) {
         if (skipped.has(mark.msgId)) continue
-        const watchOnly = mark.commentAt !== undefined && mark.item !== undefined && !open.has(mark.msgId) && !hasPendingNotice(mark)
+        const watchOnly = mark.commentAt !== undefined && mark.closedAt !== undefined && mark.item !== undefined && !open.has(mark.msgId) && !hasPendingNotice(mark)
         if (watchOnly && (!projects.has(mark.project) || mark.commentState !== 'enviando') && now >= mark.commentAt! + commentRetention) {
           expiredWatches.add(mark.msgId)
           continue
@@ -546,7 +547,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
         const ownedElsewhere = item && stored.some(other => other.msgId !== mark.msgId && other.item === item.number)
         const linked = !ownedElsewhere && !!item && !!publication && matchesPublication(item, publication)
-        if (!gone && row && mark.commentAt !== undefined && (!item || isClosed(item))) {
+        if (!gone && row && mark.commentAt !== undefined && mark.closedAt !== undefined && (!item || isClosed(item))) {
           await drop(mark.msgId)
           continue
         }
@@ -597,8 +598,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const nextReason = (answer !== 'respondida' ? reason : undefined) ?? (clearReason ? undefined : mark.reason)
         const nextItem = linked ? item.number : item && row && publication ? undefined : mark.item
         const nextOrchestrator = row && !mark.orchestrator ? row.question.orchestrator : mark.orchestrator
-        const unwatch = !gone && !closed && mark.commentAt !== undefined
-        const nextCommentAt = unwatch ? undefined : mark.commentAt
+        const unwatch = !gone && !closed && mark.commentAt !== undefined && mark.closedAt !== undefined
+        // The 7 days run from the closure, also for a watch that started with the question open.
+        const nextCommentAt = unwatch ? undefined
+          : closed && mark.closedAt === undefined && mark.commentAt !== undefined ? now : mark.commentAt
         const nextCommentEventId = unwatch ? undefined : mark.commentEventId
         const nextCommentState = unwatch ? undefined : mark.commentState
         const nextNoted = (linked && mark.item !== nextItem) || unwatch ? undefined : mark.noted
@@ -708,7 +711,11 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
           log('bot.link', { msg_id: mark.msgId, outcome: linkFailure ? 'error' : 'success', ...linkFailure })
         }
-        const watchingComments = !gone && closed && !ownedElsewhere && !!item && linked && isClosed(item) && mark.noted !== 'reabrir' && !hasPendingNotice(mark)
+        // The owner can close the item without answering while its question stays open.
+        const watchingComments = !gone && !ownedElsewhere && !!item && linked && isClosed(item) && !hasPendingNotice(mark) &&
+          (closed ? mark.noted !== 'reabrir' : !ownerEvent(item) &&
+            // Without a comment there is nothing to watch: canceling alone leaves the mark as it was.
+            (mark.commentAt !== undefined || ownerComments(item, commentBaseline(item)).length > 0))
         if (watchingComments) {
           let commentAsker = orchestrator === UNNAMED ? (mark.orchestrator ?? descriptionAsker(item.description) ?? orchestrator) : orchestrator
           if (mark.commentAt === undefined) {
@@ -815,7 +822,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
         }
         const watchActive = mark.commentAt !== undefined && !(mark.item !== undefined && missingItems.has(mark.item))
-        const watchExpired = watchActive && (gone || mark.commentState !== 'enviando') && now >= mark.commentAt! + commentRetention
+        const watchExpired = watchActive && closed && (gone || mark.commentState !== 'enviando') && now >= mark.commentAt! + commentRetention
         const retryNotice = hasPendingNotice(mark) && !!item && linked && isClosed(item) && !expired
         const finished = (item && linked && isClosed(item)) || (mark.item !== undefined && missingItems.has(mark.item))
         if (watchExpired || (!watchActive && !retryNotice && (mark.noted !== 'reabrir' || !item) && (expired || (!gone && closed && closedAt !== undefined && finished)))) {
