@@ -127,7 +127,7 @@ function relayFixture() {
   }
   const api = { host, log: (line: string) => env.logs.push(line) } as unknown as OrcaWorkerApi
   async function cycle() {
-    const question = { ...freno, terminal: env.terminal }
+    const question = { ...freno, terminal: env.terminal || null }
     const questions = env.open ? [question] : env.freeText ? [{ ...question, free_text: env.freeText }] : []
     const report = { questions, conflicts: [], caidos: [], suspendidos: [] }
     const relay = botRelay(api, new Set(), async (_project, _id, _action, body) => {
@@ -139,7 +139,7 @@ function relayFixture() {
       return { ok: true }
     }, async () => ({ report, workspaceId: 'ws', projectPath: '/alpha',
       closedQuestion: env.open || env.freeText ? undefined :
-        { reason: 'answered' as const, origin: 'other' as const, answers: ['b) Rechazar'], terminal: env.terminal }
+        { reason: 'answered' as const, origin: 'other' as const, answers: ['b) Rechazar'], terminal: env.terminal || undefined }
     }), new Set(), dir)
     await relay.refresh({ view: { projects: [{ ...report, id: 'alpha', name: 'Alpha' }], incomplete: false, complete: true },
       settings: {}, workspaceId: 'ws', unreadable: new Set<string>(), watched: [], projects: [], mail: [],
@@ -317,4 +317,57 @@ test('REQ-7/11: another message in the same chat cannot consume a corrected answ
   await cycle()
   await cycle()
   assert.deepEqual(env.replies, ['b) Rechazar'])
+})
+
+test('REQ-12: a free reply still has a live orchestrator for comments before and after handover', async () => {
+  const { env, cycle } = relayFixture()
+  env.freeText = 'mejor mañana'
+  env.item.events.push(answer('reply', env.freeText))
+  await cycle()
+  assert.deepEqual(env.replies, [env.freeText])
+  env.open = false
+  // estado keeps a free reply among questions until the orchestrator follows up.
+  env.item.events.push(comment('c1', 'primero'))
+  await cycle()
+  env.terminal = 'term_next'
+  env.item.events.push(comment('c2', 'segundo'))
+  await cycle()
+  await cycle()
+  assert.deepEqual(env.sends.map(args => args.slice(0, 2)), [
+    ['term_new', 'comentario: ' + freno.msg_id], ['term_next', 'comentario: ' + freno.msg_id]
+  ])
+  assert.match(env.sends[0][2], /primero$/)
+  assert.match(env.sends[1][2], /segundo$/)
+  assert.deepEqual(env.replies, [env.freeText])
+})
+
+test('REQ-7: recover a reopen refused before terminal creation, after the host returns', async () => {
+  const { env, cycle } = relayFixture()
+  env.fault = 'unavailable'
+  env.item.events.push(answer('long', 'x'.repeat(501)))
+  await cycle()
+  assert.deepEqual(env.sends, [])
+  assert.ok(env.logs.some(line => line.includes('terminal_host_error')))
+  await cycle()
+  await cycle()
+  assert.deepEqual(env.sends.map(args => args.slice(0, 3)), [['--item', '9', 'Reabrir ítem']])
+  assert.deepEqual(env.replies, [])
+})
+
+test('REQ-12: a missing tab still gets one warning if the first notice cannot even open a terminal', async () => {
+  const { env, cycle } = relayFixture()
+  env.open = false
+  env.terminal = ''
+  env.mark.answer = 'respondida'
+  env.mark.choiceEventId = 'reply'
+  env.fault = 'unavailable'
+  env.item.events.push(answer('reply', 'b) Rechazar'), comment('c1', 'aclaración pendiente'))
+  await cycle()
+  assert.deepEqual(env.sends, [])
+  assert.ok(env.logs.some(line => line.includes('terminal_host_error')))
+  await cycle()
+  await cycle()
+  assert.deepEqual(env.sends.map(args => args.slice(0, 3)), [['--item', '9', 'Avisar en ítem']])
+  assert.match(env.sends[0][3], /su pestaña ya no está/)
+  assert.deepEqual(env.replies, [])
 })
