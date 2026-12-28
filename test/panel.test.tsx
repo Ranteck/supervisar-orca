@@ -2996,7 +2996,7 @@ test('menu shows earlier question prompt when one is waiting', async () => {
   } }) })
   try {
     await ui.press(settingsButton)
-    assert.ok(ui.find({ type: 'Text', text: '¿Mandar la anterior a Telegram?' }))
+    assert.ok(ui.find({ type: 'Text', text: '¿Mandar a Telegram la pregunta que ya estaba abierta?' }))
     assert.ok(ui.find(button('Sí')))
     assert.ok(ui.find(button('No')))
   } finally { ui.unmount() }
@@ -3010,7 +3010,7 @@ test('menu shows earlier question prompt when two are waiting', async () => {
   } }) })
   try {
     await ui.press(settingsButton)
-    assert.ok(ui.find({ type: 'Text', text: '¿Mandar las 2 anteriores a Telegram?' }))
+    assert.ok(ui.find({ type: 'Text', text: '¿Mandar a Telegram las 2 preguntas que ya estaban abiertas?' }))
     assert.ok(ui.find(button('Sí')))
     assert.ok(ui.find(button('No')))
   } finally { ui.unmount() }
@@ -3024,7 +3024,7 @@ test('menu asks about earlier questions without an unknown count', async () => {
   } }) })
   try {
     await ui.press(settingsButton)
-    assert.ok(ui.find({ type: 'Text', text: '¿Mandar las anteriores a Telegram?' }))
+    assert.ok(ui.find({ type: 'Text', text: '¿Mandar a Telegram las preguntas que ya estaban abiertas?' }))
     assert.ok(ui.find(button('Sí')))
     assert.ok(ui.find(button('No')))
   } finally { ui.unmount() }
@@ -3044,9 +3044,9 @@ test('pending earlier question answers si and no with activation id', async () =
   } }) })
   try {
     await ui.press({ type: 'IconButton', label: 'Configuración' })
-    assert.ok(ui.find({ type: 'Text', text: '¿Mandar las 2 anteriores al bot de Orca?' }))
+    assert.ok(ui.find({ type: 'Text', text: '¿Mandar al bot de Orca las 2 preguntas que ya estaban abiertas?' }))
     await ui.press({ type: 'Button', testId: 'bot-activation:si' })
-    assert.ok(ui.find({ text: '¿Mandar las 3 anteriores a Telegram?' }))
+    assert.ok(ui.find({ text: '¿Mandar a Telegram las 3 preguntas que ya estaban abiertas?' }))
     await ui.press({ type: 'Button', testId: 'telegram-activation:no' })
     assert.deepEqual(requests, [
       { op: 'anteriores', canal: 'bot', id: 'bot-activation', respuesta: 'si' },

@@ -718,7 +718,7 @@ function ChannelSettings({ channels, bot, entries }: { channels: ChannelsView; b
         if (cantidad === 0 || (canal !== 'bot' && canal !== 'telegram')) return null
         if (!channels.activos[canal] || channels.activos[canal]?.id !== id) return null
         return <Stack key={'anteriores:' + id} gap="xs">
-          <Text>{`¿Mandar ${cantidad === 1 ? 'la anterior' : `las ${cantidad === null ? '' : cantidad + ' '}anteriores`} ${canal === 'bot' ? 'al bot de Orca' : 'a Telegram'}?`}</Text>
+          <Text>{`¿Mandar ${canal === 'bot' ? 'al bot de Orca' : 'a Telegram'} ${cantidad === 1 ? 'la pregunta que ya estaba abierta' : `las ${cantidad === null ? '' : cantidad + ' '}preguntas que ya estaban abiertas`}?`}</Text>
           <Row>
             <Button key={id + ':si'} size="sm" disabled={busy} onPress={() => changeChannel({ op: 'anteriores', canal, id, respuesta: 'si' })}>Sí</Button>
             <Button key={id + ':no'} size="sm" disabled={busy} onPress={() => changeChannel({ op: 'anteriores', canal, id, respuesta: 'no' })}>No</Button>
