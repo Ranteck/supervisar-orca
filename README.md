@@ -103,7 +103,13 @@ Al prender bot o Telegram, las preguntas nuevas llegan desde ese momento. Si hay
 
 En **Acciones** del menú aparece **Reiniciar chat del bot** cuando el bot está prendido. En **Configuración → Plugins → Supervisar** podés cambiar el **Nombre del bot** (`botName`), que por defecto es `Supervisor`.
 
-Las preguntas llegan al Inicio del bot, sin abrir pestañas nuevas, y aparecen en **Te necesita** en la app de Orca. Cuando la pregunta tiene opciones, respondé tocando el botón de la opción; si no tiene opciones, podés responder en el ítem en una línea de hasta 500 caracteres. El mensaje al bot lleva la regla de solo publicar y cerrar estos ítems (`done`), sin usar `reply` ni `send`. El worker lee tu elección y la manda al orquestador.
+Las preguntas llegan al Inicio del bot, sin abrir pestañas nuevas, y aparecen en **Te necesita** en la app de Orca. El mensaje al bot lleva la regla de solo publicar y cerrar estos ítems (`done`), sin usar `reply` ni `send`. El worker lee tu respuesta y la manda al orquestador.
+
+- **Qué trae el ítem:** la tarjeta empieza con el proyecto y marca la opción recomendada. Al abrirlo se ven la explicación (`resumen:`), el contexto si no es una ruta y qué orquestador recibe la respuesta. Lo que no entra se corta entre palabras con «…» y está entero en el ítem.
+- **Responder:** tocá una opción o escribí con tus palabras, hasta 500 caracteres; los saltos de línea pasan a espacios. Un texto propio llega al orquestador, pero no autoriza un freno ni un intent: para eso hay que tocar la opción.
+- **Si tu respuesta no se entregó:** el ítem vuelve a **Te necesita** con el motivo. Si no se sabe si llegó, lo dice y no la manda de nuevo.
+- **Ir a la pestaña:** una fila del ítem abre la pestaña que pregunta. Si el orquestador se traspasa con la pregunta abierta, se suma otra fila que lleva a la nueva. Sin pestaña, no hay fila.
+- **Comentar un ítem ya contestado o cerrado:** durante siete días, el comentario le llega a quien preguntó, con la ruta de cada captura. No cuenta como respuesta ni autoriza nada. Si no hay pestaña, o no se sabe si llegó, el ítem lo dice.
 
 El worker reinicia el Inicio la primera vez que lo usa y cada 12 preguntas para renovar el contexto. También podés pedirlo con **Reiniciar chat del bot**. El pedido se guarda y se procesa en una tanda de envíos cuando ninguna pregunta espera su ítem; el automático espera además a que pasen 5 minutos sin actividad en el Inicio.
 
