@@ -584,6 +584,10 @@ def open_status(live, has_sessions):
 
 
 _CMD_CHECK_RE = re.compile(r"→\s*(?:exit\s+\d+\b|(?:pasa|falla|previa)\b)")
+_FALLO_EN_OTRAS_RE = re.compile(
+    r"[^→]*→\s*(?:fall(?:a|o|ó)\b|fail(?:s|ed)?\b|exit\s*[=:]?\s*-?0*[1-9]\d*\b(?!\s+\(esperado\)))",
+    re.IGNORECASE,
+)
 _CHECK_RESULT_RE = re.compile(
     r"→\s*(?:exit\s+(?P<exit>\d+(?:(?:\s*/\s*|,\s*exit\s+)\d+)*)\b"
     r"(?:(?P<esperado>\s+\(esperado\))|(?P<falla>\s*·\s*(?:FALLA|falla)\b))?"
@@ -647,7 +651,7 @@ def _anotar_chequeo(linea: str, original: str, idx: int, fallidos: dict) -> bool
         fin_evidencia = _fin_parentesis(sin_citas, m.end())
         clave = _sin_backticks(linea[:m.start()].strip()) or idx
         codigos, palabra = m.group("exit"), m.group("palabra")
-        distinto_de_cero = bool(codigos) and any(int(c) for c in re.findall(r"\d+", codigos))
+        distinto_de_cero = bool(codigos) and any(unicodedata.decimal(c, 0) for c in codigos)
         if palabra == "falla" or m.group("falla") or (distinto_de_cero and not m.group("esperado")):
             fallidos[clave] = original
         elif palabra != "previa":
@@ -724,10 +728,13 @@ def task_status(tasks, closure, live, has_sessions):
         else:
             heading, *checks = body.splitlines()
             match = re.fullmatch(r"prueba final: aprueba · commit ([a-fA-F0-9]+)", heading)
-            hubo, fallidos, _ = leer_chequeos(
+            hubo, fallidos, otras = leer_chequeos(
                 [(idx, line.strip()) for idx, line in enumerate(checks, 2) if line.strip()])
+            fallo_en_otras = any(
+                _FALLO_EN_OTRAS_RE.match(_QUOTED_SPAN_RE.sub(" ", linea.replace("->", "→")))
+                for _, linea, _ in otras)
             if (outcome == "terminado" and commit.strip() and match and hubo and not fallidos
-                    and match[1].startswith(commit.strip())):
+                    and not fallo_en_otras and match[1].startswith(commit.strip())):
                 status = "terminado"
     return progress, status, blocked
 
