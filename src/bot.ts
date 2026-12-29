@@ -123,7 +123,7 @@ export function sameButtons(item: BotItem, brief: PublishedQuestion): boolean {
     ask.labels.every((label, i) => label === brief.buttons[i])
 }
 
-/** A published question or button was cut and the item does not show the full block it was cut from. */
+/** The item does not show the full published block, needed when a question or button was cut or the options travel only as text. */
 export function cutShort(item: BotItem, brief: PublishedQuestion): boolean {
   const lines = brief.description.slice(brief.description.indexOf('\nPregunta: ') + 1)
   const closing = lines.lastIndexOf('\nSi comentás después de cerrado: ')
@@ -132,7 +132,8 @@ export function cutShort(item: BotItem, brief: PublishedQuestion): boolean {
   const question = singleLine(withoutReplacement(block.slice('Pregunta: '.length, options < 0 ? undefined : options)))
   const offered = options < 0 ? '' : singleLine(block.slice(options)).replaceAll('|', '¦')
   const whole = brief.ask.includes(question) && brief.buttons.every(button => offered.includes(button))
-  return !whole && !itemText(item).replace(/\r\n?/g, '\n').includes(block.trimEnd())
+  const textOnly = block.includes('\nOpciones disponibles: ')
+  return (!whole || textOnly) && !itemText(item).replace(/\r\n?/g, '\n').includes(block.trimEnd())
 }
 
 export function matchesPublication(item: BotItem, brief: PublishedQuestion): boolean {
