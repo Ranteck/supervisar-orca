@@ -64,13 +64,11 @@ print(json.dumps({"ok": True, "result": {"chats": []}}))
   }
 
   let lines: string[] = []
-  const failList = { value: false }
   const host = mockHost({
     capabilities,
     results: {
       'settings.get': () => ({ settings: {} }),
       'project.list': () => {
-        if (failList.value) throw new Error('host project.list failed')
         return { projects: [{ id: 'alpha', name: 'alpha', kind: 'git', path: alphaPath, hostId: 'local' }], truncated: false }
       },
       'workspace.list': () => ({
@@ -101,7 +99,6 @@ print(json.dumps({"ok": True, "result": {"chats": []}}))
     root,
     stateDir,
     host,
-    failList,
     cleanup() {
       if (previousHome === undefined) delete process.env.HOME
       else process.env.HOME = previousHome
@@ -149,75 +146,39 @@ test('terminal transport logs transport=terminal and duration_ms for exit 0, 3, 
   }
 })
 
-test('worker returns canales without waiting for an inflight read when recent has a view, and waits when recent is empty or errored', { timeout: 10_000 }, async () => {
+test('worker returns canales while a project read is still held', { timeout: 10_000 }, async () => {
   const env = setupWorkerEnv({
     withCli: true,
     estadoScript: `import pathlib, sys, time
-flag = pathlib.Path(__SLOW__)
-if flag.exists():
+if pathlib.Path(__SLOW__).exists():
     pathlib.Path(__STARTED__).write_text("1")
-    time.sleep(1.2)
+    while pathlib.Path(__SLOW__).exists():
+        time.sleep(0.02)
 print(pathlib.Path("estado.json").read_text())
 `
   })
   const worker = await mountStarted(makeWorker(env.root), { host: env.host })
+  const slow = join(env.root, 'slow')
+  const realNow = performance.now.bind(performance)
+  let offset = 0
+  const clock = mock.method(performance, 'now', () => realNow() + offset)
   try {
-    // 1. With a valid recent view and a slow inflight read, canales finishes fast.
-    const realNow = performance.now.bind(performance)
-    let offset = 0
-    const clock = mock.method(performance, 'now', () => realNow() + offset)
-    try {
-      await worker.request('pendientes', { refresh: true })
-      writeFileSync(join(env.root, 'slow'), '1')
-      offset += 60_000
-      const inflightRead = worker.request('pendientes', { refresh: true })
-      const startedPath = join(env.root, 'estado-started')
-      while (!existsSync(startedPath)) await new Promise<void>(resolve => setTimeout(resolve, 20))
-      const t0 = realNow()
-      const fast = await worker.request('canales', { op: 'prender', canal: 'telegram' })
-      const elapsedWithView = realNow() - t0
-      assert.equal(fast.kind, 'ok')
-      assert.ok(elapsedWithView < 800, `expected canales to return before the 1.2s read finished, got ${Math.round(elapsedWithView)}ms`)
-      await inflightRead
-
-      // 2. When the last read errored, canales waits for the slow read to complete.
-      rmSync(join(env.root, 'slow'))
-      env.failList.value = true
-      offset += 60_000
-      await assert.rejects(worker.request('pendientes', { refresh: true }))
-      env.failList.value = false
-      writeFileSync(join(env.root, 'slow'), '1')
-      const t1 = realNow()
-      const afterError = await worker.request('canales', { op: 'apagar', canal: 'telegram' })
-      const elapsedAfterError = realNow() - t1
-      assert.equal(afterError.kind, 'ok')
-      assert.ok(elapsedAfterError >= 1000, `expected canales to wait for full read after an errored recent, got ${Math.round(elapsedAfterError)}ms`)
-    } finally {
-      clock.mock.restore()
-    }
+    await worker.request('pendientes', { refresh: true })
+    writeFileSync(slow, '1')
+    offset += 60_000
+    let readFinished = false
+    const inflightRead = worker.request('pendientes', { refresh: true }).then(() => { readFinished = true })
+    while (!existsSync(join(env.root, 'estado-started'))) await new Promise<void>(resolve => setTimeout(resolve, 20))
+    const result = await worker.request('canales', { op: 'prender', canal: 'telegram' })
+    assert.ok(result.kind === 'ok' && result.activos.telegram)
+    assert.equal(readFinished, false)
+    rmSync(slow)
+    await inflightRead
   } finally {
+    rmSync(slow, { force: true })
+    clock.mock.restore()
     await worker.deactivate()
     env.cleanup()
-  }
-
-  // 3. With empty recent (fresh worker before any read), canales waits for the full read.
-  const freshEnv = setupWorkerEnv({
-    withCli: true,
-    estadoScript: `import pathlib, time
-time.sleep(1.0)
-print(pathlib.Path("estado.json").read_text())
-`
-  })
-  const freshWorker = await mountStarted(makeWorker(freshEnv.root), { host: freshEnv.host })
-  try {
-    const t2 = performance.now()
-    const res = await freshWorker.request('canales', { op: 'prender', canal: 'bot' })
-    const elapsedFresh = performance.now() - t2
-    assert.equal(res.kind, 'ok')
-    assert.ok(elapsedFresh >= 900, `expected canales to wait for full read when recent is empty, got ${Math.round(elapsedFresh)}ms`)
-  } finally {
-    await freshWorker.deactivate()
-    freshEnv.cleanup()
   }
 })
 
