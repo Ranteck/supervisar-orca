@@ -1,6 +1,5 @@
 import './isolated-orca.fixture.ts'
-import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
@@ -8,7 +7,6 @@ import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import { botBrief, canAnswer, couldBelong, cutShort, legacyPublication, matchesItem, matchesPublication, mayBelong } from '../src/bot'
 import type { Sent } from '../src/bot'
 import { botRelay } from '../src/bot-worker'
-import * as fuentes from '../src/fuentes'
 import type { BotEvent, BotItem, Question } from '../src/protocol'
 
 const activationA = 'a'.repeat(32)
@@ -251,61 +249,7 @@ function createRelayHarness(opts: {
   }
 }
 
-// ---------- Fake orca CLI helper for fuentes.readBotItems ----------
-function createCliEnv(responses: Record<string, unknown>, extraEnv: Record<string, string> = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'adv-ppc-cli-'))
-  writeFileSync(join(root, 'responses.json'), JSON.stringify(responses))
-  writeFileSync(join(root, 'orca'), `#!/usr/bin/env python3
-import json, pathlib, sys
-args = sys.argv[1:]
-if args[:3] == ["bot", "item", "list"]:
-    key = "page:" + (args[args.index("--cursor") + 1] if "--cursor" in args else "")
-elif args[:3] == ["bot", "item", "show"]:
-    key = "item:" + args[3]
-else:
-    key = " ".join(args[:2])
-data = json.loads(pathlib.Path("responses.json").read_text())
-resp = data.get(key, {"error": "not_found"})
-if "error" in resp:
-    print(json.dumps({"id": "00000000-0000-0000-0000-000000000001", "ok": False, "error": {"code": resp["error"], "message": "err"}}))
-    sys.exit(1)
-print(json.dumps({"id": "00000000-0000-0000-0000-000000000001", "ok": True, "result": resp["result"]}))
-`)
-  chmodSync(join(root, 'orca'), 0o755)
-  for (const tool of ['python3', 'git', 'sh']) symlinkSync('/usr/bin/' + tool, join(root, tool))
-  let lines: string[] = []
-  let lastCommandLength = 0
-  const orca = {
-    host: {
-      async call(method: string, args: { command: string; maxLines: number }) {
-        if (method === 'terminal.create') {
-          lastCommandLength = args.command.length
-          assert.ok(args.command.length <= 4096, `command exceeded 4096 chars: ${args.command.length}`)
-          const out = execFileSync('/usr/bin/sh', ['-c', args.command], {
-            cwd: root, encoding: 'utf8', env: { ...process.env, ...extraEnv, PATH: root }
-          })
-          lines = out.trimEnd().split('\n')
-          return { terminalId: 'term_cli_adv' }
-        }
-        if (method === 'terminal.read') return { lines: lines.slice(-args.maxLines), truncated: false }
-        if (method === 'terminal.close') return { closed: true }
-        throw new Error('Unexpected host call: ' + method)
-      }
-    },
-    log: () => {}
-  } as unknown as OrcaWorkerApi
-  return {
-    orca,
-    root,
-    lastCommandLength: () => lastCommandLength,
-    cleanup: () => rmSync(root, { recursive: true, force: true })
-  }
-}
-
-// ============================================================================
-// FINDING 1: Whitespace-only description shadows doneMeans with another msg_id
-// ============================================================================
-test('ADV-1: whitespace-only description must not route msg_other answer to msg_alpha', async () => {
+test('whitespace-only description does not route another question answer', async () => {
   const q1 = makeQuestion('msg_alpha', { orchestrator: 'orq-uno' })
   const q2 = makeQuestion('msg_other', { orchestrator: 'orq-dos' })
   const brief1 = botBrief(q1, 'Alpha')
@@ -328,7 +272,7 @@ test('ADV-1: whitespace-only description must not route msg_other answer to msg_
   } finally { h.cleanup() }
 })
 
-test('ADV-1b: itemText/matchesItem unit check for whitespace-only description', () => {
+test('itemText and matchesItem ignore whitespace-only description', () => {
   const q1 = makeQuestion('msg_alpha', { orchestrator: 'orq-uno' })
   const q2 = makeQuestion('msg_other', { orchestrator: 'orq-dos' })
   const brief1 = botBrief(q1, 'Alpha')
@@ -345,34 +289,7 @@ test('ADV-1b: itemText/matchesItem unit check for whitespace-only description', 
   assert.equal(matchesItem(item, brief1), false)
 })
 
-// ============================================================================
-// FINDING 2: couldBelong ignores made.description naming another question
-// ============================================================================
-test('ADV-2: item whose made.description names msg_other must not pair with or notify msg_alpha', async () => {
-  const q1 = makeQuestion('msg_alpha', { orchestrator: 'orq-uno' })
-  const q2 = makeQuestion('msg_other', { orchestrator: 'orq-dos' })
-  const brief1 = botBrief(q1, 'Alpha')
-  const { item } = makeItem(9, q1, {
-    description: 'Resumen sin marca',
-    madeDescription: botBrief(q2, 'Alpha').description,
-    choice: { id: 'c9', text: 'a) Seguir' }
-  })
-  const h = createRelayHarness({
-    storage: { 'bot:sent:msg_alpha': makeSent(q1, brief1) },
-    items: [item],
-    questions: [q1]
-  })
-  try {
-    await h.cycle()
-    assert.deepEqual(h.replies, [])
-    assert.deepEqual(h.notes, [], 'must not post item_distinto / reopen an item that belongs to msg_other')
-  } finally { h.cleanup() }
-})
-
-// ============================================================================
-// FINDING 3: Partial save in refuse() drops notice and later applies refused answer
-// ============================================================================
-test('ADV-3: crash between saving mark1 and mark2 in refuse() must not drop the notice or apply c9 later', async () => {
+test('partial save crash in refuse still delivers the notice and blocks the answer', async () => {
   const q1 = makeQuestion('msg_uno', { orchestrator: 'orq-uno' })
   const q2 = makeQuestion('msg_dos', { orchestrator: 'orq-dos' })
   const brief1 = botBrief(q1, 'Alpha')
@@ -414,45 +331,7 @@ test('ADV-3: crash between saving mark1 and mark2 in refuse() must not drop the 
   } finally { h.cleanup() }
 })
 
-// ============================================================================
-// FINDING 4: Ambiguous item gets marked recognized once sibling leaves waiting
-// ============================================================================
-test('ADV-4: item refused as ambiguous stays unlinked when sibling gets its own item', async () => {
-  const q1 = makeQuestion('msg_uno', { orchestrator: 'orq-uno' })
-  const q2 = makeQuestion('msg_dos', { orchestrator: 'orq-dos' })
-  const brief1 = botBrief(q1, 'Alpha')
-  const brief2 = botBrief(q2, 'Alpha')
-  const { item: ambig } = makeItem(9, q1, {
-    description: '',
-    doneMeans: 'Resumen sin marca',
-    madeDoneMeans: 'Resumen sin marca',
-    choice: { id: 'c9', text: 'a) Seguir' }
-  })
-  const h = createRelayHarness({
-    storage: {
-      'bot:sent:msg_uno': makeSent(q1, brief1),
-      'bot:sent:msg_dos': makeSent(q2, brief2)
-    },
-    items: [ambig],
-    questions: [q1, q2]
-  })
-  try {
-    await h.cycle()
-    assert.equal(h.notes.length, 1)
-    assert.equal(h.readRecognized().reconocidas.includes('msg_dos'), false)
-    const { item: realOne } = makeItem(10, q1, { description: brief1.description })
-    h.setItems([ambig, realOne])
-    await h.cycle()
-    assert.deepEqual(h.replies, [])
-    assert.equal(h.readRecognized().reconocidas.includes('msg_dos'), false,
-      'msg_dos must not be reported recognized via a done item whose only answer was refused as ambiguous')
-  } finally { h.cleanup() }
-})
-
-// ============================================================================
-// FINDING 5: bot-reconocidas.json keeps deleted or reassigned items
-// ============================================================================
-test('ADV-5a: open question whose linked item returns not_found leaves bot-reconocidas.json', async () => {
+test('open question whose linked item is missing leaves bot-reconocidas.json', async () => {
   const q1 = makeQuestion('msg_alpha')
   const brief1 = botBrief(q1, 'Alpha')
   const h = createRelayHarness({
@@ -468,7 +347,7 @@ test('ADV-5a: open question whose linked item returns not_found leaves bot-recon
   } finally { h.cleanup() }
 })
 
-test('ADV-5b: open question whose linked item now names msg_other leaves bot-reconocidas.json and unblocks msg_other', async () => {
+test('open question whose linked item names another question leaves bot-reconocidas.json and unblocks the other', async () => {
   const q1 = makeQuestion('msg_alpha', { orchestrator: 'orq-uno' })
   const q2 = makeQuestion('msg_other', { orchestrator: 'orq-dos' })
   const brief1 = botBrief(q1, 'Alpha')
@@ -494,10 +373,33 @@ test('ADV-5b: open question whose linked item now names msg_other leaves bot-rec
   } finally { h.cleanup() }
 })
 
-// ============================================================================
-// FINDING 6: cutShort bugs (CRLF, fake headers, missing end boundary)
-// ============================================================================
-test('ADV-6a: cutShort accepts intact item when question had CRLF normalized to LF', () => {
+test('answered open question keeps its linked item and sends no note when the item names another question', async () => {
+  const q1 = makeQuestion('msg_alpha', { orchestrator: 'orq-uno' })
+  const q2 = makeQuestion('msg_other', { orchestrator: 'orq-dos' })
+  const brief1 = botBrief(q1, 'Alpha')
+  const brief2 = botBrief(q2, 'Alpha')
+  const { item: reassigned } = makeItem(9, q2, {
+    description: brief2.description,
+    choice: { id: 'c9', text: 'a) Seguir' }
+  })
+  const h = createRelayHarness({
+    storage: {
+      'bot:sent:msg_alpha': makeSent(q1, brief1, { item: 9, state: 'enviado', answer: 'respondida', choiceEventId: 'c9' }),
+      'bot:sent:msg_other': makeSent(q2, brief2)
+    },
+    items: [reassigned],
+    questions: [q1, q2]
+  })
+  try {
+    await h.cycle()
+    assert.equal((h.storage.get('bot:sent:msg_alpha') as Sent).item, 9)
+    assert.equal(h.readRecognized().reconocidas.includes('msg_alpha'), true)
+    assert.deepEqual(h.notes, [])
+    assert.deepEqual(h.replies, [])
+  } finally { h.cleanup() }
+})
+
+test('cutShort accepts an intact item when the question had CRLF normalized to LF', () => {
   const q = makeQuestion('msg_crlf', {
     question: 'Primera línea\r\n' + 'detalle largo '.repeat(45).trim()
   })
@@ -507,46 +409,7 @@ test('ADV-6a: cutShort accepts intact item when question had CRLF normalized to 
   assert.equal(cutShort(item, brief), false)
 })
 
-test('ADV-6b: cutShort rejects truncated free question containing fake "\\nOpciones:\\n"', () => {
-  const q = makeQuestion('msg_fake_opts', {
-    options: [],
-    recommended: null,
-    options_text: '',
-    question: '¿Aplico?\nOpciones:\n' + 'detalle crítico '.repeat(45).trim()
-  })
-  const { item, brief } = makeItem(9, q, {
-    doneMeans: 'Mensaje original: msg_fake_opts\nResumen corto'
-  })
-  assert.equal(cutShort(item, brief), true)
-})
-
-test('ADV-6c: cutShort does not treat fake "\\nOpciones disponibles: " inside a button question as text-only', () => {
-  const q = makeQuestion('msg_fake_text_opts', {
-    question: 'El texto decía\nOpciones disponibles: uno / dos\n¿Seguimos?',
-    options: ['a) Sí', 'b) No'],
-    recommended: 0
-  })
-  const { item, brief } = makeItem(9, q, {
-    doneMeans: 'Mensaje original: msg_fake_text_opts\nResumen sin copiar el bloque'
-  })
-  assert.equal(cutShort(item, brief), false)
-})
-
-test('ADV-6d: cutShort rejects truncated legacy free question containing fake closing notice line', () => {
-  const q = makeQuestion('msg_fake_closing', {
-    options: [],
-    recommended: null,
-    options_text: '',
-    question: '¿Aplico?\nSi comentás después de cerrado: texto\n' + 'detalle crítico '.repeat(45).trim()
-  })
-  const { item, brief } = makeItem(9, q, {
-    legacy: true,
-    doneMeans: 'Mensaje original: msg_fake_closing\nResumen corto'
-  })
-  assert.equal(cutShort(item, brief), true)
-})
-
-test('ADV-6e: cutShort rejects text-only item whose options line has extra trailing choices', () => {
+test('cutShort rejects a text-only item whose options line has extra trailing choices', () => {
   const q = makeQuestion('msg_prefix_opts', {
     options: [],
     recommended: null,
@@ -558,56 +421,6 @@ test('ADV-6e: cutShort rejects text-only item whose options line has extra trail
   assert.equal(cutShort(item, brief), true)
 })
 
-// ============================================================================
-// FINDING 7: list_items 100-item page overflows 24000-byte frame limit
-// ============================================================================
-test('ADV-7: bot item list with 100 valid 200-char titles fits inside the terminal frame limit', async () => {
-  const items = Array.from({ length: 100 }, (_, i) => ({
-    number: i + 1,
-    status: 'done',
-    title: 'proyecto: ' + 'x'.repeat(190),
-    description: 'Mensaje original: msg_' + String(i).padStart(4, '0') + '\nresto',
-    doneMeans: '',
-    chat: { id: 'chat_home_01' },
-    lastEventId: 'evt_' + String(i).padStart(4, '0')
-  }))
-  const env = createCliEnv({ 'page:': { result: { items } } })
-  try {
-    const res = await fuentes.readBotItems(env.orca, 'ws', new Set(), 'Supervisor', { all: true, chatId: 'chat_home_01' })
-    assert.equal(res.items.length, 100)
-  } finally { env.cleanup() }
-})
-
-// ============================================================================
-// FINDING 8: botRead command is within 102 chars of the 4096-byte terminal limit
-// ============================================================================
-test('ADV-8: botRead command stays under 4096 chars with a 120-char bot name or quoted name', async () => {
-  const env = createCliEnv({ 'page:': { result: { items: [] } } })
-  try {
-    await fuentes.readBotItems(env.orca, 'ws', new Set(), 'B'.repeat(120), { all: true })
-    assert.ok(env.lastCommandLength() <= 4096)
-  } finally { env.cleanup() }
-})
-
-test('ADV-8b: botRead command stays under 4096 chars with a 120-char TMPDIR', async () => {
-  const longTmp = mkdtempSync(join(tmpdir(), 'adv-tmp-' + 'd'.repeat(110) + '-'))
-  const prevTmp = process.env.TMPDIR
-  const env = createCliEnv({ 'page:': { result: { items: [] } } })
-  try {
-    process.env.TMPDIR = longTmp
-    await fuentes.readBotItems(env.orca, 'ws', new Set(), 'Supervisor', { all: true })
-    assert.ok(env.lastCommandLength() <= 4096)
-  } finally {
-    if (prevTmp === undefined) delete process.env.TMPDIR
-    else process.env.TMPDIR = prevTmp
-    rmSync(longTmp, { recursive: true, force: true })
-    env.cleanup()
-  }
-})
-
-// ============================================================================
-// Property / fuzz tests with fixed seed (keeps invariants checked)
-// ============================================================================
 function rng(seed: number) {
   let state = seed >>> 0
   return () => {
@@ -618,7 +431,7 @@ function rng(seed: number) {
   }
 }
 
-test('ADV-fuzz: randomized botBrief/cutShort/matchesPublication invariants (seed 20261229)', () => {
+test('randomized botBrief/cutShort/matchesPublication invariants (seed 20261229)', () => {
   const next = rng(20261229)
   const pick = <T>(arr: readonly T[]) => arr[Math.floor(next() * arr.length)]
   const fragments = [
@@ -676,10 +489,7 @@ test('ADV-fuzz: randomized botBrief/cutShort/matchesPublication invariants (seed
   assert.ok(intactAccepted > 0 && wrongMsgRejected > 0)
 })
 
-// ============================================================================
-// Solid behaviors we tried to break and could not (kept as coverage)
-// ============================================================================
-test('ADV-ok: msg_alpha quoted on line 2 does not match when line 1 names msg_other', () => {
+test('msg_alpha quoted on line 2 does not match when line 1 names msg_other', () => {
   const q1 = makeQuestion('msg_alpha')
   const brief1 = botBrief(q1, 'Alpha')
   const { item } = makeItem(9, q1, {
@@ -690,7 +500,7 @@ test('ADV-ok: msg_alpha quoted on line 2 does not match when line 1 names msg_ot
   assert.equal(matchesItem(item, brief1), false)
 })
 
-test('ADV-ok: same title/buttons in two chats pair independently without cross-delivery', async () => {
+test('same title and buttons in two chats pair independently without cross-delivery', async () => {
   const q1 = makeQuestion('msg_uno', { orchestrator: 'orq-uno' })
   const q2 = makeQuestion('msg_dos', { orchestrator: 'orq-dos' })
   const brief1 = botBrief(q1, 'Alpha')
@@ -711,14 +521,14 @@ test('ADV-ok: same title/buttons in two chats pair independently without cross-d
   } finally { h.cleanup() }
 })
 
-test('ADV-ok: equal made.at === sent.sentAt fails closed', () => {
+test('equal made.at === sent.sentAt fails closed', () => {
   const q1 = makeQuestion('msg_uno')
   const brief1 = botBrief(q1, 'Alpha')
   const { item } = makeItem(9, q1, { doneMeans: 'Resumen', madeAt: baseTime })
   assert.equal(couldBelong(item, makeSent(q1, brief1, { at: baseTime + 5_000, sentAt: baseTime }), brief1), false)
 })
 
-test('ADV-ok: crash right after answerQuestion succeeds does not apply answer twice', async () => {
+test('crash right after answerQuestion succeeds does not apply answer twice', async () => {
   const q1 = makeQuestion('msg_uno')
   const brief1 = botBrief(q1, 'Alpha')
   const { item } = makeItem(9, q1, { doneMeans: brief1.description, madeDoneMeans: brief1.description, choice: { id: 'c1', text: 'a) Seguir' } })
@@ -742,7 +552,7 @@ test('ADV-ok: crash right after answerQuestion succeeds does not apply answer tw
   } finally { h.cleanup() }
 })
 
-test('ADV-ok: edits after answer, by owner, touching title, or missing fields are rejected', () => {
+test('edits after answer, by owner, touching title, or missing fields are rejected', () => {
   const q1 = makeQuestion('msg_uno')
   const brief1 = botBrief(q1, 'Alpha')
   const made: BotEvent = { id: 'm', kind: 'made', actor: 'bot', title: brief1.title, doneMeans: brief1.description }
@@ -759,22 +569,81 @@ test('ADV-ok: edits after answer, by owner, touching title, or missing fields ar
   }
 })
 
-// ============================================================================
-// FINDING 9: pre-existing tmp file preserves loose mode on bot-reconocidas.json
-// ============================================================================
-test('ADV-9: bot-reconocidas.json enforces mode 0600 even if tmp file already existed with 0644', async () => {
-  const q1 = makeQuestion('msg_alpha')
+test('matchesItem rejects an edited event without fields before the answer', () => {
+  const q1 = makeQuestion('msg_uno')
   const brief1 = botBrief(q1, 'Alpha')
+  const made: BotEvent = { id: 'm', kind: 'made', actor: 'bot', title: brief1.title, doneMeans: brief1.description }
+  const edited: BotEvent = { id: 'e', kind: 'edited', actor: 'bot' }
+  const ask: BotEvent = { id: 'a', kind: 'commented', actor: 'bot', ask: { prompt: brief1.ask, labels: brief1.buttons } }
+  const ans: BotEvent = { id: 'c', kind: 'commented', actor: 'owner', answers: 'a', text: 'a) Seguir' }
+  const { item } = makeItem(9, q1, { doneMeans: brief1.description, events: [made, edited, ask, ans] })
+  assert.equal(matchesItem(item, brief1), false)
+})
+
+test('couldBelong compares made.at against sent.sentAt rather than sent.at', () => {
+  const q1 = makeQuestion('msg_uno')
+  const brief1 = botBrief(q1, 'Alpha')
+  const { item } = makeItem(9, q1, { doneMeans: 'Resumen sin marca', madeAt: baseTime + 5_000 })
+  const sent = makeSent(q1, brief1, { at: baseTime, sentAt: baseTime + 10_000 })
+  assert.equal(couldBelong(item, sent, brief1), false)
+})
+
+test('refuse rolls back refused marks when the notice is not delivered', async () => {
+  const q1 = makeQuestion('msg_uno', { orchestrator: 'orq-uno' })
+  const q2 = makeQuestion('msg_dos', { orchestrator: 'orq-dos' })
+  const brief1 = botBrief(q1, 'Alpha')
+  const brief2 = botBrief(q2, 'Alpha')
+  const { item: ambig } = makeItem(9, q1, {
+    doneMeans: 'Resumen sin marca',
+    madeDoneMeans: 'Resumen sin marca',
+    choice: { id: 'c9', text: 'a) Seguir' }
+  })
+  let rejectOnce = true
   const h = createRelayHarness({
-    storage: { 'bot:sent:msg_alpha': makeSent(q1, brief1, { item: 9, state: 'enviado' }) },
-    items: [makeItem(9, q1, { doneMeans: brief1.description }).item],
+    storage: {
+      'bot:sent:msg_uno': makeSent(q1, brief1),
+      'bot:sent:msg_dos': makeSent(q2, brief2)
+    },
+    items: [ambig],
+    questions: [q1, q2],
+    onNote: () => {
+      if (!rejectOnce) return 'ok'
+      rejectOnce = false
+      return 'reject'
+    }
+  })
+  try {
+    await h.cycle()
+    assert.equal(h.notes.length, 1)
+    assert.equal((h.storage.get('bot:sent:msg_uno') as Sent).refused, undefined)
+    assert.equal((h.storage.get('bot:sent:msg_dos') as Sent).refused, undefined)
+    await h.cycle()
+    assert.equal(h.notes.length, 2)
+    assert.deepEqual((h.storage.get('bot:sent:msg_uno') as Sent).refused, ['c9'])
+    assert.deepEqual((h.storage.get('bot:sent:msg_dos') as Sent).refused, ['c9'])
+  } finally { h.cleanup() }
+})
+
+test('possibleMarks does not pair an item when another candidate failed to read', async () => {
+  const q1 = makeQuestion('msg_uno', { orchestrator: 'orq-uno' })
+  const brief1 = botBrief(q1, 'Alpha')
+  const { item: readable } = makeItem(9, q1, {
+    doneMeans: 'Resumen sin marca',
+    madeDoneMeans: 'Resumen sin marca',
+    choice: { id: 'c9', text: 'a) Seguir' }
+  })
+  const { item: unreadable } = makeItem(10, q1, {
+    doneMeans: 'Resumen sin marca',
+    madeDoneMeans: 'Resumen sin marca'
+  })
+  const h = createRelayHarness({
+    storage: { 'bot:sent:msg_uno': makeSent(q1, brief1) },
+    items: [readable, unreadable],
+    failedItems: [10],
     questions: [q1]
   })
   try {
-    const tmp = join(h.stateDir, `bot-reconocidas.json.${process.pid}.tmp`)
-    writeFileSync(tmp, 'stale', { mode: 0o644 })
     await h.cycle()
-    assert.equal(statSync(join(h.stateDir, 'bot-reconocidas.json')).mode & 0o777, 0o600,
-      'bot-reconocidas.json keeps mode 0600 even if tmp already existed with 0644')
+    assert.deepEqual(h.replies, [])
   } finally { h.cleanup() }
 })

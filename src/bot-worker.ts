@@ -2,7 +2,7 @@ import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
-import { botBrief, canAnswer, commentBaseline, commentBody, descriptionAsker, dueForward, eligibleForActivation, ITEM_WAIT, QUESTIONS_PER_CHAT, legacyPublication, linkedItem, matchesItem, matchesPublication, nextDeadline, noteText, ownerChoice, ownerComments, ownerEvent, parseChannel, relayChat, couldBelong, cutShort, mayBelong, sameButtons } from './bot'
+import { botBrief, canAnswer, commentBaseline, commentBody, descriptionAsker, dueForward, eligibleForActivation, ITEM_WAIT, itemText, QUESTIONS_PER_CHAT, legacyPublication, linkedItem, matchesItem, matchesPublication, namesMessage, nextDeadline, noteText, ownerChoice, ownerComments, ownerEvent, parseChannel, relayChat, couldBelong, cutShort, mayBelong, sameButtons } from './bot'
 import type { ItemNote, RelayChat, Sent } from './bot'
 import { UNNAMED } from './pregunta'
 import { botPaused, homeChat, identifier, linkBotItem, noteBotItem, readBotItems, record, restartHome, sendCommentToTerminal, string, sendToBot, SourceError, tabDispatch } from './fuentes'
@@ -532,7 +532,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const awaiting = new Set<string>()
       // One save per mark before the notice goes out; an undelivered notice leaves the answer unannounced.
       async function refuse(asked: Sent[], item: number, eventId: string, code: 'item_ambiguo' | 'item_cortado') {
-        for (const mark of asked) await save({ ...mark, refused: [...(mark.refused ?? []), eventId] })
+        for (const mark of asked) {
+          if (!mark.refused?.includes(eventId)) await save({ ...mark, refused: [...(mark.refused ?? []), eventId] })
+        }
         const [first = UNNAMED, ...others] = asked.map(mark =>
           open.get(mark.msgId)?.question.orchestrator ?? mark.orchestrator ?? UNNAMED)
         let noteFailure: ReturnType<typeof issue> | undefined
@@ -565,7 +567,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
         const answer = ownerEvent(item)
         if (answer && asked.some(mark => open.has(mark.msgId)) &&
-          !asked.some(mark => marks.get(mark.msgId)?.refused?.includes(answer.id))) {
+          !asked.every(mark => marks.get(mark.msgId)?.refused?.includes(answer.id))) {
           await refuse(asked.map(mark => marks.get(mark.msgId)!), item.number, answer.id, 'item_ambiguo')
         }
       }
@@ -617,7 +619,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         if (shown && !canAnswer(shown, mark) && linkedItem(mark.msgId, [shown])) {
           transient.set(mark.msgId, { msgId: mark.msgId, state: 'sin_chat' })
         }
-        const ownedElsewhere = item && stored.some(other => other.msgId !== mark.msgId && other.item === item.number)
+        const ownedElsewhere = item && stored.some(other => other.msgId !== mark.msgId && marks.get(other.msgId)?.item === item.number)
         const linked = !ownedElsewhere && !!item && !!publication && matchesPublication(item, publication)
         if (!gone && row && mark.commentAt !== undefined && mark.closedAt !== undefined && (!item || item.status === 'done')) {
           await drop(mark.msgId)
@@ -668,7 +670,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           (state === 'enviado' && now >= mark.at + ITEM_WAIT)) state = 'envio_sin_confirmar'
         const clearReason = (linked && provisionalReason) || (!gone && !closed && mark.reason === 'caida')
         const nextReason = (answer !== 'respondida' ? reason : undefined) ?? (clearReason ? undefined : mark.reason)
-        const nextItem = linked ? item.number : item && row && publication ? undefined : mark.item
+        const lostItem = row && mark.answer !== 'respondida' && mark.item !== undefined && (missingItems.has(mark.item) ||
+          (!!shown && namesMessage(itemText(shown)) && !linkedItem(mark.msgId, [shown])))
+        const nextItem = linked ? item.number : (item && row && publication) || lostItem ? undefined : mark.item
         const nextOrchestrator = row && !mark.orchestrator ? row.question.orchestrator : mark.orchestrator
         // An item the owner canceled stays watched: dropping its comment marks would resend and republish.
         const unwatch = !gone && !closed && mark.commentAt !== undefined && mark.closedAt !== undefined &&

@@ -70,8 +70,10 @@ export const ITEM_WAIT = 10 * minute
 const controlChars = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/
 const messageLine = (msgId: string) => 'Mensaje original: ' + msgId
 const firstLine = (description: string) => description.split(/\r\n?|\n/, 1)[0]
-export const itemText = (item: BotItem) => item.description || item.doneMeans
-const namesMessage = (text: string) => firstLine(text).startsWith(messageLine('msg_'))
+const shownText = (description: string | undefined, doneMeans: string | undefined) =>
+  description?.trim() ? description : doneMeans ?? ''
+export const itemText = (item: BotItem) => shownText(item.description, item.doneMeans)
+export const namesMessage = (text: string) => firstLine(text).startsWith(messageLine('msg_'))
 
 export function parseChannel(raw: string): Channel | 'invalid' {
   if (raw === 'panel\n') return 'panel'
@@ -123,9 +125,19 @@ export function sameButtons(item: BotItem, brief: PublishedQuestion): boolean {
     ask.labels.every((label, i) => label === brief.buttons[i])
 }
 
+function hasBlock(text: string, expected: string): boolean {
+  for (let at = text.indexOf(expected); at >= 0; at = text.indexOf(expected, at + 1)) {
+    let end = at + expected.length
+    while (text[end] === ' ' || text[end] === '\t') end++
+    if (end === text.length || text[end] === '\n') return true
+  }
+  return false
+}
+
 /** The item does not show the full published block, needed when a question or button was cut or the options travel only as text. */
 export function cutShort(item: BotItem, brief: PublishedQuestion): boolean {
-  const lines = brief.description.slice(brief.description.indexOf('\nPregunta: ') + 1)
+  const description = brief.description.replace(/\r\n?/g, '\n')
+  const lines = description.slice(description.indexOf('\nPregunta: ') + 1)
   const closing = lines.lastIndexOf('\nSi comentás después de cerrado: ')
   const block = closing < 0 ? lines : lines.slice(0, closing)
   const options = Math.max(block.lastIndexOf('\nOpciones:\n'), block.lastIndexOf('\nOpciones disponibles: '))
@@ -133,7 +145,7 @@ export function cutShort(item: BotItem, brief: PublishedQuestion): boolean {
   const offered = options < 0 ? '' : singleLine(block.slice(options)).replaceAll('|', '¦')
   const whole = brief.ask.includes(question) && brief.buttons.every(button => offered.includes(button))
   const textOnly = block.includes('\nOpciones disponibles: ')
-  return (!whole || textOnly) && !itemText(item).replace(/\r\n?/g, '\n').includes(block.trimEnd())
+  return (!whole || textOnly) && !hasBlock(itemText(item).replace(/\r\n?/g, '\n'), block.trimEnd())
 }
 
 export function matchesPublication(item: BotItem, brief: PublishedQuestion): boolean {
@@ -155,7 +167,7 @@ export function matchesItem(item: BotItem, brief: PublishedQuestion): boolean {
     edited = true
   }
   const made = item.events.find(event => event.kind === 'made')
-  return edited || !namesAnother(made?.description || made?.doneMeans || '')
+  return edited || !namesAnother(shownText(made?.description, made?.doneMeans))
 }
 
 export function canAnswer(item: BotItem, sent: Sent | undefined): boolean {
