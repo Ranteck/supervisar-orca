@@ -1,0 +1,338 @@
+{
+  "casos": [
+    {
+      "nombre": "abierta",
+      "activacion": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desde_ms": 1797778800000,
+        "anteriores": "no"
+      },
+      "questions": [
+        {
+          "msg_id": "msg_1",
+          "created_at": "2026-12-20T15:00:01Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ]
+        }
+      ],
+      "caidos": [],
+      "ids": [
+        "msg_1"
+      ]
+    },
+    {
+      "nombre": "sin opciones",
+      "activacion": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desde_ms": 1797778800000,
+        "anteriores": "no"
+      },
+      "questions": [
+        {
+          "msg_id": "msg_1",
+          "created_at": "2026-12-20T15:00:01Z",
+          "options": []
+        }
+      ],
+      "caidos": [],
+      "ids": [
+        "msg_1"
+      ]
+    },
+    {
+      "nombre": "contestada con texto libre",
+      "activacion": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desde_ms": 1797778800000,
+        "anteriores": "no"
+      },
+      "questions": [
+        {
+          "msg_id": "msg_1",
+          "created_at": "2026-12-20T15:00:01Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ],
+          "free_text": "otra cosa"
+        },
+        {
+          "msg_id": "msg_2",
+          "created_at": "2026-12-20T15:00:01Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ],
+          "free_text": ""
+        }
+      ],
+      "caidos": [],
+      "ids": []
+    },
+    {
+      "nombre": "aviso a) Visto",
+      "activacion": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desde_ms": 1797778800000,
+        "anteriores": "no"
+      },
+      "questions": [
+        {
+          "msg_id": "msg_1",
+          "created_at": "2026-12-20T15:00:01Z",
+          "options": [
+            "a) Visto"
+          ]
+        }
+      ],
+      "caidos": [],
+      "ids": []
+    },
+    {
+      "nombre": "Visto entre otras opciones",
+      "activacion": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desde_ms": 1797778800000,
+        "anteriores": "no"
+      },
+      "questions": [
+        {
+          "msg_id": "msg_1",
+          "created_at": "2026-12-20T15:00:01Z",
+          "options": [
+            "a) Visto",
+            "b) No"
+          ]
+        }
+      ],
+      "caidos": [],
+      "ids": [
+        "msg_1"
+      ]
+    },
+    {
+      "nombre": "anteriores no",
+      "activacion": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desde_ms": 1797778800000,
+        "anteriores": "no"
+      },
+      "questions": [
+        {
+          "msg_id": "msg_antes",
+          "created_at": "2026-12-20T14:59:59Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ]
+        },
+        {
+          "msg_id": "msg_igual",
+          "created_at": "2026-12-20T15:00:00Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ]
+        },
+        {
+          "msg_id": "msg_despues",
+          "created_at": "2026-12-20T15:00:01Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ]
+        }
+      ],
+      "caidos": [],
+      "ids": [
+        "msg_despues",
+        "msg_igual"
+      ]
+    },
+    {
+      "nombre": "anteriores pendiente",
+      "activacion": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desde_ms": 1797778800000,
+        "anteriores": "pendiente"
+      },
+      "questions": [
+        {
+          "msg_id": "msg_antes",
+          "created_at": "2026-12-20T14:59:59Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ]
+        },
+        {
+          "msg_id": "msg_igual",
+          "created_at": "2026-12-20T15:00:00Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ]
+        },
+        {
+          "msg_id": "msg_despues",
+          "created_at": "2026-12-20T15:00:01Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ]
+        }
+      ],
+      "caidos": [],
+      "ids": [
+        "msg_despues",
+        "msg_igual"
+      ]
+    },
+    {
+      "nombre": "anteriores si",
+      "activacion": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desde_ms": 1797778800000,
+        "anteriores": "si"
+      },
+      "questions": [
+        {
+          "msg_id": "msg_antes",
+          "created_at": "2026-12-20T14:59:59Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ]
+        },
+        {
+          "msg_id": "msg_igual",
+          "created_at": "2026-12-20T15:00:00Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ]
+        },
+        {
+          "msg_id": "msg_despues",
+          "created_at": "2026-12-20T15:00:01Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ]
+        }
+      ],
+      "caidos": [],
+      "ids": [
+        "msg_antes",
+        "msg_despues",
+        "msg_igual"
+      ]
+    },
+    {
+      "nombre": "de orquestadores caídos",
+      "activacion": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desde_ms": 1797778800000,
+        "anteriores": "no"
+      },
+      "questions": [
+        {
+          "msg_id": "msg_1",
+          "created_at": "2026-12-20T15:00:01Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ]
+        }
+      ],
+      "caidos": [
+        {
+          "questions": [
+            {
+              "msg_id": "msg_2",
+              "created_at": "2026-12-20T15:00:01Z",
+              "options": [
+                "a) Sí",
+                "b) No"
+              ]
+            }
+          ]
+        },
+        {
+          "questions": [
+            {
+              "msg_id": "msg_3",
+              "created_at": "2026-12-20T15:00:01Z",
+              "options": [
+                "a) Sí",
+                "b) No"
+              ]
+            },
+            {
+              "msg_id": "msg_4",
+              "created_at": "2026-12-20T15:00:01Z",
+              "options": [
+                "a) Sí",
+                "b) No"
+              ],
+              "free_text": "x"
+            }
+          ]
+        }
+      ],
+      "ids": [
+        "msg_1",
+        "msg_2",
+        "msg_3"
+      ]
+    },
+    {
+      "nombre": "repetida en las dos listas",
+      "activacion": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desde_ms": 1797778800000,
+        "anteriores": "no"
+      },
+      "questions": [
+        {
+          "msg_id": "msg_1",
+          "created_at": "2026-12-20T15:00:01Z",
+          "options": [
+            "a) Sí",
+            "b) No"
+          ]
+        }
+      ],
+      "caidos": [
+        {
+          "questions": [
+            {
+              "msg_id": "msg_1",
+              "created_at": "2026-12-20T15:00:01Z",
+              "options": [
+                "a) Sí",
+                "b) No"
+              ]
+            }
+          ]
+        }
+      ],
+      "ids": [
+        "msg_1"
+      ]
+    },
+    {
+      "nombre": "sin preguntas",
+      "activacion": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desde_ms": 1797778800000,
+        "anteriores": "no"
+      },
+      "questions": [],
+      "caidos": [],
+      "ids": []
+    }
+  ]
+}
