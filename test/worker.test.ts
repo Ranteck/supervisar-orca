@@ -7124,6 +7124,16 @@ test('two possible items for one question carry no answer, also after one of the
   })
 })
 
+test('an item showing other text-only options carries no answer and says so', async () => {
+  const free = { ...alphaQuestion, options: [], options_text: 'rojo / verde', recommended: null }
+  const text = botBrief(free, 'alpha').description.replace('rojo / verde', 'rojo / azul')
+  await relay({ [key]: markFor(free, { state: 'envio_sin_confirmar' }) },
+    showing(bareItem(9, { question: free, choice: 'rojo', text })), env => {
+      assert.deepEqual(replies(env), [])
+      assert.deepEqual(notices(env).map(([number]) => number), ['9'])
+    })
+})
+
 test('an item published cut without its full text carries no answer and says so once', async () => {
   const long = { ...alphaQuestion, options: ['a) ' + 'x'.repeat(200), 'b) JSON'] }
   const item = bareItem(9, { question: long, choice: 'b) JSON', text: 'Mensaje original: msg_alpha' })

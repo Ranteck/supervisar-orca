@@ -280,6 +280,22 @@ test('unstructured options appear only in the quoted description and leave a fre
   assert.deepEqual(data['Opciones de botón'], [])
 })
 
+test('options that travel only as text have to be shown as published', () => {
+  const free = { ...question, options: [], recommended: null, options_text: 'rojo / verde' }
+  const answers = (source: Question, shown: (text: string) => string, field: 'description' | 'doneMeans' = 'description') => {
+    const result = botBrief(source, 'Alpha')
+    const text = shown(result.description)
+    const events = [{ ...made, title: result.title, description: text },
+      { ...published, ask: { prompt: result.ask, labels: result.buttons } }]
+    return matchesPublication({ ...item, description: '', [field]: text, events }, result)
+  }
+  assert.equal(answers(free, text => text.replace('rojo / verde', 'rojo / azul')), false)
+  const otherRest = (text: string) => text.replace(/Si comentás.*$/, 'Otro cierre')
+  assert.equal(answers(free, otherRest), true)
+  assert.equal(answers(free, text => text, 'doneMeans'), true)
+  assert.equal(answers({ ...free, options_text: '' }, text => text.split('\n')[0]), true)
+})
+
 test('quotes the explanation, recipient, recommendation and optional link for the bot', () => {
   const source = { ...question, orchestrator: 'orq-x', summary: 'Qué cambia.', context: 'Dato suelto.' }
   const result = botBrief(source, 'Alpha')
