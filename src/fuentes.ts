@@ -292,7 +292,6 @@ def cli(args, body=None, allow_missing=False):
     return checked(data["result"], dict)
 
 def flag(name, value):
-    # A flag-like value must travel as part of its own option.
     return [name + "=" + value] if value.startswith("-") else [name, value]
 `
 
@@ -302,9 +301,13 @@ def bot_event(event):
     mapped = dict(id=checked(event["id"], str), kind=checked(event["kind"], str),
                   actor=checked(event["actor"]["kind"], str))
     if mapped["kind"] == "made":
-        for field in ("title", "description"):
-            if field in data:
+        for field in ("title", "description", "doneMeans"):
+            if data.get(field) is not None:
                 mapped[field] = checked(data[field], str)
+        if event.get("at") is not None:
+            mapped["at"] = checked(event["at"], int)
+    if mapped["kind"] == "edited" and data.get("fields") is not None:
+        mapped["fields"] = list(checked(data["fields"], dict))
     if data.get("ask") is not None:
         questions = checked(data["ask"]["questions"], list)
         if len(questions) == 1:
@@ -324,7 +327,6 @@ def bot_event(event):
             mapped["images"] = [checked(checked(img, dict)["path"], str) for img in checked(data["images"], list)]
     elif data.get("text") is not None:
         text = re.sub(r"[\\s\\x00-\\x1f\\x7f-\\x9f]+", " ", checked(data["text"], str)).strip()
-        # Count UTF-16 units to match the panel's body length check.
         length = len(text.encode("utf-16-le")) // 2
         if length > 500:
             mapped["textLength"] = length
@@ -333,17 +335,19 @@ def bot_event(event):
     return mapped
 
 def bot_item(item, events=None):
-    description = text_or_empty(item.get("description"))
     chat = item.get("chat")
     number = checked(item["number"], int)
     if not 0 < number <= 9007199254740991:
         raise ValueError("invalid item number")
     mapped = dict(number=number, status=checked(item["status"], str),
                   chatId="" if chat is None else text_or_empty(checked(chat, dict).get("id")),
-                  description=re.split(r"\\r\\n|[\\r\\n]", description, maxsplit=1)[0] if events is None else description,
                   events=[] if events is None else [bot_event(event) for event in events])
-    if item.get("lastEventId") is not None:
-        mapped["lastEventId"] = checked(item["lastEventId"], str)
+    for field in ("description", "doneMeans"):
+        text = text_or_empty(item.get(field))
+        mapped[field] = re.split(r"\\r\\n|[\\r\\n]", text, maxsplit=1)[0] if events is None else text
+    for field in ("title", "lastEventId"):
+        if item.get(field) is not None:
+            mapped[field] = checked(item[field], str)
     return mapped
 
 def list_items(opts):

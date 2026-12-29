@@ -208,8 +208,8 @@ test('bot list projects 100 long descriptions inside the frame and follows the c
   try {
     assert.deepEqual(await fuentes.readBotItems(...env.context, 'Supervisor', { chatId: 'chat_a', all: true }), {
       items: [...items.map(({ number, status, chat, description }) => ({
-        number, status, chatId: chat.id, description: description.split('\n')[0], events: []
-      })), { number: 101, status: 'needs_you', chatId: '', description: '', events: [] }],
+        number, status, chatId: chat.id, description: description.split('\n')[0], doneMeans: '', events: []
+      })), { number: 101, status: 'needs_you', chatId: '', description: '', doneMeans: '', events: [] }],
       missing: []
     })
     const first = ['bot', 'item', 'list', '--bot', 'Supervisor', '--limit', '100', '--all', '--chat', 'chat_a']
@@ -246,12 +246,12 @@ test('bot show maps sibling events, keeps the full description and returns only 
   })
   try {
     assert.deepEqual(await fuentes.readBotItems(...env.context, 'Supervisor', { numbers: [8, 9, 11] }), {
-      items: [{ number: 9, status: 'done', chatId: 'chat_a', description, events: [
+      items: [{ number: 9, status: 'done', chatId: 'chat_a', description, doneMeans: '', events: [
         { id: 'e1', kind: 'commented', actor: 'bot', ask: { prompt: '¿Sigo?', labels: ['sí', 'no'] }, text: 'a'.repeat(500) },
         { id: 'e2', kind: 'commented', actor: 'bot', ask: { prompt: '', labels: [] } },
         { id: 'e3', kind: 'commented', actor: 'owner', answers: 'e2', textLength: 501 },
         { id: 'e4', kind: 'commented', actor: 'owner', answers: 'e2', text: 'x'.repeat(498) + ' y' }
-      ] }, { number: 11, status: 'done', chatId: '', description: '', events: [] }], missing: [8]
+      ] }, { number: 11, status: 'done', chatId: '', description: '', doneMeans: '', events: [] }], missing: [8]
     })
     await assert.rejects(() => fuentes.readBotItems(...env.context, 'Supervisor', { numbers: [9, 10] }),
       { operation: 'orca bot item show', code: 'orca_command_failed' })
@@ -1682,7 +1682,7 @@ const mockItem = (question = alphaQuestion, chat = 'home', number = 9, choice?: 
   }
   return { item: { number, chat: { id: chat }, status, description: brief.description }, events }
 }
-const page = (...items: ReturnType<typeof mockItem>[]) => ({ result: { items: items.map(row => row.item) } })
+const page = (...items: { item: unknown }[]) => ({ result: { items: items.map(row => row.item) } })
 const sendOk = { result: {} }
 const commands = (env: ReturnType<typeof setupPanelEnv>, part: string) =>
   env.botCalls().filter(call => call.args.includes(part))
@@ -7003,5 +7003,142 @@ test('REQ-12: an item returned to needs_you is answered and repeats no comment',
     item.events.push({ id: 'e9', kind: 'commented', actor: { kind: 'owner' }, data: { answers: 'e2', text: 'a) CSV' } })
     await cycle()
     assert.equal(env.readCommands().length, 1)
+  })
+})
+
+// An item as the bot leaves it when it stores the text in doneMeans: no description, made carries doneMeans.
+const bareItem = (number: number, options: {
+  text?: string; choice?: string; madeAt?: number; status?: string; labels?: string[]; question?: typeof alphaQuestion; edited?: boolean
+} = {}) => {
+  const brief = botBrief(options.question ?? alphaQuestion, 'alpha')
+  const text = options.text ?? 'Resumen inventado, sin la marca'
+  const ask = { questions: [{ prompt: brief.ask, options: (options.labels ?? brief.buttons).map(label => ({ label })) }] }
+  return {
+    item: { number, chat: { id: 'home' }, status: options.status ?? 'done', title: brief.title, description: null, doneMeans: text },
+    events: [
+      { id: 'm' + number, kind: 'made', actor: { kind: 'bot' }, at: options.madeAt ?? Date.now() + 1000,
+        data: { title: brief.title, doneMeans: text } },
+      ...(options.edited ? [{ id: 'd' + number, kind: 'edited', actor: { kind: 'bot' }, data: { fields: { doneMeans: {} } } }] : []),
+      { id: 'q' + number, kind: 'commented', actor: { kind: 'bot' }, data: { ask } },
+      { id: 'c' + number, kind: 'commented', actor: { kind: 'owner' },
+        data: { text: options.choice ?? 'a) CSV', answers: 'q' + number } }
+    ]
+  }
+}
+const showing = (...items: ReturnType<typeof bareItem>[]) => ({ ...openHome, 'page:': page(...items),
+  ...Object.fromEntries(items.map(row => ['item:' + row.item.number, { result: row }])) })
+const notices = (env: ReturnType<typeof setupPanelEnv>) =>
+  env.botCalls().filter(call => call.args.includes('--item')).map(call => [call.args[call.args.indexOf('--item') + 1], call.body ?? ''])
+const replies = (env: ReturnType<typeof setupPanelEnv>) => env.readCommands().map(args => [args[3], args[5]])
+const sentAgo = (options: Parameters<typeof markFor>[1] = {}) =>
+  markFor(alphaQuestion, { at: Date.now() - 60_000, state: 'envio_sin_confirmar', ...options })
+const oldKey = 'bot:sent:msg_old'
+// A replaced and already answered question with the same text, which never had an item.
+const replaced = () => ({ ...sentAgo({ at: Date.now() - 120_000, answer: 'respondida', reason: 'reemplazada', closedAt: Date.now() }),
+  msgId: 'msg_old', orchestrator: 'orq-anterior' })
+
+async function relay(storage: Record<string, JsonValue>, responses: ReturnType<typeof showing>,
+  check: (env: ReturnType<typeof setupPanelEnv>, again: () => Promise<void>) => void | Promise<void>) {
+  const env = setupPanelEnv(undefined, false, true, { storage: { 'bot:chat': { id: 'home', count: 1 }, ...storage } })
+  env.botResponses(responses)
+  let worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    // A second refresh and a restart of the plugin.
+    await check(env, async () => {
+      await refreshBotCycle(worker)
+      await worker.deactivate()
+      worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+      await readAfterBotRefresh(worker)
+    })
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+}
+
+test('an answer on an item with its text in doneMeans reaches the asker once', async () => {
+  for (const edited of [false, true]) {
+    const item = bareItem(9, { text: botBrief(alphaQuestion, 'alpha').description, edited })
+    await relay({ [key]: sentAgo() }, showing(item), async (env, again) => {
+      await again()
+      assert.deepEqual(replies(env), [['msg_alpha', 'a) CSV']])
+      assert.deepEqual(notices(env), [])
+    })
+  }
+})
+
+test('an item without a message line answers the only question it can belong to', async () => {
+  await relay({ [key]: sentAgo() }, showing(bareItem(9)), async (env, again) => {
+    await again()
+    assert.deepEqual(replies(env), [['msg_alpha', 'a) CSV']])
+    assert.deepEqual(notices(env), [])
+  })
+})
+
+test('an item without a message line is ignored if made before the send or used by another mark', async () => {
+  for (const [storage, item] of [
+    [{ [key]: sentAgo() }, bareItem(9, { madeAt: Date.now() - 600_000 })],
+    [{ [key]: sentAgo(), [oldKey]: { ...replaced(), item: 9 } }, bareItem(9)],
+    // A retry keeps the time of the first send.
+    [{ [key]: { ...sentAgo({ at: Date.now() + 600_000 }), sentAt: Date.now() + 600_000 } }, bareItem(9)]
+  ] as const) {
+    await relay(storage, showing(item), env => {
+      assert.deepEqual(replies(env), [])
+    })
+  }
+})
+
+test('a title repeated by another question does not make an item ambiguous, and other titles are not opened', async () => {
+  const unrelated = bareItem(8, { labels: ['x', 'y'] })
+  const elsewhere = bareItem(7, { question: { ...alphaQuestion, question: '¿Otra cosa?' } })
+  await relay({ [key]: sentAgo() }, showing(elsewhere, unrelated, bareItem(9)), env => {
+    assert.deepEqual(replies(env), [['msg_alpha', 'a) CSV']])
+    assert.equal(env.botCalls().some(call => call.args[2] === 'show' && call.args[3] === '7'), false)
+  })
+})
+
+test('an item that two questions could own carries no answer and says so once, naming both tabs', async () => {
+  await relay({ [key]: sentAgo(), [oldKey]: replaced() }, showing(bareItem(9)), async (env, again) => {
+    const [[number, body], ...rest] = notices(env)
+    assert.deepEqual([number, rest.length], ['9', 0])
+    assert.ok(body.includes('Este ítem puede ser de dos preguntas y no puede llevar tu respuesta. Contestá en la pestaña de '))
+    assert.ok(body.includes(' y en la de orq-anterior.'))
+    assert.equal(body.includes(alphaQuestion.question), false)
+    assert.equal(body.includes('--status'), false)
+    await again()
+    assert.deepEqual(replies(env), [])
+    assert.equal(notices(env).length, 1)
+  })
+})
+
+test('two possible items for one question carry no answer, also after one of them is gone', async () => {
+  await relay({ [key]: sentAgo() }, showing(bareItem(9), bareItem(10, { choice: 'b) JSON' })), async (env, again) => {
+    await again()
+    assert.deepEqual(replies(env), [])
+    assert.deepEqual(notices(env).map(([number]) => number), ['9', '10'])
+    env.botResponses(showing(bareItem(9)))
+    await again()
+    assert.deepEqual(replies(env), [])
+    assert.equal(notices(env).length, 2)
+  })
+})
+
+test('an item published cut without its full text carries no answer and says so once', async () => {
+  const long = { ...alphaQuestion, options: ['a) ' + 'x'.repeat(200), 'b) JSON'] }
+  const item = bareItem(9, { question: long, choice: 'b) JSON', text: 'Mensaje original: msg_alpha' })
+  const storage = { [key]: markFor(long, { state: 'envio_sin_confirmar' }) }
+  await relay(storage, showing(item), async (env, again) => {
+    await again()
+    assert.deepEqual(replies(env), [])
+    const [[number, body], ...rest] = notices(env)
+    assert.deepEqual([number, rest.length], ['9', 0])
+    assert.ok(body.includes('Este ítem muestra la pregunta cortada, sin su texto completo, y no puede llevar tu respuesta. Contestá en la pestaña de '))
+    assert.equal(body.includes('--status'), false)
+    // The item gets the full text later: the answer already announced as not applied stays unapplied.
+    env.botResponses(showing(bareItem(9, { question: long, choice: 'b) JSON', edited: true,
+      text: botBrief(long, 'alpha').description })))
+    await again()
+    assert.deepEqual(replies(env), [])
   })
 })

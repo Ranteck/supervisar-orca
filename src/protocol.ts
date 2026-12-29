@@ -112,13 +112,18 @@ export type BotEvent = {
   images?: string[]
   title?: string
   description?: string
+  doneMeans?: string
+  at?: number
+  fields?: string[]
 }
 
 export type BotItem = {
   number: number
   status: string
   chatId: string
+  title?: string
   description: string
+  doneMeans: string
   lastEventId?: string
   events: BotEvent[]
 }

@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
-import { botBrief, canAnswer, commentBaseline, commentBody, descriptionAsker, dueForward, eligibleForActivation, ITEM_WAIT, QUESTIONS_PER_CHAT, legacyPublication, linkedItem, matchesItem, matchesPublication, nextDeadline, noteText, ownerChoice, ownerComments, ownerEvent, parseChannel, relayChat } from './bot'
+import { botBrief, canAnswer, commentBaseline, commentBody, descriptionAsker, dueForward, eligibleForActivation, ITEM_WAIT, QUESTIONS_PER_CHAT, legacyPublication, linkedItem, matchesItem, matchesPublication, nextDeadline, noteText, ownerChoice, ownerComments, ownerEvent, parseChannel, relayChat, couldBelong, cutShort, mayBelong, sameButtons } from './bot'
 import type { ItemNote, RelayChat, Sent } from './bot'
 import { UNNAMED } from './pregunta'
 import { botPaused, homeChat, identifier, linkBotItem, noteBotItem, readBotItems, record, restartHome, sendCommentToTerminal, string, sendToBot, SourceError, tabDispatch } from './fuentes'
@@ -199,7 +199,7 @@ const commentAtOnClose = (mark: Sent, now: number): number | undefined =>
 function storedMark(value: JsonValue, key: string): Sent {
   const row = record(value)
   const msgId = identifier(row.msgId, /^msg_/)
-  const { at, trigger, state, item, choiceEventId, answer, reason, noted, closedAt, commentAt, commentEventId, commentState } = row
+  const { at, sentAt, refused, trigger, state, item, choiceEventId, answer, reason, noted, closedAt, commentAt, commentEventId, commentState } = row
   const activation = row.activation === undefined ? legacyId : row.activation
   if (key !== prefix + msgId || typeof activation !== 'string' ||
     !activationId.test(activation) || typeof at !== 'number' || !Number.isFinite(at) ||
@@ -207,6 +207,8 @@ function storedMark(value: JsonValue, key: string): Sent {
     (state !== 'enviando' && state !== 'enviado' && state !== 'envio_sin_confirmar') ||
     (item !== undefined && (typeof item !== 'number' || !Number.isSafeInteger(item) || item <= 0)) ||
     (choiceEventId !== undefined && typeof choiceEventId !== 'string') ||
+    (sentAt !== undefined && (typeof sentAt !== 'number' || !Number.isFinite(sentAt))) ||
+    (refused !== undefined && !Array.isArray(refused)) ||
     (answer !== undefined && answer !== 'respondiendo' && answer !== 'respondida' &&
       answer !== 'respuesta_sin_confirmar' && answer !== 'rechazada') ||
     (noted !== undefined && typeof noted !== 'boolean' && noted !== 'reabrir') ||
@@ -224,6 +226,7 @@ function storedMark(value: JsonValue, key: string): Sent {
   const publication = row.publication === undefined ? undefined : record(row.publication)
   if (publication && !Array.isArray(publication.buttons)) throw new TypeError('invalid publication buttons')
   return { msgId, activation, project: string(row.project), at, trigger, state, item, choiceEventId, answer,
+    ...(sentAt !== undefined && { sentAt }), ...(refused !== undefined && { refused: (refused as unknown[]).map(string) }),
     reason: validReason, noted, tab, orchestrator, closedAt, commentAt, commentEventId, commentState,
     chatId: row.chatId === undefined ? undefined : string(row.chatId),
     publication: publication && { ask: string(publication.ask), description: string(publication.description),
@@ -326,7 +329,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     const save = async (mark: Sent) => {
       operation = 'storage.set'
       const { msgId, activation, project, at, trigger, state, chatId, item, publication, orchestrator, choiceEventId, answer,
-        reason, noted, tab, closedAt, commentAt, commentEventId, commentState } = mark
+        reason, noted, tab, closedAt, commentAt, commentEventId, commentState, sentAt, refused } = mark
       await set(prefix + msgId, { msgId, activation, project, at, trigger, state,
         ...(chatId !== undefined && { chatId }), ...(item !== undefined && { item }),
         ...(publication !== undefined && { publication }),
@@ -335,7 +338,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         ...(reason !== undefined && { reason }), ...(noted !== undefined && { noted }),
         ...(tab !== undefined && { tab }), ...(closedAt !== undefined && { closedAt }),
         ...(commentAt !== undefined && { commentAt }), ...(commentEventId !== undefined && { commentEventId }),
-        ...(commentState !== undefined && { commentState }) })
+        ...(commentState !== undefined && { commentState }),
+        ...(sentAt !== undefined && { sentAt }), ...(refused !== undefined && { refused }) })
       marks.set(mark.msgId, mark)
       transient.delete(mark.msgId)
     }
@@ -459,6 +463,11 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
         }
       }
+      const publicationOf = (mark: Sent) => {
+        const row = open.get(mark.msgId)
+        return mark.publication ?? (row && legacyPublication(row.question, row.name))
+      }
+      const used = new Set(stored.flatMap(mark => mark.item ?? []))
       const unreadMarks = new Set<string>()
       const unchangedComments = new Set<string>()
       const expiredWatches = new Set<string>()
@@ -488,7 +497,11 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         if (mark.item !== undefined) numbers.add(mark.item)
         if (!mark.chatId || (mark.item !== undefined && mark.msgId !== retry)) continue
         if (!lists.has(mark.chatId)) lists.set(mark.chatId, (await readItems({ all: true, chatId: mark.chatId }))?.items)
-        for (const item of lists.get(mark.chatId) ?? []) if (canAnswer(item, mark)) numbers.add(item.number)
+        const brief = publicationOf(mark)
+        for (const item of lists.get(mark.chatId) ?? []) {
+          if (canAnswer(item, mark) ||
+            (mark.item === undefined && brief && !used.has(item.number) && mayBelong(item, mark, brief))) numbers.add(item.number)
+        }
       }
       const items: BotItem[] = []
       const missingItems = new Set<number>()
@@ -502,9 +515,48 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
       }
       const awaiting = new Set<string>()
+      // One save per mark before the notice goes out; an undelivered notice leaves the answer unannounced.
+      async function refuse(asked: Sent[], item: number, eventId: string, code: 'item_ambiguo' | 'item_cortado') {
+        for (const mark of asked) await save({ ...mark, refused: [...(mark.refused ?? []), eventId] })
+        const [first = UNNAMED, ...others] = asked.map(mark =>
+          open.get(mark.msgId)?.question.orchestrator ?? mark.orchestrator ?? UNNAMED)
+        let noteFailure: ReturnType<typeof issue> | undefined
+        try {
+          await noteBotItem(...args, item, { action: 'avisar', text: noteText(code, first, ...others) })
+        } catch (cause) {
+          noteFailure = issue(cause, 'avisar al ítem')
+          failure ??= noteFailure
+          if (notDelivered(cause, noteFailure)) for (const mark of asked) await save(mark)
+        }
+        for (const mark of asked) log('bot.answer', { msg_id: mark.msgId, outcome: 'rejected', code, ...noteFailure })
+      }
+
+      // An item without a message line answers only when one question and one item can be paired.
+      const waiting = stored.filter(mark => mark.item === undefined && mark.chatId && publicationOf(mark) &&
+        ![...items, ...(lists.get(mark.chatId) ?? [])].some(item => canAnswer(item, mark)))
+      const allRead = !failedItems.size && waiting.every(mark => skipped.has(mark.msgId) || lists.get(mark.chatId!))
+      const possibleMarks = new Map<BotItem, Sent[]>()
+      for (const item of allRead ? items : []) {
+        if (used.has(item.number)) continue
+        const asked = waiting.filter(mark => couldBelong(item, mark, publicationOf(mark)!))
+        if (asked.length) possibleMarks.set(item, asked)
+      }
+      const paired = new Map<string, BotItem>()
+      for (const [item, asked] of possibleMarks) {
+        const [only] = asked
+        if (only && asked.length === 1 && [...possibleMarks.values()].filter(rows => rows.includes(only)).length === 1) {
+          paired.set(only.msgId, item)
+          continue
+        }
+        const answer = ownerEvent(item)
+        if (answer && asked.some(mark => open.has(mark.msgId)) &&
+          !asked.some(mark => marks.get(mark.msgId)?.refused?.includes(answer.id))) {
+          await refuse(asked.map(mark => marks.get(mark.msgId)!), item.number, answer.id, 'item_ambiguo')
+        }
+      }
 
       for (const initial of stored) {
-        let mark = initial
+        let mark = marks.get(initial.msgId) ?? initial
         const gone = !projects.has(mark.project)
         const row = open.get(mark.msgId)
         const chatItems = mark.chatId ? lists.get(mark.chatId) : undefined
@@ -544,7 +596,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const publication = mark.publication ?? (row && legacyPublication(row.question, row.name))
         const candidates = items.filter(item => canAnswer(item, mark) &&
           (item.number === mark.item || chatItems?.some(candidate => candidate.number === item.number)))
-        const item = linkedItem(mark.msgId, candidates, mark.chatId, publication)
+        const item = linkedItem(mark.msgId, candidates, mark.chatId, publication) ?? paired.get(mark.msgId) ??
+          items.find(row => row.number === mark.item && publication && couldBelong(row, mark, publication))
         const shown = mark.item === undefined ? undefined : items.find(row => row.number === mark.item)
         if (shown && !canAnswer(shown, mark) && linkedItem(mark.msgId, [shown])) {
           transient.set(mark.msgId, { msgId: mark.msgId, state: 'sin_chat' })
@@ -639,7 +692,13 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           note = mark.reason
         }
         const canChoose = !mark.answer || mark.answer === 'rechazada'
-        if (chosen && !linked && canChoose && item && publication) {
+        if (chosen && mark.refused?.includes(chosen)) {
+          // Already announced as not applied: it stays unapplied.
+        } else if (chosen && !linked && canChoose && item && publication && !ownedElsewhere &&
+          sameButtons(item, publication) && matchesItem(item, publication) && cutShort(item, publication)) {
+          await refuse([mark], item.number, chosen, 'item_cortado')
+          mark = marks.get(mark.msgId)!
+        } else if (chosen && !linked && canChoose && item && publication) {
           // A mismatched item cannot consume the event or prevent discovery of the real item.
           if (mark.reason !== 'opcion_invalida') {
             await save(mark = { ...mark, reason: 'opcion_invalida' })
@@ -943,7 +1002,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             log('bot.link', { msg_id: msgId, outcome: linkFailure ? 'error' : 'success', ...linkFailure })
           }
           const { body, ...publication } = botBrief(row.question, row.name, link)
-          const mark: Sent = { msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, orchestrator: row.question.orchestrator, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }) }
+          const sentAt = existingMark && (existingMark.sentAt ?? existingMark.at)
+          const mark: Sent = { ...(sentAt !== undefined && { sentAt }), msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, orchestrator: row.question.orchestrator, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }) }
           await save(mark)
           chat = { id: home.id, count: (chat?.count ?? 0) + 1 }
           await set('bot:chat', chat)
