@@ -583,6 +583,108 @@ def open_status(live, has_sessions):
     return "vivo" if live else "posible traspaso" if has_sessions else "sin sesiones y sin cierre"
 
 
+_CMD_CHECK_RE = re.compile(r"→\s*(?:exit\s+\d+\b|(?:pasa|falla|previa)\b)")
+_FALLO_EN_OTRAS_RE = re.compile(
+    r"[^→]*→\s*(?:fall(?:a|o|ó)\b|fail(?:s|ed)?\b|exit\s*[=:]?\s*-?0*[1-9]\d*\b(?!\s+\(esperado\)))",
+    re.IGNORECASE,
+)
+_CHECK_RESULT_RE = re.compile(
+    r"→\s*(?:exit\s+(?P<exit>\d+(?:(?:\s*/\s*|,\s*exit\s+)\d+)*)\b"
+    r"(?:(?P<esperado>\s+\(esperado\))|(?P<falla>\s*·\s*(?:FALLA|falla)\b))?"
+    r"|(?P<palabra>pasa|falla|previa)\b)"
+)
+_LINEA_REPO_RE = re.compile(r"repo\s+[^·→]+\s·\scommit\s+[0-9a-fA-F]{40}")
+_MARCA_LISTA_RE = re.compile(r"^(?:(?:[-*]|\d+\.)\s+)+")
+_ENTRE_BACKTICKS_RE = re.compile(r"`([^`]*)`")
+_REVIEW_VERDICT_RE = re.compile(r"→\s*(?:no cumple|no verificable|cumple)\b")
+_QUOTED_SPAN_RE = re.compile(r'"[^"]*"|«[^»]*»|`[^`]*`')
+_BLOCKING_VERDICT_TEXT_RE = re.compile(r"\bno\s+(?:cumple|verificable)\b", re.IGNORECASE)
+
+
+def _has_unquoted_blocking_verdict(linea: str) -> bool:
+    sin_citas = _QUOTED_SPAN_RE.sub(" ", linea)
+    return bool(_BLOCKING_VERDICT_TEXT_RE.search(sin_citas))
+
+
+def _prefijo_con_veredicto(linea: str) -> bool:
+    """Una línea `nota:` o `Revisión:` cuenta si trae un veredicto, también citado tras una flecha."""
+    _, flecha, tras = linea.replace("->", "→").partition("→")
+    return _has_unquoted_blocking_verdict(linea) or bool(
+        flecha and (linea.startswith("Revisión:") or _BLOCKING_VERDICT_TEXT_RE.search(tras)))
+
+
+def _sin_backticks(texto: str) -> str:
+    """Quita las comillas invertidas que envuelven todo el texto."""
+    m = _ENTRE_BACKTICKS_RE.fullmatch(texto)
+    return m.group(1).strip() if m else texto
+
+
+def _normalizar_chequeo(linea: str) -> str:
+    """Lleva las formas admitidas de una línea de chequeo a `<comando> → <resultado>`."""
+    return _sin_backticks(_MARCA_LISTA_RE.sub("", linea.replace("->", "→")))
+
+
+def _fin_parentesis(texto: str, desde: int) -> int:
+    """Fin del paréntesis que empieza en `desde` (tras espacios); `desde` si no hay o no cierra."""
+    m = re.compile(r"\s*\(").match(texto, desde)
+    if not m:
+        return desde
+    abiertos = 0
+    for pos in range(m.end() - 1, len(texto)):
+        abiertos += {"(": 1, ")": -1}.get(texto[pos], 0)
+        if not abiertos:
+            return pos + 1
+    return desde
+
+
+def _anotar_chequeo(linea: str, original: str, idx: int, fallidos: dict) -> bool:
+    """Anota los resultados de un chequeo en `fallidos`; False si solo aparecen citados."""
+    # Se tapan las citas sin mover posiciones, para que la clave salga de la línea sin tapar.
+    sin_citas = _QUOTED_SPAN_RE.sub(lambda m: " " * len(m.group()), linea)
+    hubo = False
+    fin_evidencia = 0
+    for m in _CHECK_RESULT_RE.finditer(sin_citas):
+        # Una flecha dentro del paréntesis que sigue a un resultado es evidencia, no otro chequeo.
+        if m.start() < fin_evidencia:
+            continue
+        hubo = True
+        fin_evidencia = _fin_parentesis(sin_citas, m.end())
+        clave = _sin_backticks(linea[:m.start()].strip()) or idx
+        codigos, palabra = m.group("exit"), m.group("palabra")
+        distinto_de_cero = bool(codigos) and any(unicodedata.decimal(c, 0) for c in codigos)
+        if palabra == "falla" or m.group("falla") or (distinto_de_cero and not m.group("esperado")):
+            fallidos[clave] = original
+        elif palabra != "previa":
+            fallidos.pop(clave, None)
+    return hubo
+
+
+def leer_chequeos(cuerpo):
+    """Lee los chequeos de las líneas `(número, texto sin espacios)` del cuerpo de una prueba final.
+
+    Devuelve si hubo chequeos, los fallidos y el resto como `(número, texto, tras «Revisión de cierre»)`.
+    """
+    fallidos, otras = {}, []
+    hay_chequeos = en_bloque_revision = False
+    for idx, linea in cuerpo:
+        if _LINEA_REPO_RE.fullmatch(linea):
+            continue
+        if re.match(r"^Revisi[oó]n de cierre\b", linea, re.IGNORECASE):
+            en_bloque_revision = True
+            continue
+        con_prefijo = linea.startswith(("nota:", "Revisión:"))
+        if con_prefijo and not _prefijo_con_veredicto(linea):
+            continue
+        if linea.startswith(("deuda ·", "causa:", "Verificación previa:", "Deuda:")):
+            continue
+        chequeo = _normalizar_chequeo(linea)
+        if not con_prefijo and _CMD_CHECK_RE.search(chequeo) and not _REVIEW_VERDICT_RE.search(chequeo) and not _has_unquoted_blocking_verdict(linea):
+            hay_chequeos = _anotar_chequeo(chequeo, linea, idx, fallidos) or hay_chequeos
+            continue
+        otras.append((idx, linea, en_bloque_revision))
+    return hay_chequeos, fallidos, otras
+
+
 def task_status(tasks, closure, live, has_sessions):
     if tasks is None:
         state = ("abandonado" if closure and closure["body"].startswith("resultado: abandonado")
@@ -626,9 +728,13 @@ def task_status(tasks, closure, live, has_sessions):
         else:
             heading, *checks = body.splitlines()
             match = re.fullmatch(r"prueba final: aprueba · commit ([a-fA-F0-9]+)", heading)
-            if (outcome == "terminado" and commit.strip() and match
-                    and any(line.strip() for line in checks)
-                    and match[1].startswith(commit.strip())):
+            hubo, fallidos, otras = leer_chequeos(
+                [(idx, line.strip()) for idx, line in enumerate(checks, 2) if line.strip()])
+            fallo_en_otras = any(
+                _FALLO_EN_OTRAS_RE.match(_QUOTED_SPAN_RE.sub(" ", linea.replace("->", "→")))
+                for _, linea, _ in otras)
+            if (outcome == "terminado" and commit.strip() and match and hubo and not fallidos
+                    and not fallo_en_otras and match[1].startswith(commit.strip())):
                 status = "terminado"
     return progress, status, blocked
 
