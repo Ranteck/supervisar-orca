@@ -7142,3 +7142,22 @@ test('an item published cut without its full text carries no answer and says so 
     assert.deepEqual(replies(env), [])
   })
 })
+
+test('a retry keeps the answers already refused', async () => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { 'bot:chat': { id: 'home', count: 1 }, [key]: sentAgo() } })
+  env.botResponses(showing(bareItem(9), bareItem(10, { choice: 'b) JSON' })))
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    assert.equal(notices(env).length, 2)
+    env.botResponses(openHome)
+    await worker.request('bot', { retry: 'msg_alpha' })
+    assert.equal(commands(env, 'msg_alpha').length, 1)
+    env.botResponses(showing(bareItem(9)))
+    await refreshBotCycle(worker)
+    assert.deepEqual(replies(env), [])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})

@@ -1003,7 +1003,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
           const { body, ...publication } = botBrief(row.question, row.name, link)
           const sentAt = existingMark && (existingMark.sentAt ?? existingMark.at)
-          const mark: Sent = { ...(sentAt !== undefined && { sentAt }), msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, orchestrator: row.question.orchestrator, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }) }
+          const mark: Sent = { ...(sentAt !== undefined && { sentAt }), ...(existingMark?.refused && { refused: existingMark.refused }), msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, orchestrator: row.question.orchestrator, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }) }
           await save(mark)
           chat = { id: home.id, count: (chat?.count ?? 0) + 1 }
           await set('bot:chat', chat)
