@@ -1,4 +1,4 @@
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
@@ -132,6 +132,21 @@ export async function readTelegramDelivery(stateDir: string, now = Date.now()): 
     // Missing or unreadable heartbeat is treated as not delivering without switching channels.
     const code = errnoCode(cause)
     return { delivering: false, ...(code !== 'ENOENT' && { errorCode: code ?? 'heartbeat_read_failed' }) }
+  }
+}
+
+// What `guardia` reads to know which open questions already have an item in the bot.
+async function noteRecognized(stateDir: string, activacion: string, marks: Iterable<Sent>): Promise<void> {
+  const path = join(stateDir, 'bot-reconocidas.json')
+  const temporary = `${path}.${process.pid}.tmp`
+  const reconocidas = [...marks].filter(mark => mark.item !== undefined).map(mark => mark.msgId)
+  try {
+    await writeFile(temporary, JSON.stringify({ version: 1, activacion, at: Date.now() / 1000, reconocidas }), { mode: 0o600 })
+    await rename(temporary, path)
+  } catch (cause) {
+    // A failed cleanup must not hide why the write failed.
+    await rm(temporary, { force: true }).catch(() => {})
+    throw cause
   }
 }
 
@@ -1045,15 +1060,25 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       }).map(question => question.msg_id) : []
       status = { pending: activeId ? [...pending.values()] : [], stale }
       statusActivation = activeId
+      let noteIssue: ReturnType<typeof issue> | undefined
+      if (loaded && activeId) {
+        try {
+          await noteRecognized(stateDir, activeId, marks.values())
+        } catch (cause) {
+          noteIssue = issue(cause, 'anotar reconocidas')
+        }
+      }
       const storageIssue = invalidStorage.length
         ? { operation: 'interpretar storage del bot', code: 'invalid_storage', keys: invalidStorage } : undefined
+      const reported = failure ?? storageIssue ?? pauseIssue ?? noteIssue
+      const warnings = [storageIssue, noteIssue].filter(warning => warning && warning !== reported)
       log('bot.refresh', {
         outcome: source.unreadable.size || source.view.incomplete ? 'degraded'
-          : failure ? 'error' : storageIssue || pauseIssue || channelRead?.errorCode ? 'degraded' : 'success',
+          : failure ? 'error' : storageIssue || pauseIssue || noteIssue || channelRead?.errorCode ? 'degraded' : 'success',
         channel: lastChannel?.kind,
         ...(channelRead?.errorCode && { channel_code: channelRead.errorCode }),
-        pending: status.pending.length, stale: status.stale.length, ...(failure ?? storageIssue ?? pauseIssue),
-        ...(failure && storageIssue && { warnings: [storageIssue] })
+        pending: status.pending.length, stale: status.stale.length, ...reported,
+        ...(warnings.length && { warnings })
       })
     }
   }

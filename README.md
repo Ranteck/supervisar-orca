@@ -112,6 +112,8 @@ Las preguntas llegan al Inicio del bot, sin abrir pestañas nuevas, y aparecen e
 - **Ir a la pestaña:** una fila del ítem abre la pestaña que pregunta. Si el orquestador se traspasa con la pregunta abierta, se suma otra fila que lleva a la nueva. Sin pestaña, no hay fila.
 - **Comentar un ítem ya contestado o cerrado:** durante siete días, el comentario le llega a quien preguntó, con la ruta de cada captura. No cuenta como respuesta ni autoriza nada. También le llega si cancelás el ítem sin contestar: la pregunta sigue abierta, y los siete días corren desde que se cierra la pregunta. El ítem avisa si falta la pestaña, si Orca rechaza el envío o si no se sabe si llegó.
 
+Con `bot` prendido, al final de cada lectura el worker escribe `~/.local/state/supervisar/bot-reconocidas.json` con los `msg_id` de las preguntas que ya tienen ítem, sin su texto; `guardia` lo lee para avisar de las que no aparecen en el bot.
+
 El worker reinicia el Inicio la primera vez que lo usa y cada 12 preguntas para renovar el contexto. También podés pedirlo con **Reiniciar chat del bot**. El pedido se guarda y se procesa en una tanda de envíos cuando ninguna pregunta espera su ítem; el automático espera además a que pasen 5 minutos sin actividad en el Inicio.
 
 Con `bot` apagado, el worker relee los ítems de preguntas abiertas y los ya contestados o cerrados en los que todavía podés comentar. Si `orca bot list` dice que el bot está pausado, solo relee estos últimos. Si esa consulta falla, sigue leyendo ambos grupos y lo registra como `degraded`.
