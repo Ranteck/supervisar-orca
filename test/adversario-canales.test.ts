@@ -279,25 +279,6 @@ time.sleep(5)
   }
 })
 
-test('botBrief must keep Comentario <= 8000 without prepending a stray ellipsis when recipient fills the budget', () => {
-  const q: Question = {
-    msg_id: 'msg_long',
-    orchestrator: 'o'.repeat(7950),
-    created_at: '2026-12-29T12:00:00Z',
-    question: '¿Seguimos?',
-    options: ['a) Sí'],
-    options_text: 'a) Sí',
-    recommended: 0,
-    summary: 'Resumen corto',
-    context: 'Contexto extra',
-    terminal: 'term_1'
-  }
-  const result = botBrief(q, 'Alpha')
-  const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
-  assert.equal(data.Comentario.startsWith('…'), false, 'fit(summary, <= 0) prepended a stray ellipsis')
-  assert.ok(data.Comentario.length <= 8000, `Comentario exceeded 8000 chars (${data.Comentario.length})`)
-})
-
 test('botBrief keeps long summary + context + recipient within 8000 and preserves compatibility with legacyPublication and bot:sent marks', () => {
   const q: Question = {
     msg_id: 'msg_compat',

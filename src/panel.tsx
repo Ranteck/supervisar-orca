@@ -698,7 +698,7 @@ async function changeChannel(input: ChannelsInput) {
         set(botError, null)
         set(botRestartNotice, null)
       }
-      channelsLockedThrough = refreshSequence
+      channelsLockedThrough = startSequence
       set(view, { ...previous, channels })
     }
   } catch (cause) {
