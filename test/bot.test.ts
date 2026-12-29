@@ -16,7 +16,7 @@ const sent: Sent = { activation: legacy.id, msgId: question.msg_id, project: 'Al
   trigger: 'umbral', state: 'enviado' }
 const description = 'Mensaje original: msg_one\nProyecto: Alpha\nPregunta: ¿Sigo?\nOpciones:\na) Seguir\nb) Esperar'
 const item: BotItem = { number: 3, status: 'done', chatId: 'chat_one',
-  description, events: [] }
+  description, doneMeans: '', events: [] }
 const brief = { ask: '¿Sigo?', buttons: ['a) Seguir', 'b) Esperar'], description }
 const made: BotEvent = { id: 'made_one', kind: 'made', actor: 'bot', title: brief.ask, description }
 const published: BotEvent = { id: 'ask_one', kind: 'updated', actor: 'bot',
@@ -354,11 +354,10 @@ test('reconstructs an item sent before marks stored the publication', () => {
   assert.deepEqual(long.buttons, [option.slice(0, 149) + '…'])
 })
 
-test('rejects a made from another question, missing creation fields and edited history', () => {
+test('rejects a made from another question, another title and edited history', () => {
   for (const events of [
     [{ ...made, title: 'Otra pregunta?' }, published, choice],
     [{ ...made, description: description.replace('msg_one', 'msg_two') }, published, choice],
-    [{ ...made, description: undefined }, published, choice],
     [made, published, choice, { id: 'edit', kind: 'edited', actor: 'bot' }]
   ]) {
     assert.deepEqual(ownerChoice({ ...item, events }, question, brief, undefined),
@@ -434,4 +433,57 @@ test('ownerComments returns only owner comments after cursor and skips bot event
   assert.deepEqual(ownerComments(withLoose, 'choice_one'), [c1])
   // Unknown cursor returns nothing instead of replaying old comments.
   assert.deepEqual(ownerComments(reopened, 'missing_id'), [])
+})
+
+// The shape of an item whose text the bot stored in doneMeans: no description, made carries doneMeans.
+const madeDone: BotEvent = { id: 'made_one', kind: 'made', actor: 'bot', title: brief.ask, doneMeans: description }
+const misplaced = (text: string, events: BotEvent[] = [{ ...madeDone, doneMeans: text }, published, choice]): BotItem =>
+  ({ ...item, description: '', doneMeans: text, events })
+const applied = { eventId: choice.id, body: choice.text }
+const refused = { eventId: choice.id, rejected: 'opcion_invalida' }
+const decide = (shown: BotItem) => ownerChoice(shown, question, brief, undefined)
+
+test('recognizes an item by the text it shows, wherever the bot stored it', () => {
+  const other = description.replace('msg_one', 'msg_two')
+  assert.equal(linkedItem(question.msg_id, [misplaced(description)])?.number, item.number)
+  assert.equal(canAnswer(misplaced(description), sent), true)
+  assert.deepEqual(dueForward([question], new Map(), [misplaced(description)], legacy), [])
+  assert.deepEqual(decide(misplaced(description)), applied)
+  // The message line of this question is enough: the rest of the text may differ.
+  assert.deepEqual(decide(misplaced('Mensaje original: msg_one\nOtro resumen')), applied)
+  assert.equal(canAnswer(misplaced(other), sent), false)
+  assert.deepEqual(decide(misplaced(other)), refused)
+  // A message id quoted further down does not identify the question.
+  assert.equal(canAnswer(misplaced('Resumen\nMensaje original: msg_one'), sent), false)
+  // The description wins over doneMeans whenever it has text.
+  assert.equal(canAnswer({ ...misplaced(description), description: other }, sent), false)
+})
+
+test('an edit by the bot before the answer is judged by the current text; any other edit is rejected', () => {
+  const bare = { ...madeDone, doneMeans: undefined }
+  const edit: BotEvent = { id: 'edit', kind: 'edited', actor: 'bot', fields: ['description', 'doneMeans'] }
+  const shown = (events: BotEvent[], text = description) => ({ ...item, description: text, doneMeans: '', events })
+  assert.deepEqual(decide(shown([bare, edit, published, choice])), applied)
+  assert.deepEqual(decide(shown([bare, published, edit, choice])), applied)
+  assert.deepEqual(decide(shown([bare, edit, published, choice], description.replace('msg_one', 'msg_two'))), refused)
+  for (const events of [
+    [bare, published, choice, edit],
+    [bare, { ...edit, actor: 'owner' }, published, choice],
+    [bare, { ...edit, fields: ['title'] }, published, choice]
+  ]) assert.deepEqual(decide(shown(events)), refused)
+})
+
+test('a cut question or button needs the whole published block in the item text', () => {
+  for (const source of [
+    { ...question, options: ['a) ' + 'x'.repeat(200), 'b) Esperar'] },
+    { ...question, question: 'seguir '.repeat(90).trim() }
+  ]) {
+    const full = botBrief(source, 'Alpha')
+    const events: BotEvent[] = [{ ...madeDone, title: full.title, doneMeans: full.description },
+      { ...published, ask: { prompt: full.ask, labels: full.buttons } }, { ...choice, text: 'b) Esperar' }]
+    const shows = (text: string) => ownerChoice(misplaced(text, events), source, full, undefined)
+    assert.deepEqual(shows(full.description), { eventId: choice.id, body: 'b) Esperar' })
+    assert.deepEqual(shows('Mensaje original: msg_one\nResumen'), refused)
+    assert.deepEqual(shows('Resumen sin la marca'), refused)
+  }
 })

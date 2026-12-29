@@ -11,14 +11,19 @@ export type ItemNote =
   | { action: 'reabrir'; text: string; publication: PublishedQuestion; recommended: number | null }
 
 export function noteText(
-  reason: Reason | 'sin_confirmar' | 'item_distinto' | 'comentario_sin_pestana' | 'comentario_rechazado' | 'comentario_sin_confirmar',
-  orchestrator: string
+  reason: Reason | 'sin_confirmar' | 'item_distinto' | 'item_ambiguo' | 'item_cortado' | 'comentario_sin_pestana' |
+    'comentario_rechazado' | 'comentario_sin_confirmar',
+  orchestrator: string,
+  ...others: string[]
 ): string {
+  const tabs = [...new Set([orchestrator, ...others].map(askerName))].join(' y en la de ')
   return {
     largo: 'Tu respuesta pasa de 500 caracteres y no se mandó. Escribila más corta.',
     multilinea: 'Tu respuesta llegó vacía y no se mandó. Escribila de nuevo.',
     opcion_invalida: 'No se pudo saber qué opción elegiste. Escribí su letra o contestá en la pestaña.',
     item_distinto: `Este ítem se publicó distinto de la pregunta y no puede llevar tu respuesta. Contestá en la pestaña de ${askerName(orchestrator)}.`,
+    item_ambiguo: `Este ítem puede ser de dos preguntas y no puede llevar tu respuesta. Contestá en la pestaña de ${tabs}.`,
+    item_cortado: `Este ítem muestra la pregunta cortada, sin su texto completo, y no puede llevar tu respuesta. Contestá en la pestaña de ${tabs}.`,
     fallo_envio: 'Orca no pudo entregar tu respuesta. Contestá de nuevo.',
     sin_confirmar: `No se sabe si tu respuesta le llegó a ${askerName(orchestrator)}. No se volvió a mandar: fijate en su pestaña.`,
     comentario_sin_pestana: `Tu comentario no le llegó a ${askerName(orchestrator)}: su pestaña ya no está.`,
@@ -43,6 +48,10 @@ export type Sent = {
   trigger: Trigger
   state: 'enviando' | 'enviado' | 'envio_sin_confirmar'
   choiceEventId?: string
+  /** Time of the first send; a retry replaces `at`. */
+  sentAt?: number
+  /** Owner answers already announced as not applied. */
+  refused?: string[]
   answer?: 'respondiendo' | 'respondida' | 'respuesta_sin_confirmar' | 'rechazada'
   reason?: Reason
   noted?: boolean | 'reabrir'
@@ -61,6 +70,8 @@ export const ITEM_WAIT = 10 * minute
 const controlChars = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/
 const messageLine = (msgId: string) => 'Mensaje original: ' + msgId
 const firstLine = (description: string) => description.split(/\r\n?|\n/, 1)[0]
+export const itemText = (item: BotItem) => item.description || item.doneMeans
+const namesMessage = (text: string) => firstLine(text).startsWith(messageLine('msg_'))
 
 export function parseChannel(raw: string): Channel | 'invalid' {
   if (raw === 'panel\n') return 'panel'
@@ -74,7 +85,7 @@ export function eligibleForActivation(question: Question, activation: Activation
 }
 
 export function dueForward(questions: Question[], sent: Map<string, Sent>, items: BotItem[], activation: Activation): { msgId: string; trigger: Trigger }[] {
-  const linked = new Set(items.map(item => firstLine(item.description)))
+  const linked = new Set(items.map(item => firstLine(itemText(item))))
   return questions
     .filter(question => eligibleForActivation(question, activation) && !sent.has(question.msg_id) && !linked.has(messageLine(question.msg_id)))
     .map(question => ({ msgId: question.msg_id, trigger: 'canal' }))
@@ -99,27 +110,67 @@ export function relayChat(chat: RelayChat | undefined, home: { id: string; lastA
 
 export function linkedItem(msgId: string, items: BotItem[], chatId?: string, brief?: PublishedQuestion): BotItem | undefined {
   const candidates = items.filter(item => (chatId === undefined || item.chatId === chatId) &&
-    firstLine(item.description) === messageLine(msgId)).sort((a, b) => a.number - b.number)
+    firstLine(itemText(item)) === messageLine(msgId)).sort((a, b) => a.number - b.number)
   return (brief && candidates.find(item => matchesPublication(item, brief))) || candidates[0]
 }
 
-export function matchesPublication(item: BotItem, brief: PublishedQuestion): boolean {
+const sameTitle = (item: BotItem, brief: PublishedQuestion) =>
+  item.events.find(event => event.kind === 'made')?.title === (brief.title ?? brief.ask)
+
+export function sameButtons(item: BotItem, brief: PublishedQuestion): boolean {
   const ask = item.events.findLast(event => event.ask !== undefined)?.ask
   return !!ask && ask.prompt === brief.ask && ask.labels.length === brief.buttons.length &&
-    ask.labels.every((label, i) => label === brief.buttons[i]) &&
-    matchesItem(item, brief)
+    ask.labels.every((label, i) => label === brief.buttons[i])
 }
 
+/** A published question or button was cut and the item does not show the full block it was cut from. */
+export function cutShort(item: BotItem, brief: PublishedQuestion): boolean {
+  const lines = brief.description.slice(brief.description.indexOf('\nPregunta: ') + 1)
+  const closing = lines.lastIndexOf('\nSi comentás después de cerrado: ')
+  const block = closing < 0 ? lines : lines.slice(0, closing)
+  const options = Math.max(block.lastIndexOf('\nOpciones:\n'), block.lastIndexOf('\nOpciones disponibles: '))
+  const question = singleLine(withoutReplacement(block.slice('Pregunta: '.length, options < 0 ? undefined : options)))
+  const offered = options < 0 ? '' : singleLine(block.slice(options)).replaceAll('|', '¦')
+  const whole = brief.ask.includes(question) && brief.buttons.every(button => offered.includes(button))
+  return !whole && !itemText(item).replace(/\r\n?/g, '\n').includes(block.trimEnd())
+}
+
+export function matchesPublication(item: BotItem, brief: PublishedQuestion): boolean {
+  return sameButtons(item, brief) && matchesItem(item, brief) && !cutShort(item, brief)
+}
+
+/** Title, message line and history match; buttons and `cutShort` are checked apart. */
 export function matchesItem(item: BotItem, brief: PublishedQuestion): boolean {
+  if (!sameTitle(item, brief)) return false
+  const expected = firstLine(brief.description)
+  const namesAnother = (text: string) => namesMessage(text) && firstLine(text) !== expected
+  if (namesAnother(itemText(item))) return false
+  const answer = ownerEvent(item)
+  const answeredAt = answer ? item.events.indexOf(answer) : item.events.length
+  let edited = false
+  for (const [i, event] of item.events.entries()) {
+    if (event.kind !== 'edited') continue
+    if (event.actor !== 'bot' || i > answeredAt || !event.fields || event.fields.includes('title')) return false
+    edited = true
+  }
   const made = item.events.find(event => event.kind === 'made')
-  // shortcut: reject every edit; compare the description changes if harmless edits need support.
-  return item.description.trimEnd() === brief.description.trimEnd() &&
-    made?.title === (brief.title ?? brief.ask) && made.description?.trimEnd() === brief.description.trimEnd() &&
-    !item.events.some(event => event.kind === 'edited')
+  return edited || !namesAnother(made?.description || made?.doneMeans || '')
 }
 
 export function canAnswer(item: BotItem, sent: Sent | undefined): boolean {
-  return !!sent?.chatId && sent.chatId === item.chatId && firstLine(item.description) === messageLine(sent.msgId)
+  return !!sent?.chatId && sent.chatId === item.chatId && firstLine(itemText(item)) === messageLine(sent.msgId)
+}
+
+/** An item without a message line, listed by its title: it is worth opening. */
+export function mayBelong(item: BotItem, sent: Sent, brief: PublishedQuestion): boolean {
+  return item.chatId === sent.chatId && !namesMessage(itemText(item)) && item.title === (brief.title ?? brief.ask)
+}
+
+/** An opened item without a message line that shows this question and was made after it was sent. */
+export function couldBelong(item: BotItem, sent: Sent, brief: PublishedQuestion): boolean {
+  const made = item.events.find(event => event.kind === 'made')
+  return item.chatId === sent.chatId && !namesMessage(itemText(item)) && made?.at !== undefined &&
+    made.at > (sent.sentAt ?? sent.at) && sameTitle(item, brief) && sameButtons(item, brief)
 }
 
 export function replyBodyError(body: string): BodyError | undefined {
