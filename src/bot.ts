@@ -233,7 +233,7 @@ export function botBrief(question: Question, project: string, link?: string): Pu
   const buttons = question.options.map(optionButton)
   const lines = descriptionLines(question, project)
   lines.push('Si comentás después de cerrado: ' + closedNotice(question.orchestrator))
-  const recipient = `Tu respuesta le llega a ${askerName(question.orchestrator)}, de ${project}.`
+  const recipient = `Tu respuesta le llega a ${askerName(question.orchestrator)}, de ${project}. Si te contesta, llega en un ítem nuevo.`
   const context = isPath(question.context.trim()) ? '' : question.context.trim()
   const summary = question.summary?.trim() ?? ''
   let comment = [summary, context, recipient].filter(Boolean).join('\n\n')

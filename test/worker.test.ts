@@ -923,6 +923,7 @@ async function withResponseTransport(transport: 'process' | 'terminal', run: (
     symlinkSync(join(env.root, 'bin'), join(env.root, 'linux-orca-cli-shim'))
     process.env.ORCA_USER_DATA_PATH = env.root
   }
+  process.env.HOME = env.root
   process.env.ORCA_LOG = join(env.root, 'orca-commands.jsonl')
   process.env.ORCA_UNMOCKED = join(env.root, 'unmocked-cli')
   const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
@@ -930,7 +931,7 @@ async function withResponseTransport(transport: 'process' | 'terminal', run: (
     await run(env, worker)
   } finally {
     await worker.deactivate()
-    for (const key of ['ORCA_USER_DATA_PATH', 'ORCA_TERMINAL_HANDLE', 'ORCA_LOG', 'ORCA_UNMOCKED', 'ORCA_EXIT']) {
+    for (const key of ['HOME', 'ORCA_USER_DATA_PATH', 'ORCA_TERMINAL_HANDLE', 'ORCA_LOG', 'ORCA_UNMOCKED', 'ORCA_EXIT']) {
       if (previous[key] === undefined) delete process.env[key]
       else process.env[key] = previous[key]
     }
@@ -4731,6 +4732,28 @@ test('runs bundled canal with --por menu and returns reread state', async () => 
       { op: 'apagar', canal: 'telegram', outcome: 'success' }
     ])
   } finally { await worker.deactivate(); env.cleanup() }
+})
+
+test('changing channels uses process directly without opening a terminal when CLI is available', async () => {
+  await withResponseTransport('process', async (env, worker) => {
+    const result = await worker.request('canales', { op: 'prender', canal: 'telegram' })
+    assert.equal(result.kind, 'ok')
+    assert.equal(result.activos.telegram?.por, 'menu')
+    assert.equal(JSON.parse(readFileSync(join(env.stateDir, 'canales.json'), 'utf8')).activos.telegram.id, result.activos.telegram?.id)
+    assert.equal(env.host.callsOf('terminal.create').length, 0)
+    const okEvent = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.channels' && event.outcome === 'success')
+    assert.equal(okEvent.transport, 'process')
+    assert.equal(typeof okEvent.duration_ms, 'number')
+    assert.ok(okEvent.duration_ms >= 0)
+
+    writeFileSync(join(env.stateDir, 'canales.json'), '{')
+    await assert.rejects(worker.request('canales', { op: 'prender', canal: 'panel' }), /no es válido/)
+    const errEvent = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'panel.channels' && event.outcome === 'error')
+    assert.equal(errEvent.code, 'invalid_channels')
+    assert.equal(errEvent.transport, 'process')
+    assert.equal(typeof errEvent.duration_ms, 'number')
+    assert.ok(errEvent.duration_ms >= 0)
+  })
 })
 
 test('reports failure when canal exits non-zero', async () => {

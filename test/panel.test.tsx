@@ -1450,7 +1450,7 @@ test('REQ-5 REQ-7 REQ-10 shows Avisos por line, hides away controls and channel 
     pendientes: () => ({ ...snapshot([a]), channels: channelFixture(channel), bot: { stale: [], pending: [{ msgId: 'msg_a', state: 'envio_sin_confirmar' }] } })
   } }) })
   try {
-    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: Diálogo en la PC' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: Ventana en el chat del supervisor' }))
     assert.ok(ui.find(row(a)))
     assert.equal(ui.find({ type: 'Switch' }), null)
     assert.equal(ui.find({ type: 'Select' }), null)
@@ -1461,7 +1461,7 @@ test('REQ-5 REQ-7 REQ-10 shows Avisos por line, hides away controls and channel 
 
     channel = { kind: 'panel', defaulted: false }
     await ui.post('pendientes.changed', { ok: true })
-    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: Diálogo en la PC' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: Ventana en el chat del supervisor' }))
     assert.equal(ui.find({ type: 'Callout' }), null)
 
     channel = { kind: 'telegram', delivering: true }
@@ -2919,9 +2919,9 @@ test('menu opens from more button; saved switches and keyboard-operable controls
     await ui.press(more)
     const switches = ui.findAll({ type: 'Switch' })
     assert.deepEqual(switches.map(node => [node.props.label, node.props.checked]), [
-      ['Diálogo en la PC', true], ['Bot de Orca', false], ['Telegram', true]
+      ['Ventana en el chat del supervisor', true], ['Bot de Orca', false], ['Telegram', true]
     ])
-    assert.ok(ui.find({ text: 'Avisos por: Diálogo en la PC, Telegram' }))
+    assert.ok(ui.find({ text: 'Avisos por: Ventana en el chat del supervisor, Telegram' }))
     assert.ok(ui.find({ text: 'Entrega: sí' }))
     assert.ok(ui.find({ text: 'Entrega: no' }))
     assert.equal(ui.find({ type: 'Collapsible', label: 'Bot del celular' }), null)
@@ -3136,6 +3136,60 @@ test('a late menu reply must not overwrite a newer refresh after an external dis
     await Promise.all([changing, refreshed])
     assert.equal(ui.find(bot)?.props.checked, false)
   } finally { gate.resolve(channelView('bot')); ui.unmount() }
+})
+
+test('switch shows worker reply and stays usable before reread finishes', { timeout: 4000 }, async () => {
+  let reads = 0
+  const rereadStarted = Promise.withResolvers<void>()
+  const rereadGate = Promise.withResolvers<ChannelsView>()
+  const requests: unknown[] = []
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: async () => {
+      if (++reads === 1) return { ...snapshot(), channels: channelView('panel') }
+      rereadStarted.resolve()
+      return { ...snapshot(), channels: await rereadGate.promise }
+    },
+    canales: input => {
+      requests.push(input)
+      return input.op === 'prender' ? channelView('panel', 'bot') : channelView('panel')
+    }
+  } }) })
+  const botSwitch = { type: 'Switch', label: 'Bot de Orca' }
+  let firstToggle: Promise<void> | undefined
+  let secondToggle: Promise<void> | undefined
+  try {
+    await ui.press(settingsButton)
+    firstToggle = ui.toggle(botSwitch)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const posted = ui.post('pendientes.changed', { ok: true })
+    await rereadStarted.promise
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(ui.find(botSwitch)?.props.checked, true)
+    assert.equal(Boolean(ui.find(botSwitch)?.props.disabled), false)
+    assert.ok(ui.find({ type: 'Text', text: /^Avisos por:.*Bot de Orca/ }))
+    secondToggle = ui.toggle(botSwitch)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(ui.find(botSwitch)?.props.checked, false)
+    assert.deepEqual(requests, [{ op: 'prender', canal: 'bot' }, { op: 'apagar', canal: 'bot' }])
+    rereadGate.resolve(channelView('panel'))
+    await Promise.all([firstToggle, secondToggle, posted])
+  } finally {
+    rereadGate.resolve(channelView('panel'))
+    await Promise.allSettled([firstToggle, secondToggle])
+    ui.unmount()
+  }
+})
+
+test('switch and Avisos por use Ventana en el chat del supervisor', async () => {
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot(), channels: channelView('panel', 'telegram') })
+  } }) })
+  try {
+    assert.ok(ui.find({ type: 'Text', text: 'Avisos por: Ventana en el chat del supervisor, Telegram' }))
+    await ui.press(settingsButton)
+    assert.equal(ui.find({ type: 'Switch', label: 'Ventana en el chat del supervisor' })?.props.checked, true)
+    assert.equal(ui.find({ type: 'Switch', label: 'Diálogo en la PC' }), null)
+  } finally { ui.unmount() }
 })
 
 for (const [name, result, warning] of [

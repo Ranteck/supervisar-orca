@@ -422,12 +422,13 @@ export default function activate(
 
   orca.panels.handle('canales', async input => {
     const id = randomUUID()
+    const receivedAt = performance.now()
     let parsed: ChannelsInput | undefined
     try {
       parsed = validateChannelsInput(input)
       const args = [parsed.op, parsed.canal]
       if (parsed.op === 'anteriores') args.push(parsed.id, parsed.respuesta)
-      const exitCode = await changeChannels(orca, own, args, id)
+      const exitCode = await changeChannels(orca, own, args, id, cliDirectory)
       if (exitCode === 3) throw new PanelError('conflict', 'La pregunta de anteriores venció.', 'expired_activation', 'cambiar canales')
       if (exitCode === 4) throw new PanelError('action_failed', 'El estado de canales no es válido; elegí un canal desde el chat del supervisor.', 'invalid_channels', 'cambiar canales')
       if (exitCode !== 0) throw new PanelError('action_failed', 'No se pudo guardar el estado de canales.', 'canal_command_failed', 'cambiar canales')
@@ -448,13 +449,16 @@ export default function activate(
       }
       const channels = await channelsView(view, await readChannels(stateDir))
       orca.panels.post('pendientes.changed', { ok: true })
-      orca.log(JSON.stringify({ event: 'panel.channels', id, outcome: 'success', op: parsed.op, canal: parsed.canal }))
+      orca.log(JSON.stringify({ event: 'panel.channels', id, outcome: 'success', op: parsed.op, canal: parsed.canal,
+        duration_ms: Math.round(performance.now() - receivedAt), transport }))
       return channels
     } catch (cause) {
       const error = toPanelError(cause, 'cambiar canales', 'No se pudo cambiar el estado de canales.')
       orca.log(JSON.stringify({ event: 'panel.channels', id,
         outcome: error.code === 'conflict' || error.code === 'invalid_params' ? 'rejected' : 'error',
-        operation: error.operation, code: error.logCode, ...(parsed && { op: parsed.op, canal: parsed.canal }) }))
+        operation: error.operation, code: error.logCode,
+        duration_ms: Math.round(performance.now() - receivedAt), transport,
+        ...(parsed && { op: parsed.op, canal: parsed.canal }) }))
       throw error
     }
   })

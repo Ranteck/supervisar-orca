@@ -107,12 +107,18 @@ function currentSelectedId() {
 }
 
 let refreshSequence = 0
+let appliedRefreshSequence = 0
+let channelsLockedThrough = 0
 async function refresh(signal: AbortSignal, requested = false) {
   const sequence = ++refreshSequence
   set(loading, true)
   try {
     const snapshot = await plugin.request('pendientes', { refresh: requested }, { signal })
     if (!signal.aborted && sequence === refreshSequence) {
+      appliedRefreshSequence = sequence
+      const previousView = read(view)
+      const nextChannels = previousView && sequence <= channelsLockedThrough ? previousView.channels : snapshot.channels
+      const nextSnapshot = nextChannels === snapshot.channels ? snapshot : { ...snapshot, channels: nextChannels }
       const selectedId = currentSelectedId()
       const entries = openEntries(snapshot)
       const liveEntry = selectedId === null ? undefined : entries.find(entry => entry.id === selectedId)
@@ -167,7 +173,7 @@ async function refresh(signal: AbortSignal, requested = false) {
           set(openEntry, null)
         }
       }
-      if (botActivation(read(view)?.channels) !== botActivation(snapshot.channels)) {
+      if (botActivation(previousView?.channels) !== botActivation(nextSnapshot.channels)) {
         set(botError, null)
         set(botRestartNotice, null)
       }
@@ -195,7 +201,7 @@ async function refresh(signal: AbortSignal, requested = false) {
       const before = tabNoticeOf(read(view), jumpRow)
       const after = tabNoticeOf(snapshot, jumpRow)
       if (before && (!after || after.since !== before.since || (before.tocado && !after.tocado))) touch()
-      set(view, snapshot)
+      set(view, nextSnapshot)
       set(error, '')
       set(readAt, Date.now())
     }
@@ -646,7 +652,7 @@ function BotPending({ pending: all, entries, isBot }: { pending: BotStatus['pend
 }
 
 const channelLabels: Record<Channel, string> = {
-  panel: 'Diálogo en la PC', bot: 'Bot de Orca', telegram: 'Telegram'
+  panel: 'Ventana en el chat del supervisor', bot: 'Bot de Orca', telegram: 'Telegram'
 }
 const channelOrder: Channel[] = ['panel', 'bot', 'telegram']
 
@@ -681,17 +687,24 @@ function ChannelWarning({ channels }: { channels: ChannelsView }) {
 
 async function changeChannel(input: ChannelsInput) {
   if (read(channelsBusy)) return
+  const startSequence = refreshSequence
   set(channelsBusy, true)
   set(channelsError, '')
   try {
-    await plugin.request('canales', input)
-    await manual()
+    const channels = await plugin.request('canales', input)
+    const previous = read(view)
+    if (previous && appliedRefreshSequence <= startSequence) {
+      if (botActivation(previous.channels) !== botActivation(channels)) {
+        set(botError, null)
+        set(botRestartNotice, null)
+      }
+      channelsLockedThrough = refreshSequence
+      set(view, { ...previous, channels })
+    }
   } catch (cause) {
     set(settingsOpen, true)
     set(channelsError, cause instanceof Error ? cause.message : 'No se pudo cambiar el estado de canales.')
-    if (typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === 'conflict') {
-      await manual()
-    }
+    void manual()
   } finally {
     set(channelsBusy, false)
   }

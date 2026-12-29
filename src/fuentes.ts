@@ -1306,13 +1306,19 @@ function parseWakeReceipt(exitCode: number, payload: unknown): WakeReceipt {
   return { exitCode, ...(messageId ? { messageId } : {}), ...(held ? { held } : {}) }
 }
 
-export async function changeChannels(orca: OrcaWorkerApi, own: Set<string>, args: string[], id: string): Promise<number> {
+export async function changeChannels(
+  orca: OrcaWorkerApi, own: Set<string>, args: string[], id: string, cliDirectory: string | null = null
+): Promise<number> {
+  const command = ['python3', '-B', bundledCanalPath, ...args, '--por', 'menu', '--json']
+  if (cliDirectory) {
+    return (await runProcess(command, cliDirectory, 'cambiar canales')).exitCode
+  }
   const { workspace } = await loadHostContext(orca, false)
   if (!workspace) throw new SourceError('buscar workspace', 'no_workspace', 'No hay un workspace disponible para cambiar los canales.')
   let exitCode: number | undefined
   try {
     exitCode = await runOrcaCommand(orca, workspace.id, own, 'Supervisar · canales', 'CANALES',
-      'cambiar canales', ['python3', '-B', bundledCanalPath, ...args, '--por', 'menu', '--json'],
+      'cambiar canales', command,
       async () => { exitCode = 0 }, undefined, undefined, code => { exitCode = code })
   } catch (cause) {
     if (exitCode === undefined || !(cause instanceof SourceError) || cause.code !== 'terminal_close_failed') throw cause
