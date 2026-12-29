@@ -14,7 +14,7 @@ import { botRelay, readChannels } from '../src/bot-worker.ts'
 import * as panel from '../src/panel'
 import { readAfterBotRefresh, waitForBotRefresh } from './bot-refresh.fixture.ts'
 import * as fuentes from '../src/fuentes.ts'
-import { botBrief } from '../src/bot.ts'
+import { botBrief, dueForward } from '../src/bot.ts'
 import type { Sent } from '../src/bot.ts'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 
@@ -7159,5 +7159,93 @@ test('a retry keeps the answers already refused', async () => {
   } finally {
     await worker.deactivate()
     env.cleanup()
+  }
+})
+
+const reconocidas = (env: ReturnType<typeof setupPanelEnv>) => join(env.stateDir, 'bot-reconocidas.json')
+const readReconocidas = (env: ReturnType<typeof setupPanelEnv>) => JSON.parse(readFileSync(reconocidas(env), 'utf8'))
+const lastRefresh = (lines: string[]) => lines.map(line => JSON.parse(line)).findLast(row => row.event === 'bot.refresh')
+const otherActivation = 'b'.repeat(32)
+const withItem = { ...markFor(alphaQuestion, { item: 9 }), activation: otherActivation }
+const withoutItem = { ...markFor(), msgId: 'msg_sin_item', activation: activationA }
+
+async function reconocidasCase(prepare: (env: ReturnType<typeof setupPanelEnv>) => void,
+  check: (env: ReturnType<typeof setupPanelEnv>, logs: string[]) => void, active = true,
+  marks: Record<string, JsonValue> = { [key]: withItem, 'bot:sent:msg_sin_item': withoutItem }) {
+  const env = setupPanelEnv(undefined, false, true, { storage: { 'bot:chat': { id: 'home', count: 1 }, ...marks } })
+  switchBot(env, active)
+  env.botResponses({ ...openHome, 'item:9': { error: 'item_read_failed' } })
+  prepare(env)
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    check(env, worker.logs)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+}
+
+test('each refresh notes the questions with an item, whatever their activation or what could be read', async () => {
+  for (const prepare of [
+    // The item read fails.
+    () => {},
+    (env: ReturnType<typeof setupPanelEnv>) => writeFileSync(join(env.root, 'alpha', 'estado.json'), 'ilegible')
+  ]) {
+    await reconocidasCase(prepare, env => {
+      const { at, ...rest } = readReconocidas(env)
+      assert.deepEqual(rest, { version: 1, activacion: activationA, reconocidas: ['msg_alpha'] })
+      assert.ok(Math.abs(at - Date.now() / 1000) < 60, 'at is in seconds')
+      assert.equal(statSync(reconocidas(env)).mode & 0o777, 0o600)
+    })
+  }
+})
+
+test('nothing is noted with the bot off', async () => {
+  await reconocidasCase(() => {}, env => assert.equal(existsSync(reconocidas(env)), false), false)
+})
+
+test('a failed note leaves no temporary file and only degrades the refresh event', async () => {
+  await reconocidasCase(env => {
+    writeFileSync(join(env.root, 'alpha', 'estado.json'), JSON.stringify({ ...fixture.alpha, questions: [] }))
+    mkdirSync(reconocidas(env))
+  }, (env, logs) => {
+    const event = lastRefresh(logs)
+    assert.deepEqual([event.outcome, event.operation, event.code], ['degraded', 'anotar reconocidas', 'EISDIR'])
+    assert.deepEqual(readdirSync(env.stateDir).filter(name => name.startsWith('bot-reconocidas')), ['bot-reconocidas.json'])
+  }, true, {})
+})
+
+test('the note stays as it was when the marks cannot be loaded', async () => {
+  const env = setupPanelEnv()
+  switchBot(env, true)
+  writeFileSync(reconocidas(env), 'anterior')
+  const logs: string[] = []
+  const relay = botRelay({
+    host: { call: async () => { throw new Error('storage down') } },
+    log: (line: string) => logs.push(line)
+  } as unknown as OrcaWorkerApi, new Set(), async () => { throw new Error('unexpected answer') },
+  () => { throw new Error('unexpected read') }, new Set(), env.stateDir)
+  try {
+    await relay.refresh({ view: { projects: [], incomplete: false, complete: true },
+      settings: {}, watched: [], workspaceId: 'local-folder', unreadable: new Set(),
+      projects: [], mail: [], complete: true }, 'down')
+    assert.equal(lastRefresh(logs).operation, 'storage.keys')
+    assert.equal(readFileSync(reconocidas(env), 'utf8'), 'anterior')
+  } finally { env.cleanup() }
+})
+
+test('the plugin and guardia agree on the questions of the shared fixture', () => {
+  const { casos } = JSON.parse(readFileSync(new URL('./fixtures/universo-bot.json', import.meta.url), 'utf8'))
+  for (const caso of casos) {
+    const open = caso.questions.filter((question: { free_text?: string }) => question.free_text === undefined)
+    const plugin = dueForward(open, new Map(), [], { id: caso.activacion.id, desdeMs: caso.activacion.desde_ms,
+      anteriores: caso.activacion.anteriores, por: 'menu' }).map(row => row.msgId)
+    // The two intended differences: the plugin also sends "a) Visto" notices, and does not send fallen askers' questions.
+    const listed = new Set(caso.questions.map((question: { msg_id: string }) => question.msg_id))
+    const notices = open.filter((question: { options: string[] }) => question.options.join() === 'a) Visto')
+      .map((question: { msg_id: string }) => question.msg_id)
+    const expected = [...caso.ids.filter((id: string) => listed.has(id)), ...notices]
+    assert.deepEqual([...plugin].sort(), expected.sort(), caso.nombre)
   }
 })
