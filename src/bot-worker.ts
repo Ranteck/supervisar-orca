@@ -553,9 +553,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         ![...items, ...(lists.get(mark.chatId) ?? [])].some(item => canAnswer(item, mark)))
       const unreadChats = new Set([...lists.values()].flatMap(list =>
         list?.filter(item => failedItems.has(item.number)).map(item => item.chatId) ?? []))
-      const allRead = waiting.every(mark => skipped.has(mark.msgId) || lists.get(mark.chatId!))
       const possibleMarks = new Map<BotItem, Sent[]>()
-      for (const item of allRead ? items : []) {
+      for (const item of items) {
         if (used.has(item.number)) continue
         const asked = waiting.filter(mark => !unreadChats.has(mark.chatId!) && couldBelong(item, mark, publicationOf(mark)!))
         if (asked.length) possibleMarks.set(item, asked)

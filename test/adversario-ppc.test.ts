@@ -96,6 +96,7 @@ function createRelayHarness(opts: {
   items?: BotItem[]
   missing?: number[]
   failedItems?: number[]
+  failedChats?: string[]
   questions?: Question[]
   closed?: Record<string, { reason: 'answered' | 'replaced'; answers: string[]; origin?: 'other' | 'tab' }>
   botActive?: boolean
@@ -148,7 +149,7 @@ function createRelayHarness(opts: {
           result = { value: false }
         } else if (command.includes('orca bot item list')) {
           const filtered = params?.chatId ? currentItems.filter(item => item.chatId === params.chatId) : currentItems
-          result = {
+          result = opts.failedChats?.includes(params?.chatId) ? { error: 'orca_command_failed' } : {
             value: {
               items: filtered.map(item => ({
                 number: item.number,
@@ -698,6 +699,26 @@ test('a failed item read in another chat does not stop pairing', async () => {
     questions: [q1, q2]
   })
   try {
+    await h.cycle()
+    assert.deepEqual(h.replies, [['msg_uno', 'a) Seguir']])
+  } finally { h.cleanup() }
+})
+
+test('a failed item list in another chat does not stop pairing', async () => {
+  const q1 = makeQuestion('msg_uno')
+  const q2 = makeQuestion('msg_dos', { question: '¿Otra cosa?', summary: 'Otro resumen.' })
+  const { item: mine } = makeItem(9, q1, { doneMeans: unmarked, choice: { id: 'c9', text: 'a) Seguir' } })
+  const h = createRelayHarness({
+    storage: {
+      'bot:sent:msg_uno': makeSent(q1, botBrief(q1, 'Alpha')),
+      'bot:sent:msg_dos': makeSent(q2, botBrief(q2, 'Alpha'), { chatId: 'other' })
+    },
+    items: [mine],
+    failedChats: ['other'],
+    questions: [q1, q2]
+  })
+  try {
+    await h.cycle()
     await h.cycle()
     assert.deepEqual(h.replies, [['msg_uno', 'a) Seguir']])
   } finally { h.cleanup() }
