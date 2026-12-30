@@ -7502,7 +7502,7 @@ test('a follow-up of an answered, watched and unchanged item reopens that item a
       'Mensaje original: msg_again', 'cerralo con estado `done`', 'Si comentás después de cerrado: ']) {
       assert.ok(body.includes(part), part)
     }
-    assert.equal(stored(env, key), undefined)
+    assert.ok(stored(env, key))
     const mark = stored(env, againKey)!
     assert.deepEqual([mark.after, mark.continues, mark.item, mark.chatId, mark.commentEventId, mark.state],
       ['e3', 'msg_alpha', undefined, 'home', 'e3', 'enviado'])
@@ -7518,6 +7518,7 @@ test('a follow-up of an answered, watched and unchanged item reopens that item a
     serve()
     await again()
     assert.deepEqual(env.readCommands(), [])
+    assert.equal(stored(env, key), undefined)
     assert.equal(stored(env, againKey)!.item, 9)
     assert.deepEqual(readReconocidas(env).reconocidas, ['msg_again'])
 
@@ -7554,7 +7555,7 @@ test('a question replaced before being answered keeps its item open, twice in a 
     sourceState(env, asking(third))
     await again()
     assert.deepEqual(destinations(env), [['item 9', 'msg_again'], ['item 9', 'msg_third']])
-    assert.deepEqual([stored(env, againKey), stored(env, 'bot:sent:msg_third')!.after], [undefined, 'e4'])
+    assert.deepEqual([Boolean(stored(env, againKey)), stored(env, 'bot:sent:msg_third')!.after], [true, 'e4'])
   })
 })
 

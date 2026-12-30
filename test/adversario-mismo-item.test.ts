@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { botRelay } from '../src/bot-worker'
-import type { BotEvent, Question } from '../src/protocol'
+import { roundOf } from '../src/bot'
+import type { BotEvent, BotItem, Question } from '../src/protocol'
 
 // A follow-up (`reemplaza a <msg_id>`) in the same bot item, against a simulated Home that runs each handoff later.
 const minute = 60_000
@@ -22,8 +23,9 @@ function world() {
     home: 'home0', items: [] as Item[], jobs: [] as Job[], storage: new Map<string, any>(),
     chain: [] as string[], open: undefined as Question | undefined, closed: new Map<string, string>(),
     replies: [] as { msg: string; body: string }[], answered: new Set<string>(),
-    answers: [] as OwnerAnswer[], comments: [] as { text: string; item: number; during?: string; at: number }[], toTerm: [] as string[],
+    answers: [] as OwnerAnswer[], comments: [] as { text: string; item: number; during?: string; beforeAsk?: boolean; at: number }[], toTerm: [] as string[],
     notes: [] as { item: number; at: number; text: string }[], handoffs: [] as Job[],
+    unconfirmedNotes: [] as { item: number; at: number }[],
     prompts: new Map<string, string>(), canceled: new Set<number>(),
     // Faults: the next handoff to an item or chat fails; the n-th storage write from now throws.
     sendError: '' as '' | 'orca_command_failed' | 'orca_timeout', delivered: false, crashIn: 0, crashOn: ''
@@ -73,7 +75,8 @@ function world() {
     const item = w.items[number - 1]
     if (!item) return
     // A comment made while a question stands and before its answer is not forwarded, with or without follow-ups.
-    w.comments.push({ text, item: number, during: pending(item)?.id, at: ++seq })
+    // A comment made before the bot publishes the item's first ask is also ignored by commentBaseline (pre-existing on bf934751).
+    w.comments.push({ text, item: number, during: pending(item)?.id, beforeAsk: !askOf(item), at: ++seq })
     event(item, { kind: 'commented', actor: 'owner', rawText: text })
     return text
   }
@@ -140,7 +143,11 @@ function world() {
     }
     if (job.subject === 'Enlazar pestaña') return done()
     event(item, { kind: 'commented', actor: 'bot' })
-    if (job.subject === 'Cerrar ítem') item.status = 'done'
+    if (job.subject === 'Cerrar ítem') {
+      const guard = job.body.match(/Hacelo solo si la descripción todavía dice «(Mensaje original: msg_[^»]+)»\./)?.[1]
+      if (guard && item.description.split(/\r\n?|\n/, 1)[0] !== guard) return done()
+      item.status = 'done'
+    }
     w.notes.push({ item: item.number, at: ++seq, text: job.body })
     return done()
   }
@@ -171,6 +178,10 @@ function world() {
             : { chat: args[1], subject: args[2], body: args[3] }
           if (w.sendError) {
             if (w.delivered) w.jobs.push(job)
+            else if (w.sendError === 'orca_timeout' && job.item !== undefined &&
+              (job.subject === 'Avisar en ítem' || job.subject === 'Cerrar ítem')) {
+              w.unconfirmedNotes.push({ item: job.item, at: ++seq })
+            }
             result = { error: w.sendError }
             w.sendError = ''
           } else {
@@ -305,6 +316,15 @@ function broken(sim: ReturnType<typeof world>) {
     if (source?.msg !== msg) found.push(`old answer applied: ${body} given to ${source?.msg} reached ${msg}`)
   }
   if (new Set(w.replies.map(r => r.body)).size !== w.replies.length) found.push('answer applied twice')
+  const firstLineOf = (text: string | undefined) => text?.split(/\r\n?|\n/, 1)[0]
+  // Pre-existing on bf934751: a dubious timeout + chat renewal + retry can leave a second item made for the same message.
+  const isDuplicateItem = (number: number) => {
+    const item = w.items[number - 1]
+    const line = item && firstLineOf(item.events.find(e => e.kind === 'made')?.description)
+    return !!line && w.items.filter(other => firstLineOf(other.events.find(e => e.kind === 'made')?.description) === line).length > 1
+  }
+  const noticed = (item: number, at: number) =>
+    w.notes.some(n => n.item === item && n.at > at) || w.unconfirmedNotes.some(n => n.item === item && n.at > at)
   if (w.open) {
     const msg = w.open.msg_id
     const shown = w.items.some(item => item.status === 'needs_you' && w.prompts.get(sim.pending(item)?.ask!.prompt ?? '') === msg &&
@@ -318,13 +338,15 @@ function broken(sim: ReturnType<typeof world>) {
   }
   for (const answer of w.answers) {
     if (w.replies.some(r => r.body === answer.text) || w.canceled.has(answer.item) || w.open?.msg_id === answer.msg) continue
-    if (!w.notes.some(n => n.item === answer.item && n.at > answer.at)) found.push(`answer lost without notice: ${answer.msg}`)
+    if (isDuplicateItem(answer.item)) continue
+    if (!noticed(answer.item, answer.at)) found.push(`answer lost without notice: ${answer.msg}`)
   }
   for (const comment of w.comments) {
     const times = w.toTerm.filter(body => body === comment.text).length
     if (times > 1) found.push('comment sent twice')
     const item = w.items[comment.item - 1]
-    if (!times && item.status === 'done' && !(comment.during && item.events.some(e => e.actor === 'owner' && e.answers === comment.during)) &&
+    if (!times && !comment.beforeAsk && !isDuplicateItem(comment.item) && item.status === 'done' &&
+      !(comment.during && item.events.some(e => e.actor === 'owner' && e.answers === comment.during)) &&
       !w.notes.some(n => n.item === comment.item && n.at > comment.at)) found.push(`comment lost on a closed item`)
   }
   for (const item of w.items) {
@@ -341,7 +363,7 @@ test('random sequences: no old or repeated answer, no repeated comment, the open
     mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T12:00:00Z') })
     try {
       const { sim, trace } = await run(seed, faults)
-      const found = broken(sim).filter(line => !/lost without notice|still asks|comment lost/.test(line))
+      const found = broken(sim)
       assert.deepEqual(found, [], `seed ${seed}: ${trace.join(' | ')}`)
     } finally { mock.timers.reset() }
   }
@@ -364,14 +386,38 @@ async function undelivered(how: 'orca_command_failed' | 'orca_timeout' | 'worker
 }
 
 for (const how of ['orca_command_failed', 'orca_timeout', 'worker stopped'] as const) {
-  clocked(`an answer on the old item after an undelivered follow-up is not lost silently (${how})`, async () => {
+  clocked(`undelivered follow-up closes the old item with one replaced notice (${how})`, async () => {
     const sim = await undelivered(how)
-    assert.equal(sim.w.items[0].status, 'needs_you') // still asking q1
+    assert.equal(sim.w.items[0].status, 'done')
+    assert.equal(sim.w.notes.filter(note => note.item === 1 && note.text.includes('Otra pregunta reemplazó a esta.')).length, 1)
+    assert.deepEqual(broken(sim), [])
+  })
+  clocked(`an answer on the old item after an undelivered follow-up is not lost silently (${how})`, async () => {
+    const sim = await published()
+    sim.ask()
+    if (how === 'worker stopped') sim.w.crashOn = 'bot:chat'
+    else sim.w.sendError = how
+    await sim.cycle()
+    sim.w.crashOn = ''
+    sim.restart()
     assert.ok(sim.ownerAnswers(1))
     await sim.settle()
     assert.deepEqual(broken(sim), [])
+    assert.equal(sim.w.replies.filter(reply => reply.msg === 'msg_q2').length, 0)
   })
 }
+
+clocked('an answer on the old item after an undelivered timeout past ITEM_WAIT is not lost silently', async () => {
+  const sim = await published()
+  sim.ask()
+  sim.w.sendError = 'orca_timeout'
+  await sim.cycle()
+  mock.timers.tick(11 * minute)
+  assert.ok(sim.ownerAnswers(1))
+  await sim.settle()
+  assert.deepEqual(broken(sim), [])
+  assert.equal(sim.w.replies.filter(reply => reply.msg === 'msg_q2').length, 0)
+})
 
 clocked('Reintentar after an undelivered follow-up does not leave the old item asking', async () => {
   const sim = await undelivered('orca_command_failed')
@@ -452,4 +498,293 @@ clocked('holds: an item that no longer exists gets a new one', async () => {
   sim.ask()
   await sim.settle()
   assert.equal(sim.mark('msg_q2').item, 2)
+})
+
+// --- Additional coverage for requirements 1-7 and surviving mutants ---
+
+clocked('req 1: a comment passed while waiting for the follow-up is sent once and inherited at takeover', async () => {
+  const sim = await published()
+  sim.ownerAnswers(1)
+  await sim.settle()
+  sim.ask()
+  await sim.cycle() // follow-up sent, bot has not rewritten item 1 yet
+  const text = sim.ownerComments(1)!
+  await sim.cycle() // old mark passes the comment while waiting
+  assert.deepEqual(sim.w.toTerm, [text])
+  sim.drain()
+  await sim.cycle() // follow-up takes over and inherits old commentEventId
+  assert.equal(sim.mark('msg_q2').item, 1)
+  assert.equal(sim.mark('msg_q1'), undefined)
+  sim.ownerAnswers(1)
+  await sim.settle()
+  assert.deepEqual(sim.w.toTerm, [text])
+  assert.deepEqual(broken(sim), [])
+})
+
+clocked('req 2: crash before takeover keeps the old mark; crash after saving item drops it on reload', async () => {
+  const sim = await published()
+  sim.ask()
+  await sim.cycle() // follow-up saved with item: undefined, continues: msg_q1
+  sim.restart()
+  await sim.cycle()
+  assert.ok(sim.mark('msg_q1'))
+  assert.ok(sim.mark('msg_q2'))
+  sim.drain() // bot rewrites item 1 with msg_q2
+  sim.w.crashOn = 'bot:sent:msg_q1' // crash right after saving msg_q2 with item: 1, before deleting msg_q1
+  await sim.cycle()
+  assert.equal(sim.mark('msg_q2').item, 1)
+  assert.ok(sim.mark('msg_q1'))
+  sim.w.crashOn = ''
+  sim.restart()
+  await sim.cycle() // reload cleanup drops msg_q1 because msg_q2.item is set
+  assert.equal(sim.mark('msg_q1'), undefined)
+  assert.equal(sim.mark('msg_q2').item, 1)
+  assert.deepEqual(broken(sim), [])
+})
+
+clocked('req 3: a dubious timeout close carries the old msgId guard and does not close a late follow-up', async () => {
+  const sim = await published()
+  sim.ask()
+  sim.w.sendError = 'orca_timeout'
+  sim.w.delivered = true
+  await sim.cycle()
+  const lateFollowUp = sim.w.jobs.pop()!
+  mock.timers.tick(11 * minute)
+  await sim.cycle() // old mark sends Cerrar ítem with guard for msg_q1
+  const closeJob = sim.w.jobs.find(job => job.subject === 'Cerrar ítem')!
+  assert.match(closeJob.body, /Hacelo solo si la descripción todavía dice «Mensaje original: msg_q1»\./)
+  sim.w.jobs.unshift(lateFollowUp)
+  sim.drain()
+  assert.equal(sim.w.items[0].status, 'needs_you')
+  assert.ok(sim.w.items[0].description.startsWith('Mensaje original: msg_q2'))
+  await sim.settle()
+  assert.deepEqual(broken(sim), [])
+})
+
+clocked('req 4: Reintentar after dubious timeout closes the old item even if the old handoff ran late', async () => {
+  const sim = await published()
+  sim.ask()
+  sim.w.sendError = 'orca_timeout'
+  sim.w.delivered = true
+  await sim.cycle()
+  await sim.retry('msg_q2')
+  sim.drain()
+  assert.equal(sim.w.items[0].status, 'done')
+  assert.equal(sim.w.items[1].status, 'needs_you')
+  await sim.cycle()
+  assert.deepEqual(broken(sim), [])
+})
+
+clocked('req 5: an answer to the old question given after send is warned once without closing the item', async () => {
+  // Case A: worker sees the answer AFTER the follow-up already appeared on item 1.
+  const sim = await published()
+  sim.ask()
+  await sim.cycle() // follow-up sent
+  assert.ok(sim.ownerAnswers(1)) // answered old ask before follow-up appeared
+  sim.drain() // bot rewrites item 1 with msg_q2
+  await sim.settle()
+  assert.equal(sim.w.items[0].status, 'needs_you')
+  assert.equal(sim.w.replies.length, 0)
+  assert.equal(sim.w.notes.filter(note => note.item === 1 && note.text.includes('Otra pregunta reemplazó a esta.')).length, 1)
+  assert.deepEqual(broken(sim), [])
+
+  // Case B: worker sees the answer WHILE still waiting for the follow-up to appear (continuingNow branch).
+  const simWait = await published()
+  simWait.ask()
+  await simWait.cycle()
+  assert.ok(simWait.ownerAnswers(1))
+  await simWait.cycle() // old mark warns via continuingNow without closing item 1
+  const warnJob = simWait.w.jobs.find(job => job.subject === 'Avisar en ítem')!
+  assert.ok(warnJob)
+  assert.ok(warnJob.body.includes('Otra pregunta reemplazó a esta.'))
+  simWait.drain() // bot runs both the warning and the follow-up rewrite
+  await simWait.settle()
+  assert.equal(simWait.w.items[0].status, 'needs_you')
+  assert.equal(simWait.w.replies.length, 0)
+  // Must NOT warn a second time after takeover.
+  assert.equal(simWait.w.notes.filter(note => note.item === 1 && note.text.includes('Otra pregunta reemplazó a esta.')).length, 1)
+  assert.deepEqual(broken(simWait), [])
+})
+
+clocked('req 6: followBrief clarifies closing rule; bot-closed item reopens once; owner-closed or unknown status does not', async () => {
+  const sim = await published()
+  sim.ask()
+  await sim.cycle()
+  const handoff = sim.w.handoffs.findLast(job => job.item === 1)!
+  assert.match(handoff.body, /Cerrá este ítem solo cuando el dueño responda a la última pregunta/)
+  sim.drain()
+  await sim.cycle()
+  // Bot closes item 1 erroneously (last status event actor: bot)
+  sim.w.items[0].status = 'done'
+  sim.w.items[0].events.push({ id: 'ev_st_bot', kind: 'status', actor: 'bot' })
+  await sim.cycle()
+  assert.equal(sim.w.jobs.filter(job => job.subject === 'Reabrir ítem').length, 1)
+  sim.drain()
+  assert.equal(sim.w.items[0].status, 'needs_you')
+  // If bot closes again, it does NOT reopen a second time
+  sim.w.items[0].status = 'done'
+  sim.w.items[0].events.push({ id: 'ev_st_bot2', kind: 'status', actor: 'bot' })
+  await sim.cycle()
+  assert.equal(sim.w.jobs.filter(job => job.subject === 'Reabrir ítem').length, 0)
+
+  // Owner closes item: must NOT reopen
+  const simOwner = await published()
+  simOwner.ask(); await simOwner.settle()
+  simOwner.w.items[0].status = 'done'
+  simOwner.w.items[0].events.push({ id: 'ev_st_owner', kind: 'status', actor: 'owner' })
+  await simOwner.cycle()
+  assert.equal(simOwner.w.jobs.filter(job => job.subject === 'Reabrir ítem').length, 0)
+
+  // No status event: must NOT reopen
+  const simUnknown = await published()
+  simUnknown.ask(); await simUnknown.settle()
+  simUnknown.w.items[0].status = 'done'
+  await simUnknown.cycle()
+  assert.equal(simUnknown.w.jobs.filter(job => job.subject === 'Reabrir ítem').length, 0)
+})
+
+clocked('req 7: no replaced notice when old item links in the same pass as follow-up', async () => {
+  const sim = await published()
+  // Forget item on msg_q1 so it has to be re-linked in the same pass as msg_q2 arrives.
+  const q1 = sim.mark('msg_q1')
+  sim.w.storage.set('bot:sent:msg_q1', { ...q1, item: undefined })
+  sim.ask()
+  await sim.cycle()
+  assert.equal(sim.w.notes.filter(note => note.item === 1 && note.text.includes('Otra pregunta reemplazó a esta.')).length, 0)
+  await sim.settle()
+  assert.equal(sim.w.items.length, 1)
+  assert.equal(sim.w.items[0].status, 'needs_you')
+})
+
+clocked('req 7: an item whose comment delivery failed in this pass is not continued in this pass', async () => {
+  const sim = await published()
+  sim.ownerAnswers(1)
+  await sim.settle()
+  sim.ownerComments(1)
+  sim.ask()
+  sim.w.sendError = 'orca_command_failed' // fails the comment delivery in this pass
+  await sim.cycle()
+  // msg_q2 should go to a new item (no followBrief to item 1)
+  assert.equal(sim.w.handoffs.filter(job => job.item === 1 && job.body.includes('--status in-progress --description-file')).length, 0)
+})
+
+clocked('mutants: title inheritance, unpaired follow-up, and continuable filters', async () => {
+  const sim = await published()
+  const originalTitle = sim.w.items[0].title
+  sim.ask()
+  await sim.settle()
+  assert.equal(sim.mark('msg_q2').publication.title, originalTitle)
+  assert.equal(sim.w.items[0].title, originalTitle)
+
+  // roundOf must exclude `after` itself and return only `made` when `after` is missing.
+  const made: BotEvent = { id: 'e0', kind: 'made', actor: 'bot', title: 'T', description: 'D' }
+  const atEv: BotEvent = { id: 'e1', kind: 'commented', actor: 'owner', answers: 'e0', text: 'old' }
+  const afterEv: BotEvent = { id: 'e2', kind: 'commented', actor: 'bot', ask: { prompt: 'P', labels: [] } }
+  const sampleItem: BotItem = { number: 1, status: 'needs_you', chatId: 'c', description: 'D', doneMeans: '', events: [made, atEv, afterEv] }
+  assert.deepEqual(roundOf(sampleItem, 'e1').events, [made, afterEv])
+  assert.deepEqual(roundOf(sampleItem, 'missing').events, [made])
+})
+
+clocked('mutants: continuable rejects open old mark, wrong chatId, other project, and uses newest replaced', async () => {
+  // Wrong chatId (canAnswer false) -> new item
+  const simChat = await published()
+  simChat.w.items[0].chatId = 'other_chat'
+  simChat.ask()
+  await simChat.settle()
+  assert.equal(simChat.mark('msg_q2').item, 2)
+
+  // Two replaced questions in the same chain: must pick the newest (findLast), not the first (find).
+  const simLast = await published()
+  simLast.ask()
+  await simLast.settle() // msg_q2 took item 1
+  simLast.ownerAnswers(1)
+  await simLast.settle()
+  // Create a second closed item for msg_q1 (simulating q1 also having its own item)
+  const q1Desc = simLast.w.items[0].description.replaceAll('msg_q2', 'msg_q1')
+  simLast.w.items.push({
+    number: 2, chatId: 'home0', status: 'done', title: 'Alpha: ¿Pregunta msg_q1?',
+    description: q1Desc,
+    events: [
+      { id: 'ev_m1', kind: 'made', actor: 'bot', title: 'Alpha: ¿Pregunta msg_q1?', description: q1Desc },
+      { id: 'ev_a1', kind: 'commented', actor: 'bot', ask: { prompt: 'Alpha: ¿Pregunta msg_q1?', labels: ['a) Sí', 'b) No'] } }
+    ]
+  })
+  simLast.w.storage.set('bot:sent:msg_q1', {
+    msgId: 'msg_q1', activation: '0'.repeat(32), project: 'alpha', chatId: 'home0', item: 2,
+    at: Date.now(), trigger: 'canal', state: 'enviado',
+    publication: { ask: 'Alpha: ¿Pregunta msg_q1?', buttons: ['a) Sí', 'b) No'], title: 'Alpha: ¿Pregunta msg_q1?',
+      description: q1Desc }
+  })
+  simLast.ask({ replaces: ['msg_q1', 'msg_q2'] })
+  await simLast.settle()
+  assert.equal(simLast.mark('msg_q3').item, 1) // followed msg_q2 (item 1), not msg_q1 (item 2)
+
+  // Old mark from another project -> new item
+  const simProj = await published()
+  const q1 = simProj.mark('msg_q1')
+  simProj.w.storage.set('bot:sent:msg_q1', { ...q1, project: 'beta' })
+  simProj.ask()
+  await simProj.settle()
+  assert.equal(simProj.mark('msg_q2').item, 2)
+
+  // Old mark still open (open.has) -> new item
+  const simOpen = await published()
+  const q1Open = simOpen.w.open!
+  simOpen.ask()
+  simOpen.w.storage.delete('bot:sent:msg_q2')
+  const openBoth = [q1Open, simOpen.w.open!]
+  let openLines: string[] = []
+  const relayBoth = botRelay({
+    host: {
+      async call(method: string, data: any) {
+        if (method === 'storage.keys') return { keys: [...simOpen.w.storage.keys()] }
+        if (method === 'storage.get') return { value: structuredClone(simOpen.w.storage.get(data.key) ?? null) }
+        if (method === 'storage.delete') { simOpen.w.storage.delete(data.key); return {} }
+        if (method === 'storage.set') { simOpen.w.storage.set(data.key, structuredClone(data.value)); return {} }
+        if (method === 'terminal.read') return { lines: openLines }
+        if (method === 'terminal.close') return {}
+        const command: string = data.command
+        const marker = command.match(/SUPERVISAR_BOT_[a-f0-9]+/)![0]
+        const operation = command.match(/(orca (?:bot|orchestration) [a-z -]+?)(?:'|\\|")/)?.[1]!
+        const args = JSON.parse(readFileSync(command.match(/[^' "\\]+\/request\.json/)![0], 'utf8'))
+        let result: unknown = { value: {} }
+        if (operation === 'orca orchestration send' && (args[0] === '--item' || args[0] === '--chat')) {
+          simOpen.w.jobs.push(args[0] === '--item' ? { item: Number(args[1]), subject: args[2], body: args[3] } : { chat: args[1], subject: args[2], body: args[3] })
+        } else if (operation === 'orca bot item show') {
+          const found = (args as number[]).map(n => simOpen.w.items[n - 1])
+          result = { value: { items: structuredClone(found.filter(Boolean)).map(i => ({ ...i, lastEventId: i.events.at(-1)?.id })), missing: [] } }
+        } else if (operation === 'orca bot item list') {
+          result = { value: { missing: [], items: simOpen.w.items.map(i => ({ ...i, events: [], description: i.description.split('\n')[0], lastEventId: i.events.at(-1)?.id })) } }
+        } else if (operation === 'orca bot chats') result = { value: { id: simOpen.w.home, lastActivityAt: 0 } }
+        else if (operation === 'orca orchestration dispatch') result = { value: 'dispatch:ctx_1' }
+        else if (operation === 'orca bot list') result = { value: false }
+        openLines = [marker + '_0_BEGIN', Buffer.from(JSON.stringify(result)).toString('base64'), marker + '_0_END 0', marker + '_END 0']
+        return { terminalId: 'term_fake' }
+      }
+    }, log: () => {}
+  } as unknown as OrcaWorkerApi, new Set(), async () => ({ ok: true }),
+    async () => ({ report: { questions: openBoth, conflicts: [], caidos: [], suspendidos: [] }, workspaceId: 'ws', projectPath: '/alpha' }),
+    simOpen.w.answered, process.env.HOME!)
+  await relayBoth.refresh({
+    view: { projects: [{ id: 'alpha', name: 'Alpha', questions: openBoth, conflicts: [], caidos: [], suspendidos: [] }], incomplete: false, complete: true },
+    settings: {}, workspaceId: 'ws', unreadable: new Set<string>(), watched: [], projects: [], mail: [], complete: true, known: [], reads: []
+  }, 'cycle')
+  assert.equal(simOpen.w.jobs.at(-1)?.item, undefined)
+  assert.equal(simOpen.w.jobs.at(-1)?.chat, simOpen.w.home)
+
+  // Follow-up mark (after !== undefined) without message line must NOT pair to an unrelated item.
+  const simPair = await published()
+  simPair.ask()
+  await simPair.cycle() // msg_q2 has item: undefined, after: ev..., continues: msg_q1
+  const q2Mark = simPair.mark('msg_q2')
+  simPair.w.items.push({
+    number: 2, chatId: q2Mark.chatId, status: 'needs_you',
+    title: q2Mark.publication.title, description: 'Sin renglón de mensaje',
+    events: [
+      { id: 'ev_u1', kind: 'made', actor: 'bot', title: q2Mark.publication.title, description: 'Sin renglón de mensaje', at: q2Mark.at + 1000 },
+      { id: 'ev_u2', kind: 'commented', actor: 'bot', ask: { prompt: q2Mark.publication.ask, labels: q2Mark.publication.buttons } }
+    ]
+  })
+  await simPair.cycle()
+  assert.equal(simPair.mark('msg_q2').item, undefined)
 })

@@ -1221,7 +1221,8 @@ export function noteBotItem(
     brief = limit + ' Comentá una sola vez este texto literal sin cambiar el estado: ' + note.text
   } else {
     subject = 'Cerrar ítem'
-    brief = limit + ' Cerralo con `' + set + " --status done --comment '" + note.text + "'`. Si ya está cerrado, no lo reabras."
+    const onlyIf = note.msgId ? ` Hacelo solo si la descripción todavía dice «Mensaje original: ${note.msgId}».` : ''
+    brief = limit + ' Cerralo con `' + set + " --status done --comment '" + note.text + "'`. Si ya está cerrado, no lo reabras." + onlyIf
   }
   return handoffToBot(orca, workspaceId, own, bot, '--item', String(item), subject, brief)
 }
