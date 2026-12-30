@@ -338,6 +338,16 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       }
     }
     const pendingSend = (msgId: string) => transient.set(msgId, { msgId, state: 'envio_sin_confirmar' })
+    const trackMail = async <T>(sending: Promise<T>): Promise<T> => {
+      try {
+        const result = await sending
+        mailedThisPass = true
+        return result
+      } catch (cause) {
+        if (!notDelivered(cause, issue(cause, ''))) mailedThisPass = true
+        throw cause
+      }
+    }
     const drop = async (msgId: string) => {
       operation = 'storage.delete'
       await remove(prefix + msgId)
@@ -546,10 +556,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
         const [first = UNNAMED, ...others] = asked.map(mark =>
           open.get(mark.msgId)?.question.orchestrator ?? mark.orchestrator ?? UNNAMED)
-        mailedThisPass = true
         let noteFailure: ReturnType<typeof issue> | undefined
         try {
-          await noteBotItem(...args, item, { action: 'avisar', text: noteText(code, first, ...others) })
+          await trackMail(noteBotItem(...args, item, { action: 'avisar', text: noteText(code, first, ...others) }))
         } catch (cause) {
           noteFailure = issue(cause, 'avisar al ítem')
           failure ??= noteFailure
@@ -781,10 +790,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             : { action: note === 'sin_confirmar' ? 'avisar' : 'cerrar', text }
           const previous = mark
           await save(mark = { ...mark, noted: reopen ? 'reabrir' : true })
-          mailedThisPass = true
           let noteFailure: ReturnType<typeof issue> | undefined
           try {
-            await noteBotItem(...args, item.number, notice)
+            await trackMail(noteBotItem(...args, item.number, notice))
           } catch (cause) {
             noteFailure = issue(cause, 'avisar al ítem')
             failure ??= noteFailure
@@ -810,9 +818,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             linkFailure = issue(cause, 'enlazar pestaña')
           }
           if (link !== undefined) {
-            mailedThisPass = true
             try {
-              await linkBotItem(...args, item.number, link)
+              await trackMail(linkBotItem(...args, item.number, link))
             } catch (cause) {
               linkFailure = issue(cause, 'enlazar pestaña')
             }
@@ -835,11 +842,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             await save(mark = { ...mark, commentAt: now, commentEventId: baseline })
           }
           if (mark.commentState === 'enviando') {
-            mailedThisPass = true
             let noteFailure: ReturnType<typeof issue> | undefined
             let noteRejected = false
             try {
-              await noteBotItem(...args, item.number, { action: 'avisar', text: noteText('comentario_sin_confirmar', commentAsker) })
+              await trackMail(noteBotItem(...args, item.number, { action: 'avisar', text: noteText('comentario_sin_confirmar', commentAsker) }))
             } catch (cause) {
               noteFailure = issue(cause, 'avisar al ítem')
               noteRejected = notDelivered(cause, noteFailure)
@@ -904,12 +910,11 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
                 const unconfirmed = !!sendFailure && !notDelivered(sendCause, sendFailure)
                 // An unconfirmed send stays 'enviando' until its notice is out: the next cycle repeats only the notice.
                 await save(mark = { ...mark, commentEventId: comment.id, commentState: unconfirmed ? 'enviando' : undefined })
-                mailedThisPass = true
                 let noteFailure: ReturnType<typeof issue> | undefined
                 try {
                   const noticeReason = unconfirmed ? 'comentario_sin_confirmar'
                     : sendFailure ? 'comentario_rechazado' : 'comentario_sin_pestana'
-                  await noteBotItem(...args, item.number, { action: 'avisar', text: noteText(noticeReason, commentAsker) })
+                  await trackMail(noteBotItem(...args, item.number, { action: 'avisar', text: noteText(noticeReason, commentAsker) }))
                 } catch (cause) {
                   noteFailure = issue(cause, 'avisar al ítem')
                   failure ??= noteFailure
@@ -1084,10 +1089,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           await save(mark)
           chat = { id: home.id, count: (chat?.count ?? 0) + 1 }
           await set('bot:chat', chat)
-          mailedThisPass = true
           let sendFailure: ReturnType<typeof issue> | undefined
           try {
-            await sendToBot(...args, msgId, body, home.id)
+            await trackMail(sendToBot(...args, msgId, body, home.id))
           } catch (cause) {
             sendFailure = issue(cause, 'orca orchestration send')
             failure ??= sendFailure

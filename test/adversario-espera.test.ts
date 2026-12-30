@@ -46,10 +46,7 @@ data = json.loads(pathlib.Path("response").read_text())
 result = data["result"]
 if "--after" in args:
     result = {"events": []}
-out = dict(ok=data["ok"], result=result)
-if "error" in data:
-    out["error"] = data["error"]
-print(json.dumps(out))
+print(json.dumps(dict(ok=data["ok"], result=result)))
 `, { mode: 0o755 })
   const storage: Record<string, JsonValue> = { 'bot:chat': full }
   const calls: string[] = []
@@ -109,14 +106,7 @@ print(json.dumps(out))
         } else if (command.includes('orca bot item list')) {
           result = { items: env.items }
         } else if (command.includes('orca bot item show')) {
-          const item = env.items.find(row => row.number === args[0])
-          if (!item) {
-            writeFileSync(join(root, 'response'), JSON.stringify({ ok: false, result: {}, error: { code: 'not_found' } }))
-            lines = execFileSync('/usr/bin/sh', ['-c', command], {
-              cwd: root, env: { PATH: root, HOME: root }, encoding: 'utf8'
-            }).trimEnd().split('\n')
-            return { terminalId: 'term_fake' }
-          }
+          const item = env.items.find(row => row.number === args[0])!
           if (item.events) {
             result = { item, events: item.events }
           } else {
@@ -213,7 +203,7 @@ test('a notice in pass N holds the question as retenida; pass N+1 rotates and se
   }
 })
 
-test('a rejected notice in pass N still holds rotation until pass N+1', async () => {
+test('a rejected notice in pass N does not hold rotation', async () => {
   const origin = Date.now()
   mock.timers.enable({ apis: ['Date'], now: origin })
   try {
@@ -221,12 +211,26 @@ test('a rejected notice in pass N still holds rotation until pass N+1', async ()
     env.turn = { state: 'settled', at: origin - 1000 }
     env.notices.push('rejected')
     notice()
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    assert.deepEqual(calls, ['--item:9'])
-    // Remove item 9 so pass N+1 does not emit another notice; pass N's rejection must not hold pass N+1.
-    env.items = []
     assert.deepEqual(await cycle(), [rejectedNotice])
     assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+test('a notice rejected on every pass does not hold the question', async () => {
+  const origin = Date.now()
+  mock.timers.enable({ apis: ['Date'], now: origin })
+  try {
+    const { env, cycle, calls, notice } = fixture()
+    env.turn = { state: 'settled', at: origin - 1000 }
+    notice()
+    for (let pass = 0; pass < 2; pass++) {
+      env.notices.push('rejected')
+      const pending = await cycle()
+      assert.equal(pending.some(row => row.state === 'retenida'), false)
+    }
+    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh', '--item:9'])
   } finally {
     mock.timers.reset()
   }
@@ -347,23 +351,26 @@ for (const outcomes of [['timeout'], ['ok', 'rejected'], ['rejected']]) {
     env.notices.push(...outcomes)
     outcomes.forEach((_, i) => notice(9 + i))
     const pending = await cycle()
-    assert.deepEqual(calls, outcomes.map((_, i) => '--item:' + (9 + i)))
-    assert.equal(pending.some(row => row.state === 'retenida'), true)
+    const wait = outcomes.some(outcome => outcome !== 'rejected')
+    assert.deepEqual(calls, [...outcomes.map((_, i) => '--item:' + (9 + i)), ...(wait ? [] : ['restart', '--chat:fresh'])])
+    assert.equal(pending.some(row => row.state === 'retenida'), wait)
     assert.equal(env.lost.length, 0)
   })
 }
 
 const rejectedNotice = { msgId: 'msg_old9', state: 'rechazada', reason: 'fallo_envio' }
 
-for (const outcome of ['timeout', 'rejected'] as const) {
-  test('question 12 ' + outcome + ' followed by question 13 waits until next pass', async () => {
+for (const [outcome, rotated] of [['timeout', false], ['rejected', true]] as const) {
+  test('question 12 ' + outcome + ' followed by question 13: rotates=' + rotated, async () => {
     const { env, storage, cycle, calls } = fixture({ legacy: true })
     storage['bot:chat'] = { id: 'home', count: 11 }
     env.questions.push(previous)
     env.sends.push(outcome)
     const pending = await cycle()
-    assert.deepEqual(calls, ['--chat:home'])
-    assert.deepEqual(pending, [{ msgId: question.msg_id, state: 'envio_sin_confirmar' }, { msgId: previous.msg_id, state: 'retenida' }])
+    assert.deepEqual(calls, rotated ? ['--chat:home', 'restart', '--chat:fresh'] : ['--chat:home'])
+    assert.deepEqual(pending, rotated
+      ? [{ msgId: question.msg_id, state: 'envio_sin_confirmar' }]
+      : [{ msgId: question.msg_id, state: 'envio_sin_confirmar' }, { msgId: previous.msg_id, state: 'retenida' }])
   })
 }
 
