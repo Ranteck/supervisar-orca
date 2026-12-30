@@ -609,6 +609,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
 
       async function closePrevious(mark: Sent): Promise<Sent> {
         if (mark.pendingClose === undefined) return mark
+        // Unlike other notices, retry even after an uncertain send: a duplicate comment beats two items asking the same question.
         let closeFailure: ReturnType<typeof issue> | undefined
         try {
           await trackMail(noteBotItem(...args, mark.pendingClose, {
@@ -770,9 +771,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           item?.status !== 'canceled'
         const nextCommentAt = unwatch ? undefined : closed ? commentAtOnClose(mark, now) : mark.commentAt
         const nextCommentEventId = unwatch ? undefined : mark.commentEventId
-        const nextCommentState = unwatch ? undefined : mark.commentState
         const nextNoted = (linked && mark.item !== nextItem) || unwatch ? undefined : mark.noted
         const oldMark = linked && mark.continues ? marks.get(mark.continues) : undefined
+        const nextCommentState = oldMark?.commentState ?? (unwatch ? undefined : mark.commentState)
         const mergedCommentEventId = oldMark && oldMark.commentEventId !== undefined ? oldMark.commentEventId : nextCommentEventId
         const mergedRefused = oldMark?.refused?.length
           ? [...new Set([...(mark.refused ?? []), ...oldMark.refused])]

@@ -531,6 +531,34 @@ clocked('req 1: a comment passed while waiting for the follow-up is sent once an
   assert.deepEqual(broken(sim), [])
 })
 
+clocked('req 1: an unconfirmed comment survives takeover and is announced once on close', async () => {
+  const sim = await published()
+  sim.ownerAnswers(1)
+  await sim.settle()
+  sim.ask()
+  await sim.cycle()
+  const first = sim.ownerComments(1)!
+  await sim.cycle()
+  // Simulate a stop after delivery, before the worker could record confirmation.
+  sim.mark('msg_q1').commentState = 'enviando'
+  sim.drain()
+  sim.restart()
+  await sim.cycle()
+  assert.equal(sim.mark('msg_q1'), undefined)
+  assert.equal(sim.mark('msg_q2').item, 1)
+  assert.equal(sim.mark('msg_q2').commentAt, undefined)
+  sim.restart()
+  await sim.cycle()
+  const notices = () => sim.w.notes.filter(note => note.text.includes('No se sabe si tu comentario le llegó'))
+  assert.equal(notices().length, 0)
+  assert.ok(sim.ownerAnswers(1))
+  await sim.settle()
+  const next = sim.ownerComments(1)!
+  await sim.settle()
+  assert.equal(notices().length, 1)
+  assert.deepEqual(sim.w.toTerm, [first, next])
+})
+
 clocked('req 2: crash before takeover keeps the old mark; crash after saving item drops it on reload', async () => {
   const sim = await published()
   sim.ask()
