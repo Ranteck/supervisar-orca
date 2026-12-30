@@ -46,11 +46,15 @@ data = json.loads(pathlib.Path("response").read_text())
 result = data["result"]
 if "--after" in args:
     result = {"events": []}
-print(json.dumps(dict(ok=data["ok"], result=result)))
+out = dict(ok=data["ok"], result=result)
+if "error" in data:
+    out["error"] = data["error"]
+print(json.dumps(out))
 `, { mode: 0o755 })
   const storage: Record<string, JsonValue> = { 'bot:chat': full }
   const calls: string[] = []
   const logs: string[] = []
+  const storageOps: { method: string; key: string }[] = []
   const answered = new Set<string>()
   const env = {
     id: 'home', turn: idle as unknown, activity: Date.now(), reads: 0, paused: false,
@@ -68,9 +72,18 @@ print(json.dumps(dict(ok=data["ok"], result=result)))
   const host = {
     async call(method: string, data: { command: string; key: string; value: JsonValue }) {
       if (method === 'storage.keys') return { keys: Object.keys(storage) }
-      if (method === 'storage.get') return { value: storage[data.key] ?? null }
-      if (method === 'storage.set') storage[data.key] = structuredClone(data.value)
-      if (method === 'storage.delete') delete storage[data.key]
+      if (method === 'storage.get') {
+        storageOps.push({ method, key: data.key })
+        return { value: storage[data.key] ?? null }
+      }
+      if (method === 'storage.set') {
+        storageOps.push({ method, key: data.key })
+        storage[data.key] = structuredClone(data.value)
+      }
+      if (method === 'storage.delete') {
+        storageOps.push({ method, key: data.key })
+        delete storage[data.key]
+      }
       if (method === 'terminal.create') {
         const command = data.command
         const path = command.match(/[^' ]+\/request\.json/)![0]
@@ -96,7 +109,14 @@ print(json.dumps(dict(ok=data["ok"], result=result)))
         } else if (command.includes('orca bot item list')) {
           result = { items: env.items }
         } else if (command.includes('orca bot item show')) {
-          const item = env.items.find(row => row.number === args[0])!
+          const item = env.items.find(row => row.number === args[0])
+          if (!item) {
+            writeFileSync(join(root, 'response'), JSON.stringify({ ok: false, result: {}, error: { code: 'not_found' } }))
+            lines = execFileSync('/usr/bin/sh', ['-c', command], {
+              cwd: root, env: { PATH: root, HOME: root }, encoding: 'utf8'
+            }).trimEnd().split('\n')
+            return { terminalId: 'term_fake' }
+          }
           if (item.events) {
             result = { item, events: item.events }
           } else {
@@ -173,19 +193,69 @@ print(json.dumps(dict(ok=data["ok"], result=result)))
       complete: !incomplete && unreadable.size === 0, known: [], reads: [] }, 'cycle', retry)
     return relay.status().pending
   }
-  return { env, root, channel, calls, logs, storage, answered, activation1, writeActivation, setPanel, setLegacyBot, notice, cycle,
-    restartWorker: () => { relay = makeRelay() } }
+  return { env, root, channel, calls, logs, storage, storageOps, answered, activation1, writeActivation, setPanel, setLegacyBot, notice, cycle }
 }
 
-test('a notice stays unread on the next poll if the bot pauses before opening a turn', async () => {
-  const { env, cycle, calls, notice } = fixture({ legacy: true })
+test('a notice in pass N holds the question as retenida; pass N+1 rotates and sends even without a newer turn', async () => {
+  const origin = Date.now()
+  mock.timers.enable({ apis: ['Date'], now: origin })
+  try {
+    const { env, cycle, calls, notice } = fixture()
+    env.turn = { state: 'settled', at: origin - 1000 }
+    notice()
+    assert.deepEqual(await cycle(), [rejectedNotice, held])
+    assert.deepEqual(calls, ['--item:9'])
+    // Still settled with the exact same older turn timestamp: pass N+1 must rotate and send.
+    assert.deepEqual(await cycle(), [rejectedNotice])
+    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+test('a rejected notice in pass N still holds rotation until pass N+1', async () => {
+  const origin = Date.now()
+  mock.timers.enable({ apis: ['Date'], now: origin })
+  try {
+    const { env, cycle, calls, notice } = fixture()
+    env.turn = { state: 'settled', at: origin - 1000 }
+    env.notices.push('rejected')
+    notice()
+    assert.deepEqual(await cycle(), [rejectedNotice, held])
+    assert.deepEqual(calls, ['--item:9'])
+    // Remove item 9 so pass N+1 does not emit another notice; pass N's rejection must not hold pass N+1.
+    env.items = []
+    assert.deepEqual(await cycle(), [rejectedNotice])
+    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+test('bot:mail is never read, written, or deleted in storage', async () => {
+  const origin = Date.now()
+  mock.timers.enable({ apis: ['Date'], now: origin })
+  try {
+    const { env, storage, storageOps, cycle, notice } = fixture()
+    env.turn = { state: 'settled', at: origin - 1000 }
+    notice()
+    await cycle()
+    await cycle()
+    assert.equal(storage['bot:mail'], undefined)
+    assert.deepEqual(storageOps.filter(op => op.key === 'bot:mail'), [])
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+test('a manual restart ignores a notice sent in the same pass', async () => {
+  const { env, storage, cycle, calls, notice } = fixture()
+  storage['bot:restart'] = 'manual'
+  env.turn = busy
   notice()
-  assert.ok((await cycle()).some(row => row.state === 'retenida'))
-  assert.deepEqual(calls, ['--item:9'])
-  assert.equal(env.unread.length, 1)
-  env.paused = true
-  await cycle()
-  assert.equal(env.lost.length, 0)
+  assert.deepEqual(await cycle(), [rejectedNotice])
+  assert.equal(storage['bot:restart'], undefined)
+  assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
 })
 
 test('disabling the channel during the second read leaves the old Home alone', async () => {
@@ -253,16 +323,21 @@ test('only an automatic full Home waits for activity, including at the exact cut
 })
 
 for (const kind of ['comment', 'link']) {
-  test(kind + ' mail holds the batch until the bot has processed it', async () => {
-    const { cycle, calls, notice, env } = fixture({ legacy: true })
-    notice(9, kind)
-    assert.deepEqual(await cycle(), [held])
-    assert.deepEqual(calls, ['--item:9'])
-    assert.equal(env.unread.length, 1)
-    env.unread.length = 0
-    env.turn = { state: 'settled', at: Date.now() + 1 }
-    await cycle()
-    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
+  test(kind + ' mail holds only the current pass, then rotates even without a newer turn', async () => {
+    const origin = Date.now()
+    mock.timers.enable({ apis: ['Date'], now: origin })
+    try {
+      const { cycle, calls, notice, env } = fixture({ legacy: true })
+      env.turn = { state: 'settled', at: origin - 1000 }
+      notice(9, kind)
+      assert.deepEqual(await cycle(), [held])
+      assert.deepEqual(calls, ['--item:9'])
+      assert.equal(env.unread.length, 1)
+      await cycle()
+      assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
+    } finally {
+      mock.timers.reset()
+    }
   })
 }
 
@@ -272,81 +347,23 @@ for (const outcomes of [['timeout'], ['ok', 'rejected'], ['rejected']]) {
     env.notices.push(...outcomes)
     outcomes.forEach((_, i) => notice(9 + i))
     const pending = await cycle()
-    const wait = outcomes.some(outcome => outcome !== 'rejected')
-    assert.deepEqual(calls, [...outcomes.map((_, i) => '--item:' + (9 + i)), ...(wait ? [] : ['restart', '--chat:fresh'])])
-    assert.equal(pending.some(row => row.state === 'retenida'), wait)
+    assert.deepEqual(calls, outcomes.map((_, i) => '--item:' + (9 + i)))
+    assert.equal(pending.some(row => row.state === 'retenida'), true)
     assert.equal(env.lost.length, 0)
   })
 }
 
 const rejectedNotice = { msgId: 'msg_old9', state: 'rechazada', reason: 'fallo_envio' }
 
-test('a turn settled after the notice allows the automatic restart', async () => {
-  const origin = Date.now()
-  mock.timers.enable({ apis: ['Date'], now: origin })
-  try {
-    const { env, cycle, calls, notice } = fixture({ legacy: true })
-    env.turn = { state: 'settled', at: origin - 1000 }
-    notice()
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    assert.deepEqual(calls, ['--item:9'])
-    mock.timers.tick(10_000)
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    assert.deepEqual(calls, ['--item:9'])
-    env.turn = { state: 'settled', at: origin + 1 }
-    assert.deepEqual(await cycle(), [rejectedNotice])
-    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
-  } finally {
-    mock.timers.reset()
-  }
-})
-
-test('an unread notice stops holding the automatic restart at five minutes', async () => {
-  const origin = Date.now()
-  mock.timers.enable({ apis: ['Date'], now: origin })
-  try {
-    const { env, cycle, calls, notice } = fixture({ legacy: true })
-    env.turn = { state: 'settled', at: origin - 1000 }
-    notice()
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    mock.timers.tick(299_999)
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    assert.deepEqual(calls, ['--item:9'])
-    mock.timers.tick(1)
-    assert.deepEqual(await cycle(), [rejectedNotice])
-    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
-  } finally {
-    mock.timers.reset()
-  }
-})
-
-test('without lastTurn.at an unread notice holds only the same pass', async () => {
-  const origin = Date.now()
-  mock.timers.enable({ apis: ['Date'], now: origin })
-  try {
-    const { env, cycle, calls, notice } = fixture({ legacy: true })
-    env.turn = { state: 'settled' }
-    notice()
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    assert.deepEqual(calls, ['--item:9'])
-    assert.deepEqual(await cycle(), [rejectedNotice])
-    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
-  } finally {
-    mock.timers.reset()
-  }
-})
-
-for (const [outcome, rotated] of [['timeout', false], ['rejected', true]] as const) {
-  test('question 12 ' + outcome + ' followed by question 13: rotates=' + rotated, async () => {
+for (const outcome of ['timeout', 'rejected'] as const) {
+  test('question 12 ' + outcome + ' followed by question 13 waits until next pass', async () => {
     const { env, storage, cycle, calls } = fixture({ legacy: true })
     storage['bot:chat'] = { id: 'home', count: 11 }
     env.questions.push(previous)
     env.sends.push(outcome)
     const pending = await cycle()
-    assert.deepEqual(calls, rotated ? ['--chat:home', 'restart', '--chat:fresh'] : ['--chat:home'])
-    assert.deepEqual(pending, rotated
-      ? [{ msgId: question.msg_id, state: 'envio_sin_confirmar' }]
-      : [{ msgId: question.msg_id, state: 'envio_sin_confirmar' }, { msgId: previous.msg_id, state: 'retenida' }])
+    assert.deepEqual(calls, ['--chat:home'])
+    assert.deepEqual(pending, [{ msgId: question.msg_id, state: 'envio_sin_confirmar' }, { msgId: previous.msg_id, state: 'retenida' }])
   })
 }
 
@@ -395,68 +412,7 @@ test('a malformed turn on reread fails closed for the whole batch, then recovers
 
 // Second adversarial round: extended mutation-killing and combination tests.
 
-test('unconfirmed notice without lastTurn.at holds the same pass, then rotates on the next pass', async () => {
-  const { env, cycle, calls, notice } = fixture()
-  env.turn = { state: 'settled' }
-  env.notices.push('timeout')
-  notice()
-  assert.deepEqual(await cycle(), [rejectedNotice, held])
-  assert.deepEqual(calls, ['--item:9'])
-  assert.deepEqual(await cycle(), [rejectedNotice])
-  assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
-})
-
-test('a missing lastTurn.at clears lastMail so a later old lastTurn.at does not re-hold', async () => {
-  const origin = Date.now()
-  mock.timers.enable({ apis: ['Date'], now: origin })
-  try {
-    const { env, cycle, calls, notice } = fixture()
-    env.turn = { state: 'settled', at: origin - 1000 }
-    notice()
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    assert.deepEqual(calls, ['--item:9'])
-    // Pass 2 has no lastTurn.at on read 1 (clears lastMail), then busy on read 2 (defers restart).
-    env.reads = 0
-    env.beforeRead = n => { env.turn = n === 2 ? busy : { state: 'settled' } }
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    assert.deepEqual(calls, ['--item:9'])
-    // Pass 3 restores an older lastTurn.at: because Pass 2 cleared lastMail, it must rotate immediately.
-    env.beforeRead = () => {}
-    env.turn = { state: 'settled', at: origin - 1000 }
-    assert.deepEqual(await cycle(), [rejectedNotice])
-    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
-  } finally {
-    mock.timers.reset()
-  }
-})
-
-test('lastTurn.at equal to lastMail.at still holds; one ms later releases and clears lastMail', async () => {
-  const origin = Date.now()
-  mock.timers.enable({ apis: ['Date'], now: origin })
-  try {
-    const { env, cycle, calls, notice } = fixture()
-    env.turn = { state: 'settled', at: origin - 1000 }
-    notice()
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    env.turn = { state: 'settled', at: origin }
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    assert.deepEqual(calls, ['--item:9'])
-    // Release at origin + 1 on read 1 (clears lastMail), then busy with an old turn timestamp on read 2 (defers restart).
-    env.reads = 0
-    env.beforeRead = n => { env.turn = n === 2 ? { state: 'open', at: origin - 1000 } : { state: 'settled', at: origin + 1 } }
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    assert.deepEqual(calls, ['--item:9'])
-    // Regress lastTurn.at on Pass 3: lastMail must already be gone, so it rotates immediately.
-    env.beforeRead = () => {}
-    env.turn = { state: 'settled', at: origin - 1000 }
-    assert.deepEqual(await cycle(), [rejectedNotice])
-    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
-  } finally {
-    mock.timers.reset()
-  }
-})
-
-test('refuse notice for a cut item holds rotation until a turn after the notice', async () => {
+test('refuse notice for a cut item holds only the current pass', async () => {
   const origin = Date.now()
   mock.timers.enable({ apis: ['Date'], now: origin })
   try {
@@ -482,7 +438,6 @@ test('refuse notice for a cut item holds rotation until a turn after the notice'
     }
     assert.deepEqual(await cycle(), [{ msgId: 'msg_old9', state: 'envio_sin_confirmar' }, held])
     assert.deepEqual(calls, ['--item:9'])
-    env.turn = { state: 'settled', at: origin + 1 }
     assert.deepEqual(await cycle(), [{ msgId: 'msg_old9', state: 'envio_sin_confirmar' }])
     assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
   } finally {
@@ -490,7 +445,7 @@ test('refuse notice for a cut item holds rotation until a turn after the notice'
   }
 })
 
-test('comment_sin_pestana notice holds rotation until a turn after the notice', async () => {
+test('comment_sin_pestana notice holds only the current pass', async () => {
   const origin = Date.now()
   mock.timers.enable({ apis: ['Date'], now: origin })
   try {
@@ -500,8 +455,6 @@ test('comment_sin_pestana notice holds rotation until a turn after the notice', 
     notice(9, 'comment_no_tab')
     assert.deepEqual(await cycle(), [held])
     assert.deepEqual(calls, ['--item:9'])
-    assert.deepEqual(await cycle(), [held])
-    env.turn = { state: 'settled', at: origin + 1 }
     assert.deepEqual(await cycle(), [])
     assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
   } finally {
@@ -509,60 +462,18 @@ test('comment_sin_pestana notice holds rotation until a turn after the notice', 
   }
 })
 
-test('changing Home id clears lastMail so the new Home is not held for the old Home mail', async () => {
+test('mailedThisPass holds before rereading Home, avoiding extra chats calls', async () => {
   const origin = Date.now()
   mock.timers.enable({ apis: ['Date'], now: origin })
   try {
-    const { env, storage, cycle, calls, notice } = fixture()
-    env.turn = { state: 'settled', at: origin - 1000 }
-    notice()
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    assert.deepEqual(calls, ['--item:9'])
-    // New Home adopted with count=0, then filled to 12 with an old lastTurn.at: old mail must not hold it.
-    env.id = 'other_home'
-    storage['bot:chat'] = { id: 'other_home', count: 12 }
-    assert.deepEqual(await cycle(), [rejectedNotice])
-    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
-  } finally {
-    mock.timers.reset()
-  }
-})
-
-test('waitingForMail holds before rereading Home, avoiding extra chats calls', async () => {
-  const origin = Date.now()
-  mock.timers.enable({ apis: ['Date'], now: origin })
-  try {
-    const { env, cycle, notice } = fixture()
+    const { env, cycle, notice, calls } = fixture()
     env.turn = { state: 'settled', at: origin - 1000 }
     notice()
     await cycle()
     assert.equal(env.reads, 1)
+    assert.deepEqual(calls, ['--item:9'])
     await cycle()
-    assert.equal(env.reads, 2)
-  } finally {
-    mock.timers.reset()
-  }
-})
-
-test('manual restart clears lastMail even when the Home id does not change', async () => {
-  const origin = Date.now()
-  mock.timers.enable({ apis: ['Date'], now: origin })
-  try {
-    const { env, storage, cycle, calls, notice } = fixture()
-    env.turn = { state: 'settled', at: origin - 1000 }
-    env.restartNewId = 'home'
-    notice()
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    // Manual restart succeeds without changing the id; reject sendToBot so only restartHome can have cleared lastMail.
-    storage['bot:restart'] = 'manual'
-    env.sends.push('rejected')
-    await cycle()
-    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:home'])
-    // Fill the same Home back to 12 and send another question: pre-restart mail must not hold it.
-    env.questions = [env.questions.find(q => q.msg_id === 'msg_old9')!, question, { ...question, msg_id: 'msg_after' }]
-    storage['bot:chat'] = full
-    assert.deepEqual(await cycle(), [rejectedNotice, { msgId: question.msg_id, state: 'envio_sin_confirmar' }])
-    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:home', 'restart', '--chat:home'])
+    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
   } finally {
     mock.timers.reset()
   }
@@ -614,11 +525,11 @@ test('partial read does not carry over non-retenida transient state like sin_cha
   assert.deepEqual(await cycle(true), [])
 })
 
-test('botHome rejects non-int lastTurn.at and id "new"', async () => {
-  for (const badAt of [true, '999', 1.5]) {
+test('botHome rejects non-object lastTurn and id "new"', async () => {
+  for (const badTurn of [[], 'bad', 123, true]) {
     const { env, cycle, calls } = fixture()
     env.homeChatsOverride = [{ id: 'home', home: true, homeOf: 'owner', closed: false,
-      lastActivityAt: Date.now() - 60_000, lastTurn: { state: 'settled', at: badAt } }]
+      lastActivityAt: Date.now() - 60_000, lastTurn: badTurn }]
     assert.deepEqual(await cycle(), [{ msgId: question.msg_id, state: 'envio_sin_confirmar' }])
     assert.deepEqual(calls, [])
   }
@@ -630,7 +541,7 @@ test('botHome rejects non-int lastTurn.at and id "new"', async () => {
   assert.deepEqual(calls, [])
 })
 
-test('switching bot off and on preserves lastMail and clears retenida while off', async () => {
+test('switching bot off clears retenida and turning it back on rotates without preserving mail', async () => {
   const origin = Date.now()
   mock.timers.enable({ apis: ['Date'], now: origin })
   try {
@@ -641,73 +552,7 @@ test('switching bot off and on preserves lastMail and clears retenida while off'
     setPanel()
     assert.deepEqual(await cycle(), [])
     writeActivation('3'.repeat(32), 'si')
-    assert.deepEqual(await cycle(), [held])
-    assert.deepEqual(calls, ['--item:9'])
-    env.turn = { state: 'settled', at: origin + 1 }
     assert.deepEqual(await cycle(), [])
-    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
-  } finally {
-    mock.timers.reset()
-  }
-})
-
-test('ok followed by rejected notice still protects rotation on the next pass', async () => {
-  const origin = Date.now()
-  mock.timers.enable({ apis: ['Date'], now: origin })
-  try {
-    const { env, cycle, calls, notice } = fixture()
-    env.turn = { state: 'settled', at: origin - 1000 }
-    env.notices.push('ok', 'rejected')
-    notice(9)
-    notice(10)
-    await cycle()
-    assert.deepEqual(calls, ['--item:9', '--item:10'])
-    mock.timers.tick(10_000)
-    // Pass 2 retries rejected notice 10, and notice 9 (confirmed on Pass 1) still holds rotation.
-    env.notices.push('rejected')
-    assert.ok((await cycle()).some(row => row.state === 'retenida'))
-    assert.deepEqual(calls, ['--item:9', '--item:10', '--item:10'])
-    env.turn = { state: 'settled', at: origin + 1 }
-    env.notices.push('rejected')
-    await cycle()
-    assert.deepEqual(calls, ['--item:9', '--item:10', '--item:10', '--item:10', 'restart', '--chat:fresh'])
-  } finally {
-    mock.timers.reset()
-  }
-})
-
-test('a legacy bot pass without new questions still guards the unread notice when the next question arrives', async () => {
-  const origin = Date.now()
-  mock.timers.enable({ apis: ['Date'], now: origin })
-  try {
-    const { env, cycle, calls, notice } = fixture({ legacy: true })
-    env.turn = { state: 'settled', at: origin - 1000 }
-    env.questions = []
-    notice()
-    await cycle()
-    assert.deepEqual(calls, ['--item:9'])
-    // Question arrives on the next pass: lastMail had chatId=undefined, so it must still guard Home.
-    env.questions.push(question)
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    assert.deepEqual(calls, ['--item:9'])
-    env.turn = { state: 'settled', at: origin + 1 }
-    assert.deepEqual(await cycle(), [rejectedNotice])
-    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
-  } finally {
-    mock.timers.reset()
-  }
-})
-
-test('dropping lastTurn.at after it was set releases on the next pass per rule', async () => {
-  const origin = Date.now()
-  mock.timers.enable({ apis: ['Date'], now: origin })
-  try {
-    const { env, cycle, calls, notice } = fixture()
-    env.turn = { state: 'settled', at: origin - 1000 }
-    notice()
-    assert.deepEqual(await cycle(), [rejectedNotice, held])
-    env.turn = { state: 'settled' }
-    assert.deepEqual(await cycle(), [rejectedNotice])
     assert.deepEqual(calls, ['--item:9', 'restart', '--chat:fresh'])
   } finally {
     mock.timers.reset()
@@ -724,7 +569,7 @@ test('retenida clears without duplicate send when an item for the question appea
   assert.deepEqual(calls, [])
 })
 
-test('a failed manual restart on the same Home keeps manual restart and lastMail and sends the question once', async () => {
+test('a failed manual restart on the same Home keeps manual restart and ignores mail mark', async () => {
   const origin = Date.now()
   mock.timers.enable({ apis: ['Date'], now: origin })
   try {
@@ -737,50 +582,13 @@ test('a failed manual restart on the same Home keeps manual restart and lastMail
     await cycle()
     assert.equal(storage['bot:restart'], 'manual')
     assert.deepEqual(calls, ['--item:9', 'restart', '--chat:home'])
-    // Question 13 arrives while Home has count=13 and pre-failure mail is still unread: it must still wait.
-    env.questions = [{ ...question, msg_id: 'msg_q13' }]
+    // Advance past ITEM_WAIT so msg_alpha sent in pass 2 is not still awaiting its item.
+    mock.timers.tick(11 * 60_000)
+    env.questions = [env.questions.find(q => q.msg_id === 'msg_old9')!, { ...question, msg_id: 'msg_q13' }]
     env.restartOutcome = 'ok'
     storage['bot:restart'] = 'count'
-    assert.ok((await cycle()).some(row => row.msgId === 'msg_q13' && row.state === 'retenida'))
-  } finally {
-    mock.timers.reset()
-  }
-})
-
-test('an open turn with stale lastActivityAt and newer lastTurn.at keeps unread mail before 5 minutes', async () => {
-  const origin = 600_000
-  mock.timers.enable({ apis: ['Date'], now: origin })
-  try {
-    const { env, calls, notice, cycle } = fixture()
-    env.activity = 0
-    env.turn = { state: 'open', at: origin - 1000 }
-    notice()
-    await cycle()
-    assert.equal(env.unread.length, 1)
-    mock.timers.tick(10_000)
-    env.turn = { state: 'open', at: origin + 1000 }
-    await cycle()
-    assert.equal(env.lost.length, 0, 'unread notice must not be discarded while the turn is still open')
-    assert.deepEqual(calls, ['--item:9'])
-  } finally {
-    mock.timers.reset()
-  }
-})
-
-test('restarting the worker between passes preserves unread mail before 5 minutes', async () => {
-  const origin = Date.now()
-  mock.timers.enable({ apis: ['Date'], now: origin })
-  try {
-    const { env, calls, notice, cycle, restartWorker } = fixture()
-    env.turn = { state: 'settled', at: origin - 1000 }
-    notice()
-    await cycle()
-    assert.equal(env.unread.length, 1)
-    restartWorker()
-    mock.timers.tick(20_000)
-    await cycle()
-    assert.equal(env.lost.length, 0, 'unread notice must survive a worker restart before 5 minutes')
-    assert.deepEqual(calls, ['--item:9'])
+    assert.deepEqual(await cycle(), [rejectedNotice])
+    assert.deepEqual(calls, ['--item:9', 'restart', '--chat:home', 'restart', '--chat:fresh'])
   } finally {
     mock.timers.reset()
   }

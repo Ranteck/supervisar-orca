@@ -83,27 +83,16 @@ function relayFixture() {
     } as Record<string, unknown>
   }
   let lines: string[] = []
-  const extraStorage = new Map<string, unknown>()
   const host = {
-    async call(method: string, data: { command: string; key: string; value: typeof env.mark }) {
-      if (method === 'storage.keys') return { keys: [key, ...extraStorage.keys()] }
-      if (method === 'storage.get') {
-        return { value: structuredClone(data.key === key ? env.mark : extraStorage.get(data.key) ?? null) }
-      }
+    async call(method: string, data: { command: string; value: typeof env.mark }) {
+      if (method === 'storage.keys') return { keys: [key] }
+      if (method === 'storage.get') return { value: structuredClone(env.mark) }
       if (method === 'storage.set') {
-        if (data.key !== key) {
-          extraStorage.set(data.key, structuredClone(data.value))
-          return {}
-        }
         env.mark = structuredClone(data.value)
         if (env.crash && env.mark.commentEventId === env.crash && env.mark.commentState === 'enviando') {
           env.crash = ''
           throw new Error('restart')
         }
-        return {}
-      }
-      if (method === 'storage.delete') {
-        extraStorage.delete(data.key)
         return {}
       }
       if (method === 'terminal.create') {

@@ -427,11 +427,8 @@ def perform(params):
                 and checked(chat["closed"], bool) is False):
             turn = None if chat.get("lastTurn") is None else checked(chat["lastTurn"], dict)
             row = dict(id=checked(chat["id"], str), lastActivityAt=checked(chat["lastActivityAt"], int))
-            if turn is not None:
-                if turn.get("state") != "settled":
-                    row["busy"] = True
-                if turn.get("at") is not None:
-                    row["lastTurnAt"] = checked(turn["at"], int)
+            if turn is not None and turn.get("state") != "settled":
+                row["busy"] = True
             matches.append(row)
     return matches[0] if len(matches) == 1 and matches[0]["id"] not in ("", "new") else None
 `
@@ -1152,8 +1149,8 @@ export async function botPaused(
 
 export async function homeChat(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string
-): Promise<{ id: string; lastActivityAt: number; busy?: true; lastTurnAt?: number } | undefined> {
-  return (await runBotCommand<{ id: string; lastActivityAt: number; busy?: true; lastTurnAt?: number } | null>(
+): Promise<{ id: string; lastActivityAt: number; busy?: true } | undefined> {
+  return (await runBotCommand<{ id: string; lastActivityAt: number; busy?: true } | null>(
     orca, workspaceId, own, 'orca bot chats', bot, null, botHome
   )) ?? undefined
 }

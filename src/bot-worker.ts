@@ -15,7 +15,6 @@ export type AnswerQuestion = (project: string, msgId: string, action: 'reply' | 
 
 type Source = Awaited<ReturnType<typeof snapshot>>
 type RestartReason = 'first' | 'count' | 'manual'
-type RelayMail = { chatId?: string; at: number }
 const prefix = 'bot:sent:'
 const minute = 60_000
 const retention = 24 * 60 * minute
@@ -265,16 +264,6 @@ function storedRestart(value: JsonValue): RestartReason | undefined {
   throw new TypeError('invalid Home restart mark')
 }
 
-function storedMail(value: JsonValue | undefined): RelayMail | undefined {
-  if (value == null) return undefined
-  const { chatId, at } = record(value)
-  if (typeof at !== 'number' || !Number.isFinite(at) || at < 0 ||
-    (chatId !== undefined && (typeof chatId !== 'string' || !chatId))) {
-    throw new TypeError('invalid mail mark')
-  }
-  return { at, ...(chatId !== undefined && { chatId }) }
-}
-
 function validSettings(settings: Source['settings']) {
   const name = settings.botName ?? 'Supervisor'
   if (typeof name !== 'string' || !name.trim() || /[\x00-\x1f\x7f-\x9f]/.test(name)) {
@@ -331,44 +320,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     let deadline: number | undefined
     let home: Awaited<ReturnType<typeof homeChat>>
     let homeFailure: ReturnType<typeof issue> | undefined
-    let lastMail: RelayMail | undefined
     let mailedThisPass = false
-    const saveMail = async (next: RelayMail | undefined) => {
-      operation = next ? 'storage.set' : 'storage.delete'
-      if (next) await set('bot:mail', next)
-      else await remove('bot:mail')
-      lastMail = next
-    }
-    // Captured before send so a turn that settles while the CLI returns still counts as newer,
-    // and saved first so a crash mid-send still protects unread mail.
-    const beforeMail = async () => {
-      const previous = lastMail
-      const hadMail = mailedThisPass
-      await saveMail({ at: Date.now(), ...(home?.id !== undefined && { chatId: home.id }) })
-      mailedThisPass = true
-      return async () => {
-        mailedThisPass = hadMail
-        await saveMail(previous)
-      }
-    }
-    const waitingForMail = async (current: NonNullable<typeof home>, at: number) => {
-      if (!lastMail) return false
-      if (lastMail.chatId !== undefined && lastMail.chatId !== current.id) {
-        await saveMail(undefined)
-        return false
-      }
-      // Without lastTurn.at we cannot tell whether the bot handled the mail, so hold only this pass.
-      if (current.lastTurnAt === undefined) {
-        if (mailedThisPass) return true
-        await saveMail(undefined)
-        return false
-      }
-      if ((!current.busy && current.lastTurnAt > lastMail.at) || at - lastMail.at >= 5 * minute) {
-        await saveMail(undefined)
-        return false
-      }
-      return true
-    }
     let channelRead: Awaited<ReturnType<typeof readChannelStatus>> | undefined
     let loaded = false
     let activation: Activation | undefined
@@ -430,10 +382,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
         }
       }
-      operation = 'storage.get'
-      const mailValue = await get('bot:mail')
-      lastMail = parseStored('bot:mail', () => storedMail(mailValue))
-
       loaded = true
       operation = 'settings.get'
       const parsed = validSettings(source.settings)
@@ -500,7 +448,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           if (lastChannel?.kind === 'bot') lastChannel = { kind: 'bot', delivering: false }
           return undefined
         }
-        if (lastMail?.chatId !== undefined && lastMail.chatId !== found.id) await saveMail(undefined)
         if (activation) verifiedHome = { activation: activation.id, delivering: true }
         return found
       }
@@ -599,7 +546,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
         const [first = UNNAMED, ...others] = asked.map(mark =>
           open.get(mark.msgId)?.question.orchestrator ?? mark.orchestrator ?? UNNAMED)
-        const undoMail = await beforeMail()
+        mailedThisPass = true
         let noteFailure: ReturnType<typeof issue> | undefined
         try {
           await noteBotItem(...args, item, { action: 'avisar', text: noteText(code, first, ...others) })
@@ -607,7 +554,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           noteFailure = issue(cause, 'avisar al ítem')
           failure ??= noteFailure
           if (notDelivered(cause, noteFailure)) {
-            await undoMail()
             for (const mark of asked) await save(mark)
           }
         }
@@ -835,7 +781,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             : { action: note === 'sin_confirmar' ? 'avisar' : 'cerrar', text }
           const previous = mark
           await save(mark = { ...mark, noted: reopen ? 'reabrir' : true })
-          const undoMail = await beforeMail()
+          mailedThisPass = true
           let noteFailure: ReturnType<typeof issue> | undefined
           try {
             await noteBotItem(...args, item.number, notice)
@@ -844,7 +790,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             failure ??= noteFailure
             // Only an explicit rejection or a failure before opening a terminal proves the handoff did not go out.
             if (notDelivered(cause, noteFailure)) {
-              await undoMail()
               await save(mark = previous)
             }
           }
@@ -865,12 +810,11 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             linkFailure = issue(cause, 'enlazar pestaña')
           }
           if (link !== undefined) {
-            const undoMail = await beforeMail()
+            mailedThisPass = true
             try {
               await linkBotItem(...args, item.number, link)
             } catch (cause) {
               linkFailure = issue(cause, 'enlazar pestaña')
-              if (notDelivered(cause, linkFailure)) await undoMail()
             }
           }
           log('bot.link', { msg_id: mark.msgId, outcome: linkFailure ? 'error' : 'success', ...linkFailure })
@@ -891,7 +835,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             await save(mark = { ...mark, commentAt: now, commentEventId: baseline })
           }
           if (mark.commentState === 'enviando') {
-            const undoMail = await beforeMail()
+            mailedThisPass = true
             let noteFailure: ReturnType<typeof issue> | undefined
             let noteRejected = false
             try {
@@ -900,7 +844,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
               noteFailure = issue(cause, 'avisar al ítem')
               noteRejected = notDelivered(cause, noteFailure)
               failure ??= noteFailure
-              if (noteRejected) await undoMail()
             }
             if (!noteFailure || !noteRejected) {
               await save(mark = { ...mark, commentState: undefined })
@@ -961,7 +904,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
                 const unconfirmed = !!sendFailure && !notDelivered(sendCause, sendFailure)
                 // An unconfirmed send stays 'enviando' until its notice is out: the next cycle repeats only the notice.
                 await save(mark = { ...mark, commentEventId: comment.id, commentState: unconfirmed ? 'enviando' : undefined })
-                const undoMail = await beforeMail()
+                mailedThisPass = true
                 let noteFailure: ReturnType<typeof issue> | undefined
                 try {
                   const noticeReason = unconfirmed ? 'comentario_sin_confirmar'
@@ -971,7 +914,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
                   noteFailure = issue(cause, 'avisar al ítem')
                   failure ??= noteFailure
                   commentAborted = notDelivered(cause, noteFailure)
-                  if (commentAborted) await undoMail()
                 }
                 if (unconfirmed && !commentAborted) await save(mark = { ...mark, commentState: undefined })
                 else if (commentAborted && !unconfirmed) await save(mark = { ...mark, commentEventId: previousCommentEventId })
@@ -1055,7 +997,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             relayChat(automaticRetry ? undefined : chat, current, awaiting.size > 0, restart === 'manual', now)
           let route = routeFor(home)
           if ('restart' in route && !restarted && restart !== 'manual') {
-            if (await waitingForMail(home, now)) route = { wait: true }
+            if (mailedThisPass) route = { wait: true }
             else {
               // The first read can be several seconds old: a turn may have opened since.
               const latest = await readHome()
@@ -1065,8 +1007,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
                 break
               }
               if (!(await ensureBotChannel())) break
-              route = latest.id !== home.id ? { use: latest.id, adopt: true }
-                : await waitingForMail(latest, now) ? { wait: true } : routeFor(latest)
+              route = latest.id !== home.id ? { use: latest.id, adopt: true } : routeFor(latest)
               home = latest
             }
           }
@@ -1085,7 +1026,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             } catch (cause) {
               restartError = issue(cause, 'orca bot new-chat')
             }
-            if (!restartError) await saveMail(undefined)
             const nextHome = await readHome()
             log('bot.chat', { outcome: restartError || !nextHome ? 'restart_failed' : 'restarted', reason,
               ...(restartError ?? homeFailure) })
@@ -1144,14 +1084,13 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           await save(mark)
           chat = { id: home.id, count: (chat?.count ?? 0) + 1 }
           await set('bot:chat', chat)
-          const undoMail = await beforeMail()
+          mailedThisPass = true
           let sendFailure: ReturnType<typeof issue> | undefined
           try {
             await sendToBot(...args, msgId, body, home.id)
           } catch (cause) {
             sendFailure = issue(cause, 'orca orchestration send')
             failure ??= sendFailure
-            if (notDelivered(cause, sendFailure)) await undoMail()
           }
           await save({ ...mark, state: sendFailure ? 'envio_sin_confirmar' : 'enviado' })
           if (!sendFailure) awaiting.add(msgId)
