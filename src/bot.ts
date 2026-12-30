@@ -222,6 +222,9 @@ export function ownerEvent(item: BotItem) {
 }
 
 export function commentBaseline(item: BotItem): string | undefined {
+  // A comment made before the first question is shown has nowhere else to go: start at the beginning.
+  const firstAsk = item.events.findIndex(event => event.ask !== undefined)
+  if (ownerComments({ ...item, events: item.events.slice(0, Math.max(firstAsk, 0)) }, undefined).length) return ''
   const askIndex = item.events.findLastIndex(event => event.ask !== undefined)
   const answer = ownerEvent(item)
   const answerIndex = answer ? item.events.findIndex(event => event.id === answer.id) : -1

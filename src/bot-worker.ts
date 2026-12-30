@@ -770,7 +770,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const unwatch = !gone && !closed && mark.commentAt !== undefined && mark.closedAt !== undefined &&
           item?.status !== 'canceled'
         const nextCommentAt = unwatch ? undefined : closed ? commentAtOnClose(mark, now) : mark.commentAt
-        const nextCommentEventId = unwatch ? undefined : mark.commentEventId
+        // Recomputing a cursor that started at the beginning would pass those comments again.
+        const nextCommentEventId = unwatch && item && commentBaseline(items.find(found => found.number === item.number)!) !== ''
+          ? undefined : mark.commentEventId
         const nextNoted = (linked && mark.item !== nextItem) || unwatch ? undefined : mark.noted
         const oldMark = linked && mark.continues ? marks.get(mark.continues) : undefined
         const nextCommentState = oldMark?.commentState ?? (unwatch ? undefined : mark.commentState)
@@ -958,7 +960,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const watchingComments = !gone && !ownedElsewhere && !!item && linked && isClosed(item) && !hasPendingNotice(mark) &&
           (closed ? mark.noted !== 'reabrir' : !ownerEvent(item) && !reopenClosedByBot &&
             // Without a comment there is nothing to watch: canceling alone leaves the mark as it was.
-            (mark.commentAt !== undefined || ownerComments(history!, mark.commentEventId ?? commentBaseline(item)).length > 0))
+            (mark.commentAt !== undefined || ownerComments(history!, mark.commentEventId ?? commentBaseline(history!)).length > 0))
         if (watchingComments) {
           let commentAsker = orchestrator === UNNAMED ? (mark.orchestrator ?? descriptionAsker(itemText(item)) ?? orchestrator) : orchestrator
           if (mark.commentAt === undefined) {
@@ -966,7 +968,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
               await drop(mark.msgId)
               continue
             }
-            const baseline = mark.commentEventId ?? commentBaseline(item) ?? ''
+            const baseline = mark.commentEventId ?? commentBaseline(history!) ?? ''
             await save(mark = { ...mark, commentAt: now, commentEventId: baseline })
           }
           if (mark.commentState === 'enviando') {
@@ -1226,7 +1228,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           if (previous) {
             // The item keeps its chat and title; the comments not passed yet go with it.
             Object.assign(mark, { chatId: previous.item.chatId, after: previous.last, continues: previous.old.msgId,
-              commentEventId: previous.old.commentEventId ?? commentBaseline(previous.round),
+              commentEventId: previous.old.commentEventId ?? commentBaseline(previous.item),
               publication: { ...publication, title: previous.publication.title ?? previous.publication.ask } })
           }
           // The delayed rewrite runs before this close, even if an earlier guarded close was skipped.

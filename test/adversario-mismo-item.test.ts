@@ -23,7 +23,7 @@ function world() {
     home: 'home0', items: [] as Item[], jobs: [] as Job[], storage: new Map<string, any>(),
     chain: [] as string[], open: undefined as Question | undefined, closed: new Map<string, string>(),
     replies: [] as { msg: string; body: string }[], answered: new Set<string>(),
-    answers: [] as OwnerAnswer[], comments: [] as { text: string; item: number; during?: string; beforeAsk?: boolean; at: number }[], toTerm: [] as string[],
+    answers: [] as OwnerAnswer[], comments: [] as { text: string; item: number; during?: string; at: number }[], toTerm: [] as string[],
     notes: [] as { item: number; at: number; text: string }[], handoffs: [] as Job[],
     unconfirmedNotes: [] as { item: number; at: number }[],
     prompts: new Map<string, string>(), canceled: new Set<number>(),
@@ -76,8 +76,7 @@ function world() {
     const item = w.items[number - 1]
     if (!item) return
     // A comment made while a question stands and before its answer is not forwarded, with or without follow-ups.
-    // A comment made before the bot publishes the item's first ask is also ignored by commentBaseline (pre-existing on bf934751).
-    w.comments.push({ text, item: number, during: pending(item)?.id, beforeAsk: !askOf(item), at: ++seq })
+    w.comments.push({ text, item: number, during: pending(item)?.id, at: ++seq })
     event(item, { kind: 'commented', actor: 'owner', rawText: text })
     return text
   }
@@ -355,7 +354,7 @@ function broken(sim: ReturnType<typeof world>) {
     const times = w.toTerm.filter(body => body === comment.text).length
     if (times > 1) found.push('comment sent twice')
     const item = w.items[comment.item - 1]
-    if (!times && !comment.beforeAsk && !isDuplicateItem(comment.item) && item.status === 'done' &&
+    if (!times && !isDuplicateItem(comment.item) && item.status === 'done' &&
       !(comment.during && item.events.some(e => e.actor === 'owner' && e.answers === comment.during)) &&
       !w.notes.some(n => n.item === comment.item && n.at > comment.at)) found.push(`comment lost on a closed item`)
   }
@@ -459,6 +458,39 @@ clocked('an answer given between the follow-up send and the rewrite of the item 
   assert.ok(sim.ownerAnswers(1))
   await sim.settle()
   assert.deepEqual(broken(sim), [])
+})
+
+clocked('a comment made before the first question is published reaches the asker once', async () => {
+  const sim = world()
+  sim.ask()
+  await sim.cycle()
+  sim.botStep()
+  const text = sim.ownerComments(1)!
+  await sim.settle()
+  sim.ownerAnswers(1)
+  await sim.settle()
+  assert.equal(sim.w.items[0].status, 'done')
+  assert.deepEqual(sim.w.toTerm, [text])
+})
+
+clocked('a reopened question does not pass the early comment twice', async () => {
+  const sim = world()
+  const msg = sim.ask()
+  await sim.cycle()
+  sim.botStep()
+  const text = sim.ownerComments(1)!
+  await sim.settle()
+  const question = sim.w.open!
+  sim.resolve()
+  await sim.settle()
+  // The owner reopens the item and the question is open again.
+  sim.w.items[0].status = 'open'
+  sim.w.open = question
+  sim.w.closed.delete(msg)
+  await sim.settle()
+  sim.resolve()
+  await sim.settle()
+  assert.deepEqual(sim.w.toTerm, [text])
 })
 
 // --- Cases that hold ---

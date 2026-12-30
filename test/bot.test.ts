@@ -451,6 +451,11 @@ test('ownerComments returns only owner comments after cursor and skips bot event
   const withLoose: BotItem = { ...item, events: [made, published, loose, choice, c1] }
   assert.equal(commentBaseline(withLoose), 'choice_one')
   assert.deepEqual(ownerComments(withLoose, 'choice_one'), [c1])
+  // A comment made before the first question starts the cursor at the beginning.
+  const early: BotEvent = { id: 'e0b', kind: 'commented', actor: 'owner', rawText: 'temprano' }
+  const withEarly: BotItem = { ...item, events: [made, early, published, loose, choice] }
+  assert.equal(commentBaseline(withEarly), '')
+  assert.deepEqual(ownerComments(withEarly, ''), [early, loose])
   // Unknown cursor returns nothing instead of replaying old comments.
   assert.deepEqual(ownerComments(reopened, 'missing_id'), [])
 })
