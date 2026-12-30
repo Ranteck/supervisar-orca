@@ -613,7 +613,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         let closeFailure: ReturnType<typeof issue> | undefined
         try {
           await trackMail(noteBotItem(...args, mark.pendingClose, {
-            action: 'cerrar', text: 'La pregunta se volvió a mandar en otro ítem.'
+            action: 'cerrar', text: 'Esta pregunta pasa a otro ítem.'
           }))
         } catch (cause) {
           closeFailure = issue(cause, 'cerrar el ítem anterior')
@@ -809,7 +809,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             await save(mark = { ...mark, refused: [...(mark.refused ?? []), stale.id] })
             let noteFailure: ReturnType<typeof issue> | undefined
             try {
-              await trackMail(noteBotItem(...args, item.number, { action: 'avisar', text: noteText('reemplazada', orchestrator) }))
+              await trackMail(noteBotItem(...args, item.number, { action: 'avisar', text: noteText('respuesta_anterior', orchestrator) }))
             } catch (cause) {
               noteFailure = issue(cause, 'avisar al ítem')
               failure ??= noteFailure
@@ -836,7 +836,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
               await save(mark = { ...mark, refused: [...(mark.refused ?? []), owner.id] })
               let noteFailure: ReturnType<typeof issue> | undefined
               try {
-                await trackMail(noteBotItem(...args, item.number, { action: 'avisar', text: noteText('reemplazada', orchestrator) }))
+                await trackMail(noteBotItem(...args, item.number, { action: 'avisar', text: noteText('nueva_pendiente', orchestrator) }))
               } catch (cause) {
                 noteFailure = issue(cause, 'avisar al ítem')
                 failure ??= noteFailure

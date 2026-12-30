@@ -145,7 +145,7 @@ function world() {
     if (job.subject === 'Enlazar pestaña') return done()
     event(item, { kind: 'commented', actor: 'bot' })
     if (job.subject === 'Cerrar ítem') {
-      const guard = job.body.match(/Hacelo solo si la descripción todavía dice «(Mensaje original: msg_[^»]+)»\./)?.[1]
+      const guard = job.body.match(/Solo si la descripción todavía dice «(Mensaje original: msg_[^»]+)», cerralo con/)?.[1]
       if (guard && item.description.split(/\r\n?|\n/, 1)[0] !== guard) return done()
       item.status = 'done'
     }
@@ -381,6 +381,10 @@ test('random sequences: no old or repeated answer, no repeated comment, the open
 
 // --- Failures: these fail on 89a64274 ---
 
+const STALE_NOTICE = 'Tu respuesta era para la pregunta anterior y no se aplicó. Contestá la nueva.'
+const PENDING_NOTICE = 'La pregunta cambió y tu respuesta no se aplicó. La nueva tiene que aparecer en este ítem.'
+const ANY_REPLACED_NOTICE = /Otra pregunta reemplazó a esta|era para la pregunta anterior|La pregunta cambió y tu respuesta/
+
 /** The follow-up of the unanswered q1 never leaves, and the mark of q1 is already gone. */
 async function undelivered(how: 'orca_command_failed' | 'orca_timeout' | 'worker stopped') {
   const sim = await published()
@@ -590,7 +594,7 @@ clocked('req 3: a dubious timeout close carries the old msgId guard and does not
   mock.timers.tick(11 * minute)
   await sim.cycle() // old mark sends Cerrar ítem with guard for msg_q1
   const closeJob = sim.w.jobs.find(job => job.subject === 'Cerrar ítem')!
-  assert.match(closeJob.body, /Hacelo solo si la descripción todavía dice «Mensaje original: msg_q1»\./)
+  assert.match(closeJob.body, /Solo si la descripción todavía dice «Mensaje original: msg_q1», cerralo con/)
   sim.w.jobs.unshift(lateFollowUp)
   sim.drain()
   assert.equal(sim.w.items[0].status, 'needs_you')
@@ -623,7 +627,8 @@ clocked('req 5: an answer to the old question given after send is warned once wi
   await sim.settle()
   assert.equal(sim.w.items[0].status, 'needs_you')
   assert.equal(sim.w.replies.length, 0)
-  assert.equal(sim.w.notes.filter(note => note.item === 1 && note.text.includes('Otra pregunta reemplazó a esta.')).length, 1)
+  assert.equal(sim.w.notes.filter(note => note.item === 1 && note.text.includes(STALE_NOTICE)).length, 1)
+  assert.equal(sim.w.notes.filter(note => note.item === 1 && note.text.includes(PENDING_NOTICE)).length, 0)
   assert.deepEqual(broken(sim), [])
 
   // Case B: worker sees the answer WHILE still waiting for the follow-up to appear (continuingNow branch).
@@ -634,13 +639,14 @@ clocked('req 5: an answer to the old question given after send is warned once wi
   await simWait.cycle() // old mark warns via continuingNow without closing item 1
   const warnJob = simWait.w.jobs.find(job => job.subject === 'Avisar en ítem')!
   assert.ok(warnJob)
-  assert.ok(warnJob.body.includes('Otra pregunta reemplazó a esta.'))
+  assert.ok(warnJob.body.includes(PENDING_NOTICE))
   simWait.drain() // bot runs both the warning and the follow-up rewrite
   await simWait.settle()
   assert.equal(simWait.w.items[0].status, 'needs_you')
   assert.equal(simWait.w.replies.length, 0)
   // Must NOT warn a second time after takeover.
-  assert.equal(simWait.w.notes.filter(note => note.item === 1 && note.text.includes('Otra pregunta reemplazó a esta.')).length, 1)
+  assert.equal(simWait.w.notes.filter(note => note.item === 1 && note.text.includes(PENDING_NOTICE)).length, 1)
+  assert.equal(simWait.w.notes.filter(note => note.item === 1 && note.text.includes(STALE_NOTICE)).length, 0)
   assert.deepEqual(broken(simWait), [])
 })
 
@@ -689,7 +695,7 @@ clocked('req 7: no replaced notice when old item links in the same pass as follo
   sim.w.storage.set('bot:sent:msg_q1', { ...q1, item: undefined })
   sim.ask()
   await sim.cycle()
-  assert.equal(sim.w.notes.filter(note => note.item === 1 && note.text.includes('Otra pregunta reemplazó a esta.')).length, 0)
+  assert.equal(sim.w.notes.filter(note => note.item === 1 && ANY_REPLACED_NOTICE.test(note.text)).length, 0)
   await sim.settle()
   assert.equal(sim.w.items.length, 1)
   assert.equal(sim.w.items[0].status, 'needs_you')
@@ -848,7 +854,7 @@ for (const answered of [false, true]) {
     await sim.settle()
     assert.deepEqual(broken(sim), [])
     assert.deepEqual(sim.w.items.map(item => item.status), ['done', 'needs_you'])
-    assert.equal(sim.w.handoffs.filter(job => job.subject === 'Cerrar ítem' && !job.body.includes('Hacelo solo si')).length, 1)
+    assert.equal(sim.w.handoffs.filter(job => job.subject === 'Cerrar ítem' && !job.body.includes('Solo si la descripción')).length, 1)
     assert.equal(sim.ownerAnswers(1), undefined)
     if (comment) assert.deepEqual(sim.w.toTerm, [comment])
   })
@@ -894,7 +900,7 @@ for (const [reason, text, notice] of [
     await sim.settle()
     assert.equal(sim.w.handoffs.filter(job => job.subject === 'Reabrir ítem').length, 1)
     assert.equal(sim.w.notes.filter(n => n.text.includes(notice)).length, 1)
-    assert.equal(sim.w.notes.filter(n => n.text.includes('Otra pregunta reemplazó a esta.')).length, 0)
+    assert.equal(sim.w.notes.filter(n => ANY_REPLACED_NOTICE.test(n.text)).length, 0)
     assert.equal(sim.w.replies.length, 0)
   })
 }
