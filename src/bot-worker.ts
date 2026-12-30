@@ -218,6 +218,10 @@ function storedMark(value: JsonValue, key: string): Sent {
   const { at, sentAt, refused, trigger, state, item, choiceEventId, answer, reason, noted, closedAt, commentAt, commentEventId, commentState, after, continues, ownItem, pendingClose } = row
   const activation = row.activation === undefined ? legacyId : row.activation
   if (row.pending !== undefined && !Array.isArray(row.pending)) throw new TypeError('invalid owed notices')
+  if (row.chats !== undefined && !Array.isArray(row.chats)) throw new TypeError('invalid sent chats')
+  if (row.extras !== undefined && !(Array.isArray(row.extras) && row.extras.every(number => Number.isSafeInteger(number)))) {
+    throw new TypeError('invalid extra items')
+  }
   if (key !== prefix + msgId || typeof activation !== 'string' ||
     !activationId.test(activation) || typeof at !== 'number' || !Number.isFinite(at) ||
     (trigger !== 'canal' && trigger !== 'fuera' && trigger !== 'umbral') ||
@@ -252,6 +256,8 @@ function storedMark(value: JsonValue, key: string): Sent {
     ...(pendingClose !== undefined && { pendingClose }),
     ...(row.pending !== undefined && { pending: (row.pending as unknown[]).map(storedNotice) }),
     ...(continues !== undefined && { continues: identifier(continues, /^msg_/) }),
+    ...(row.chats !== undefined && { chats: (row.chats as unknown[]).map(string) }),
+    ...(row.extras !== undefined && { extras: row.extras as number[] }),
     chatId: row.chatId === undefined ? undefined : string(row.chatId),
     publication: publication && { ask: string(publication.ask), description: string(publication.description),
       ...(publication.title !== undefined && { title: string(publication.title) }),
@@ -272,6 +278,10 @@ const without = (mark: Sent, request: string): Sent => {
 const withOwed = (mark: Sent, old: Sent): Sent => old.pending
   ? { ...mark, pending: [...new Map([...old.pending, ...(mark.pending ?? [])].map(row => [row.request, row])).values()] }
   : mark
+
+// A retried question can end with an item per send; follow-ups have their own rules.
+const retried = (mark: Sent) => mark.sentAt !== undefined && mark.after === undefined && !mark.ownItem && mark.continues === undefined
+const sentChats = (mark: Sent) => mark.chats ?? (mark.chatId ? [mark.chatId] : [])
 
 function storedChat(value: JsonValue | undefined): RelayChat | undefined {
   if (value == null) return undefined
@@ -382,7 +392,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       operation = 'storage.set'
       const { msgId, activation, project, at, trigger, state, chatId, item, publication, orchestrator, choiceEventId, answer,
         reason, noted, tab, closedAt, commentAt, commentEventId, commentState, sentAt, refused, after, continues, ownItem, pendingClose,
-        pending } = mark
+        pending, chats, extras } = mark
       await set(prefix + msgId, { msgId, activation, project, at, trigger, state,
         ...(chatId !== undefined && { chatId }), ...(item !== undefined && { item }),
         ...(publication !== undefined && { publication }),
@@ -395,7 +405,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         ...(after !== undefined && { after }), ...(continues !== undefined && { continues }),
         ...(ownItem !== undefined && { ownItem }), ...(pendingClose !== undefined && { pendingClose }),
         ...(sentAt !== undefined && { sentAt }), ...(refused !== undefined && { refused }),
-        ...(pending !== undefined && { pending }) })
+        ...(pending !== undefined && { pending }), ...(chats !== undefined && { chats }),
+        ...(extras !== undefined && { extras }) })
       marks.set(mark.msgId, mark)
       transient.delete(mark.msgId)
     }
@@ -601,6 +612,12 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
         }
         if (mark.item !== undefined) numbers.add(mark.item)
+        if (open.has(mark.msgId) && retried(mark)) {
+          for (const chatId of sentChats(mark)) {
+            if (!lists.has(chatId)) lists.set(chatId, (await readItems({ all: true, chatId }))?.items)
+            for (const item of lists.get(chatId) ?? []) if (linkedItem(mark.msgId, [item])) numbers.add(item.number)
+          }
+        }
         if (!mark.chatId || (mark.item !== undefined && mark.msgId !== retry)) continue
         if (!lists.has(mark.chatId)) lists.set(mark.chatId, (await readItems({ all: true, chatId: mark.chatId }))?.items)
         const brief = publicationOf(mark)
@@ -717,7 +734,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
         const gone = !projects.has(mark.project)
         const row = open.get(mark.msgId)
-        const chatItems = mark.chatId ? lists.get(mark.chatId) : undefined
+        let chatItems = mark.chatId ? lists.get(mark.chatId) : undefined
         if (skipped.has(mark.msgId)) {
           // Never read this cycle: only the closing bookkeeping runs, the delivery state stays as it was.
           if (!row) {
@@ -752,8 +769,37 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           continue
         }
         const publication = mark.publication ?? (row && legacyPublication(row.question, row.name))
+        // Of the items a retried question left, an answer in any counts; the others close, saying where it went on.
+        const extraItems = new Set<number>()
+        if (row && !gone && retried(mark)) {
+          const chats = sentChats(mark)
+          const twins = items.filter(item => chats.includes(item.chatId) && linkedItem(mark.msgId, [item]))
+          const live = twins.filter(item => item.status !== 'canceled')
+          const current = twins.find(item => item.number === mark.item)
+          const answeredTwin = mark.answer ? undefined : current && ownerEvent(current) ? current : twins.find(ownerEvent)
+          const chosen = answeredTwin ?? (current && current.status !== 'canceled' ? current : undefined) ??
+            linkedItem(mark.msgId, live, mark.chatId, publication) ?? (current ? live[0] : undefined)
+          if (chosen) {
+            if (chosen.number !== mark.item || chosen.chatId !== mark.chatId) {
+              // What was tracked about the other item does not apply to this one.
+              await save(mark = { ...mark, chatId: chosen.chatId, item: chosen.number,
+                ...(mark.item !== undefined && { noted: undefined, commentAt: undefined, commentEventId: undefined }) })
+              chatItems = lists.get(chosen.chatId)
+            }
+            for (const extra of twins) {
+              if (extra.number === chosen.number) continue
+              extraItems.add(extra.number)
+              if (mark.extras?.includes(extra.number) || (isClosed(extra) && !ownerEvent(extra))) continue
+              const sent = await notify({ ...mark, extras: [...(mark.extras ?? []), extra.number] }, extra.number,
+                { action: 'cerrar', text: `Esta pregunta sigue en el ítem ${chosen.number}.`, msgId: mark.msgId }, mark)
+              mark = sent.mark
+              log('bot.note', { msg_id: mark.msgId, reason: 'duplicado', action: 'cerrar', item: extra.number,
+                outcome: sent.noteFailure ? 'error' : 'success', ...sent.noteFailure })
+            }
+          }
+        }
         // Everything this mark reads of an item: a follow-up sees only its own round.
-        const seen = items.flatMap(item => mark.ownItem && madeForAnother(item, mark.msgId) ? [] : [roundOf(item, mark.after)])
+        const seen = items.filter(item => !extraItems.has(item.number)).flatMap(item => mark.ownItem && madeForAnother(item, mark.msgId) ? [] : [roundOf(item, mark.after)])
         const candidates = seen.filter(item => canAnswer(item, mark) &&
           (item.number === mark.item || chatItems?.some(candidate => candidate.number === item.number)))
         const item = linkedItem(mark.msgId, candidates, mark.chatId, publication) ?? paired.get(mark.msgId) ??
@@ -1249,7 +1295,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           const { body, ...publication } = previous ? followBrief(row.question, row.name, previous.item.number)
             : botBrief(row.question, row.name, link)
           const sentAt = existingMark && (existingMark.sentAt ?? existingMark.at)
-          let mark: Sent = { ...(existingMark?.pending && { pending: existingMark.pending }), ...(sentAt !== undefined && { sentAt }), ...(existingMark?.refused && { refused: existingMark.refused }), msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, orchestrator: row.question.orchestrator, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }), ...(ownItem && { ownItem }) }
+          let mark: Sent = { ...(existingMark && !ownItem && { chats: [...new Set([...sentChats(existingMark), home.id])] }), ...(existingMark?.pending && { pending: existingMark.pending }), ...(sentAt !== undefined && { sentAt }), ...(existingMark?.refused && { refused: existingMark.refused }), msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, orchestrator: row.question.orchestrator, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }), ...(ownItem && { ownItem }) }
           if (previous) {
             // The item keeps its chat and title; the comments not passed yet go with it.
             Object.assign(mark, { chatId: previous.item.chatId, after: previous.last, continues: previous.old.msgId,

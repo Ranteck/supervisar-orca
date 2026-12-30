@@ -75,6 +75,10 @@ export type Sent = {
   /** Old item still awaiting an unconditional close after a retry. */
   pendingClose?: number
   pending?: OwedNotice[]
+  /** Chats a retried question was sent to: each may hold an item for it. */
+  chats?: string[]
+  /** Extra items of a retried question already told to close. */
+  extras?: number[]
 }
 
 export type RelayChat = { id: string; count: number }

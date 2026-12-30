@@ -33,6 +33,8 @@ function world() {
   const id = (prefix: string) => prefix + ++seq
   // Request ids Orca already has: the same one again is not delivered twice.
   const requests = new Set<string>()
+  // Second items the bot made for a question that was already closed.
+  const late = new Set<number>()
   const event = (item: Item, row: Omit<BotEvent, 'id'>) => {
     const made = { id: id('ev'), ...row }
     item.events.push(made)
@@ -112,6 +114,9 @@ function world() {
         const made: Item = { number: w.items.length + 1, chatId: job.chat!, status: 'open',
           description: d['Descripción'], title: d['Título'], events: [] }
         event(made, { kind: 'made', actor: 'bot', title: made.title, description: made.description, at: Date.now() })
+        const line = made.description.split('\n')[0]!
+        if (w.closed.has(line.replace('Mensaje original: ', '')) &&
+          w.items.some(other => other.events[0]!.description!.split('\n')[0] === line)) late.add(made.number)
         w.items.push(made)
         job.item = made.number
         half.add(job)
@@ -230,7 +235,7 @@ function world() {
   }
   const mark = (msg: string) => w.storage.get('bot:sent:' + msg)
   return {
-    w, ask, resolve, ownerAnswers, ownerComments, ownerCancels, botStep, drain, cycle, mark, pending,
+    w, late, ask, resolve, ownerAnswers, ownerComments, ownerCancels, botStep, drain, cycle, mark, pending,
     restart: () => { current = relay() },
     newChat: () => current.request({ newChat: true }),
     retry: async (msg: string) => { await current.request({ retry: msg }); await cycle(msg) },
@@ -319,16 +324,9 @@ function broken(sim: ReturnType<typeof world>) {
     if (source?.msg !== msg) found.push(`old answer applied: ${body} given to ${source?.msg} reached ${msg}`)
   }
   if (new Set(w.replies.map(r => r.body)).size !== w.replies.length) found.push('answer applied twice')
-  const firstLineOf = (text: string | undefined) => text?.split(/\r\n?|\n/, 1)[0]
-  // Pre-existing on bf934751: a dubious timeout + chat renewal + retry can leave a second item made for the same message.
-  const isDuplicateItem = (number: number) => {
-    const item = w.items[number - 1]
-    const line = item && firstLineOf(item.events.find(e => e.kind === 'made')?.description)
-    return !!line && w.items.filter(other => firstLineOf(other.events.find(e => e.kind === 'made')?.description) === line).length > 1
-  }
   const asking = new Set<string>()
   for (const item of w.items) {
-    if (item.status !== 'needs_you' || isDuplicateItem(item.number)) continue
+    if (item.status !== 'needs_you') continue
     const msg = w.prompts.get(sim.pending(item)?.ask!.prompt ?? '')
     if (!msg) continue
     if (asking.has(msg)) found.push(`two items asking ${msg}`)
@@ -347,16 +345,17 @@ function broken(sim: ReturnType<typeof world>) {
       found.push(`answer to the open question lost without notice: ${msg}`)
     }
   }
+  // Known limit: the plugin stops looking for more items once the question closes, so nobody reads a late one.
   for (const answer of w.answers) {
+    if (sim.late.has(answer.item)) continue
     if (w.replies.some(r => r.body === answer.text) || w.canceled.has(answer.item) || w.open?.msg_id === answer.msg) continue
-    if (isDuplicateItem(answer.item)) continue
     if (!noticed(answer.item, answer.at)) found.push(`answer lost without notice: ${answer.msg}`)
   }
   for (const comment of w.comments) {
     const times = w.toTerm.filter(body => body === comment.text).length
     if (times > 1) found.push('comment sent twice')
     const item = w.items[comment.item - 1]
-    if (!times && !isDuplicateItem(comment.item) && item.status === 'done' &&
+    if (!times && !sim.late.has(comment.item) && item.status === 'done' &&
       !(comment.during && item.events.some(e => e.actor === 'owner' && e.answers === comment.during)) &&
       !w.notes.some(n => n.item === comment.item && n.at > comment.at)) found.push(`comment lost on a closed item`)
   }
@@ -554,6 +553,58 @@ clocked('a notice still owed moves with the item to the follow-up', async () => 
   assert.equal(sim.mark('msg_q2').pending, undefined)
   assert.equal(sim.w.notes.filter(note => note.text.includes(PENDING_NOTICE)).length, 1)
 })
+
+/** A send that arrived and looked cut, then Reintentar before the bot ran: two items for one question. */
+async function twoItems(chats: 'two chats' | 'one chat') {
+  const sim = world()
+  sim.ask()
+  sim.w.sendError = 'orca_timeout'
+  sim.w.delivered = true
+  await sim.cycle()
+  if (chats === 'two chats') {
+    await sim.newChat()
+    await sim.cycle()
+  }
+  await sim.retry('msg_q1')
+  sim.drain()
+  assert.equal(sim.w.items.length, 2)
+  assert.equal(new Set(sim.w.items.map(item => item.chatId)).size, chats === 'two chats' ? 2 : 1)
+  return sim
+}
+
+const movedNotices = (sim: ReturnType<typeof world>) =>
+  sim.w.notes.filter(note => note.text.includes('Esta pregunta sigue en el ítem'))
+
+for (const chats of ['two chats', 'one chat'] as const) {
+  for (const where of [1, 2]) {
+    clocked(`${chats}: an answer in item ${where} is delivered and the other item closes with one notice`, async () => {
+      const sim = await twoItems(chats)
+      const text = sim.ownerAnswers(where)!
+      await sim.settle()
+      assert.deepEqual(sim.w.replies.map(reply => reply.body), [text])
+      assert.deepEqual(sim.w.items.map(item => item.status), ['done', 'done'])
+      assert.deepEqual(movedNotices(sim).map(note => note.item), [3 - where])
+      assert.match(movedNotices(sim)[0]!.text, new RegExp(`sigue en el ítem ${where}\\.`))
+      assert.deepEqual(broken(sim), [])
+    })
+  }
+  clocked(`${chats}: with both items answered one answer applies and the other item says where it went`, async () => {
+    const sim = await twoItems(chats)
+    const texts = [sim.ownerAnswers(1)!, sim.ownerAnswers(2)!]
+    await sim.settle()
+    assert.equal(sim.w.replies.length, 1)
+    const applied = texts.indexOf(sim.w.replies[0]!.body) + 1
+    assert.deepEqual(movedNotices(sim).map(note => note.item), [3 - applied])
+    assert.deepEqual(broken(sim), [])
+  })
+  clocked(`${chats}: before any answer only the extra item closes, once`, async () => {
+    const sim = await twoItems(chats)
+    await sim.settle()
+    assert.deepEqual(sim.w.items.map(item => item.status).sort(), ['done', 'needs_you'])
+    assert.equal(movedNotices(sim).length, 1)
+    assert.equal(sim.mark('msg_q1').item, sim.w.items.find(item => item.status === 'needs_you')!.number)
+  })
+}
 
 // --- Cases that hold ---
 
