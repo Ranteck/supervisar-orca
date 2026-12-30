@@ -412,8 +412,10 @@ def perform(params):
         return list_items(params)
     if operation == "orca bot item show":
         return show_items(params)
-    cli(["bot", "new-chat", *flag("--bot", bot)])
-    return None
+    if operation == "orca bot new-chat":
+        cli(["bot", "new-chat", *flag("--bot", bot)])
+        return None
+    raise ValueError("unknown bot operation")
 `
 
 const botHome = `
