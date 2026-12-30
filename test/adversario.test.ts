@@ -508,7 +508,7 @@ test('corrupt mark for an open question stays pending until explicit retry repla
 
 test('corrupt Home records respect the first-use wait and expose pending sends', async () => {
   const env = setupEnv({ storage: { 'bot:chat': 'private-chat', 'bot:restart': 'private-restart' } })
-  env.botResponses({ ...openHome, chats: { result: { chats: [{ ...home(), lastActivityAt: Date.now() }] } } })
+  env.botResponses({ ...openHome, chats: { result: { chats: [{ ...home(), lastActivityAt: Date.now(), lastTurn: { state: 'open' } }] } } })
   const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
   try {
     const view = await readAfterBotRefresh(worker)

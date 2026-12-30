@@ -136,7 +136,7 @@ export type BotStatus = {
   stale: string[]
   pending: {
     msgId: string
-    state: 'envio_sin_confirmar' | 'respuesta_sin_confirmar' | 'rechazada' | 'sin_chat'
+    state: 'envio_sin_confirmar' | 'respuesta_sin_confirmar' | 'rechazada' | 'sin_chat' | 'retenida'
     reason?: Reason
   }[]
 }

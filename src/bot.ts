@@ -97,7 +97,7 @@ export function nextDeadline(questions: Question[], now: number): number | undef
   return questions.length > 0 ? now + minute : undefined
 }
 
-export function relayChat(chat: RelayChat | undefined, home: { id: string; lastActivityAt: number } | undefined,
+export function relayChat(chat: RelayChat | undefined, home: { id: string; lastActivityAt: number; busy?: true } | undefined,
   awaitingItem: boolean, restartRequested: boolean, now: number):
   { use: string; adopt?: true } | { restart: true } | { wait: true } {
   if (!home) return { wait: true }
@@ -105,7 +105,8 @@ export function relayChat(chat: RelayChat | undefined, home: { id: string; lastA
   if (restartRequested) return awaitingItem ? { wait: true } : { restart: true }
   // shortcut: 12 short questions per Home; lower it if conversations take the context past 150k.
   if (!chat || chat.count >= QUESTIONS_PER_CHAT) {
-    return awaitingItem || now - home.lastActivityAt < 5 * minute ? { wait: true } : { restart: true }
+    // The cap keeps a stuck turn from holding every question.
+    return awaitingItem || (home.busy && now - home.lastActivityAt < 5 * minute) ? { wait: true } : { restart: true }
   }
   return { use: home.id }
 }

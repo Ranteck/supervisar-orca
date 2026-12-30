@@ -2643,7 +2643,7 @@ test('a failed Home handoff sees the durable mark and does not send again automa
 test('recent Home activity defers automatic restart and a failed top-level snapshot keeps polling', async () => {
   const env = setupPanelEnv(undefined, false, true)
   const origin = Date.now()
-  env.botResponses({ ...openHome, chats: { result: { chats: [{ ...home, lastActivityAt: origin - 4 * 60_000 }] } } })
+  env.botResponses({ ...openHome, chats: { result: { chats: [{ ...home, lastActivityAt: origin - 4 * 60_000, lastTurn: { state: 'open' } }] } } })
   const clock = mock.method(performance, 'now', () => Date.now() - origin)
   mock.timers.enable({ apis: ['setTimeout', 'Date'], now: origin })
   const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
@@ -2668,6 +2668,169 @@ test('recent Home activity defers automatic restart and a failed top-level snaps
     await worker.deactivate()
     mock.timers.reset()
     clock.mock.restore()
+    env.cleanup()
+  }
+})
+
+const homeTurn = (state?: string, ago = 36_000, id = 'home') => ({ result: { chats: [{ ...home, id,
+  lastActivityAt: Date.now() - ago, ...(state !== undefined && { lastTurn: { state } }) }] } })
+const rotating = (chats: unknown, storage: Record<string, JsonValue> = {}) => {
+  const env = setupPanelEnv(undefined, false, true, { storage: { 'bot:chat': { id: 'home', count: 12 }, ...storage } })
+  env.botResponses({ ...openHome, chats, 'after-restart': chatList('fresh') })
+  return env
+}
+
+test('homeChat reports busy only while the last turn has not settled', async () => {
+  const row = { id: 'home', home: true, homeOf: 'owner', closed: false, lastActivityAt: 25 }
+  const free = { id: 'home', lastActivityAt: 25 }
+  for (const [lastTurn, expected] of [
+    [{ state: 'open' }, { ...free, busy: true }],
+    [{ state: 'something-new' }, { ...free, busy: true }],
+    [{ state: 'settled' }, free],
+    [null, free],
+    [undefined, free]
+  ] as const) {
+    const env = setupBotEnv({ chats: { result: { chats: [{ ...row, lastTurn }] } } })
+    try {
+      assert.deepEqual(await fuentes.homeChat(...env.context, 'Supervisor'), expected)
+    } finally {
+      env.cleanup()
+    }
+  }
+})
+
+test('a full Home that already settled restarts and sends on the first read despite recent activity', async () => {
+  const env = rotating(homeTurn('settled'))
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    const view = await readAfterBotRefresh(worker)
+    assert.equal(commands(env, 'new-chat').length, 1)
+    assert.equal(commands(env, 'handoff').length, 1)
+    assert.deepEqual(view.bot?.pending, [])
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('an open turn holds the question as retenida and sends it once within a minute of settling', async () => {
+  const origin = Date.now()
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: origin })
+  const clock = mock.method(performance, 'now', () => Date.now() - origin)
+  const env = rotating(homeTurn('open'))
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending, [{ msgId: 'msg_alpha', state: 'retenida' }])
+    assert.equal(commands(env, 'new-chat').length, 0)
+    assert.equal(commands(env, 'handoff').length, 0)
+    assert.equal(env.host.data().storage[key], undefined)
+    const refresh = worker.logs.map(line => JSON.parse(line)).find(event => event.event === 'bot.refresh')
+    assert.equal(refresh?.held, 1)
+    env.botResponses({ ...openHome, chats: homeTurn('settled'), 'after-restart': chatList('fresh') })
+    mock.timers.tick(60_000)
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending, [])
+    assert.equal(commands(env, 'handoff').length, 1)
+    mock.timers.tick(60_000)
+    await readAfterBotRefresh(worker)
+    assert.equal(commands(env, 'handoff').length, 1)
+    assert.equal(commands(env, 'new-chat').length, 1)
+  } finally {
+    await worker.deactivate()
+    mock.timers.reset()
+    clock.mock.restore()
+    env.cleanup()
+  }
+})
+
+for (const [name, chats] of [
+  ['open for more than 5 minutes', () => homeTurn('open', 6 * 60_000)],
+  ['without lastTurn', () => homeTurn()]
+] as const) {
+  test('a full Home ' + name + ' restarts and sends', async () => {
+    const env = rotating(chats())
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      await readAfterBotRefresh(worker)
+      assert.equal(commands(env, 'new-chat').length, 1)
+      assert.equal(commands(env, 'handoff').length, 1)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+for (const [name, second, pending, sent] of [
+  ['opened a turn', () => homeTurn('open'), 'retenida', 0],
+  ['cannot be read', () => ({ error: 'not_found' }), 'envio_sin_confirmar', 0],
+  ['changed id', () => homeTurn('open', 36_000, 'foreign'), undefined, 1]
+] as const) {
+  test('the Home is read again before an automatic restart and it ' + name, async () => {
+    const env = rotating([homeTurn('settled'), second()])
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      const view = await readAfterBotRefresh(worker)
+      assert.equal(commands(env, 'chats').length, 2)
+      assert.equal(commands(env, 'new-chat').length, 0)
+      assert.equal(commands(env, 'handoff').length, sent)
+      if (sent) assert.equal(commands(env, 'handoff')[0].args[7], 'foreign')
+      assert.deepEqual(view.bot?.pending, pending ? [{ msgId: 'msg_alpha', state: pending }] : [])
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+for (const [name, send] of [['confirmed', sendOk], ['unconfirmed', { raw: 'cut' }]] as const) {
+  test('a ' + name + ' notice to the bot delays the automatic restart to the next read', async () => {
+    const second = { ...alphaQuestion, msg_id: 'msg_second' }
+    const item = mockItem(alphaQuestion, 'home', 9)
+    const env = rotating(homeTurn('settled'), { [key]: markFor(alphaQuestion, { item: 9, tab: undefined }) })
+    sourceState(env, { ...fixture.alpha, questions: [alphaQuestion, second] })
+    env.botResponses({ ...openHome, chats: homeTurn('settled'), 'after-restart': chatList('fresh'),
+      'page:': page(item), 'item:9': { result: item }, send: [send, sendOk] })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      const view = await readAfterBotRefresh(worker)
+      assert.equal(commands(env, '--item').length, 1)
+      assert.equal(commands(env, 'new-chat').length, 0)
+      assert.deepEqual(view.bot?.pending, [{ msgId: 'msg_second', state: 'retenida' }])
+      await refreshBotCycle(worker)
+      assert.equal(commands(env, 'new-chat').length, 1)
+      assert.equal(commands(env, '--chat').length, 1)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  })
+}
+
+test('a question behind an unpublished item is retenida', async () => {
+  const second = { ...alphaQuestion, msg_id: 'msg_second' }
+  const env = rotating(homeTurn('settled'), { 'bot:chat': { id: 'home', count: 11 } })
+  sourceState(env, { ...fixture.alpha, questions: [alphaQuestion, second] })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    assert.deepEqual((await readAfterBotRefresh(worker)).bot?.pending, [{ msgId: 'msg_second', state: 'retenida' }])
+    assert.equal(commands(env, '--chat').length, 1)
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+})
+
+test('a retry that falls in the wait keeps envio_sin_confirmar', async () => {
+  const env = rotating(homeTurn('open'), { [key]: markFor(alphaQuestion, { state: 'envio_sin_confirmar' }) })
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    const view = await worker.request('bot', { retry: 'msg_alpha' })
+    assert.deepEqual(view.pending, [{ msgId: 'msg_alpha', state: 'envio_sin_confirmar' }])
+    assert.equal(commands(env, 'new-chat').length, 0)
+    assert.equal(commands(env, 'handoff').length, 0)
+  } finally {
+    await worker.deactivate()
     env.cleanup()
   }
 })

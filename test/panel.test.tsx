@@ -1514,6 +1514,31 @@ test('REQ-6: all bot pending items and retries disappear when bot is off', async
   } finally { ui.unmount() }
 })
 
+test('retained questions get their own notice without retry, apart from the ones to review', async () => {
+  let channel: import('../src/protocol').ChannelStatus = { kind: 'bot' }
+  let pending: BotStatus['pending'] = [{ msgId: 'msg_a', state: 'retenida' }]
+  const ui = await mount(panel, { host: mockHost({ requests: {
+    pendientes: () => ({ ...snapshot([a]), channels: channelFixture(channel), bot: { stale: [], pending } })
+  } }) })
+  const titles = () => ui.findAll({ type: 'Callout' }).map(node => node.props.title)
+  try {
+    assert.deepEqual(titles(), ['1 pregunta todavía no llegó al bot'])
+    assert.ok(ui.find({ text: 'Sale cuando el bot termine lo que está haciendo. También podés contestarla acá.' }))
+    assert.equal(ui.find(retryBotButton), null)
+
+    pending = [{ msgId: 'msg_a', state: 'retenida' }, { msgId: 'msg_b', state: 'retenida' },
+      { msgId: 'msg_c', state: 'envio_sin_confirmar' }]
+    await ui.post('pendientes.changed', { ok: true })
+    assert.deepEqual(titles(), ['El bot necesita que revises 1 pregunta', '2 preguntas todavía no llegaron al bot'])
+    assert.ok(ui.find({ text: 'Salen cuando el bot termine lo que está haciendo. También podés contestarlas acá.' }))
+    assert.equal(ui.findAll(retryBotButton).length, 1)
+
+    channel = { kind: 'panel', defaulted: false }
+    await ui.post('pendientes.changed', { ok: true })
+    assert.deepEqual(titles(), [])
+  } finally { ui.unmount() }
+})
+
 test('A7: warns that the bot is not delivering when the relay found no open Home', async () => {
   const ui = await mount(panel, { host: mockHost({ requests: {
     pendientes: () => ({ ...snapshot([a]), channels: channelFixture({ kind: 'bot', delivering: false }), bot: { stale: [], pending: [] } })

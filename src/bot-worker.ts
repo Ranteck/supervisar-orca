@@ -318,6 +318,17 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     let failure: ReturnType<typeof issue> | undefined
     let pauseIssue: ReturnType<typeof issue> | undefined
     let deadline: number | undefined
+    let noticed = false
+    // A restart drops the Home's unread mail, so mail that may have gone out in this pass delays the automatic one.
+    const mailBot = async (send: Promise<void>) => {
+      try {
+        await send
+        noticed = true
+      } catch (cause) {
+        noticed ||= !notDelivered(cause, issue(cause, 'avisar al ítem'))
+        throw cause
+      }
+    }
     let channelRead: Awaited<ReturnType<typeof readChannelStatus>> | undefined
     let loaded = false
     let activation: Activation | undefined
@@ -539,7 +550,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           open.get(mark.msgId)?.question.orchestrator ?? mark.orchestrator ?? UNNAMED)
         let noteFailure: ReturnType<typeof issue> | undefined
         try {
-          await noteBotItem(...args, item, { action: 'avisar', text: noteText(code, first, ...others) })
+          await mailBot(noteBotItem(...args, item, { action: 'avisar', text: noteText(code, first, ...others) }))
         } catch (cause) {
           noteFailure = issue(cause, 'avisar al ítem')
           failure ??= noteFailure
@@ -771,7 +782,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           await save(mark = { ...mark, noted: reopen ? 'reabrir' : true })
           let noteFailure: ReturnType<typeof issue> | undefined
           try {
-            await noteBotItem(...args, item.number, notice)
+            await mailBot(noteBotItem(...args, item.number, notice))
           } catch (cause) {
             noteFailure = issue(cause, 'avisar al ítem')
             failure ??= noteFailure
@@ -790,7 +801,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           let linkFailure: ReturnType<typeof issue> | undefined
           try {
             const link = await tabDispatch(...args, row.question.terminal, title)
-            await linkBotItem(...args, item.number, link)
+            await mailBot(linkBotItem(...args, item.number, link))
           } catch (cause) {
             linkFailure = issue(cause, 'enlazar pestaña')
           }
@@ -815,7 +826,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             let noteFailure: ReturnType<typeof issue> | undefined
             let noteRejected = false
             try {
-              await noteBotItem(...args, item.number, { action: 'avisar', text: noteText('comentario_sin_confirmar', commentAsker) })
+              await mailBot(noteBotItem(...args, item.number, { action: 'avisar', text: noteText('comentario_sin_confirmar', commentAsker) }))
             } catch (cause) {
               noteFailure = issue(cause, 'avisar al ítem')
               noteRejected = notDelivered(cause, noteFailure)
@@ -884,7 +895,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
                 try {
                   const noticeReason = unconfirmed ? 'comentario_sin_confirmar'
                     : sendFailure ? 'comentario_rechazado' : 'comentario_sin_pestana'
-                  await noteBotItem(...args, item.number, { action: 'avisar', text: noteText(noticeReason, commentAsker) })
+                  await mailBot(noteBotItem(...args, item.number, { action: 'avisar', text: noteText(noticeReason, commentAsker) }))
                 } catch (cause) {
                   noteFailure = issue(cause, 'avisar al ítem')
                   failure ??= noteFailure
@@ -927,6 +938,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         let restart = parseStored('bot:restart', () => storedRestart(restartValue))
         if (invalidStorage.length > beforeRouting) showUnsent()
         let restarted = false
+        let held = false
         for (const { msgId, trigger } of possible) {
           const row = open.get(msgId)!
           const existingMark = marks.get(msgId)
@@ -956,11 +968,39 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             lastChannel = channelRead.status
             return false
           }
+          // Never over a state the question already has in this pass, nor on a marked one: its retry does not repeat.
+          const hold = () => {
+            if (!existingMark && !transient.has(msgId)) transient.set(msgId, { msgId, state: 'retenida' })
+          }
+          if (held) {
+            hold()
+            continue
+          }
           if (!(await ensureBotChannel())) break
           const foreign = chat && chat.id !== home.id
           const automaticRetry = restart && restart !== 'manual' && !foreign
-          const route = relayChat(automaticRetry ? undefined : chat, home, awaiting.size > 0, restart === 'manual', now)
-          if ('wait' in route || (restarted && 'restart' in route)) break
+          const routeFor = (current: NonNullable<typeof home>) =>
+            relayChat(automaticRetry ? undefined : chat, current, awaiting.size > 0, restart === 'manual', now)
+          let route = routeFor(home)
+          if ('restart' in route && !restarted && restart !== 'manual') {
+            if (noticed) route = { wait: true }
+            else {
+              // The first read can be several seconds old: a turn may have opened since.
+              const latest = await readHome()
+              if (!latest) {
+                failure ??= homeFailure
+                showUnsent()
+                break
+              }
+              route = latest.id !== home.id ? { use: latest.id, adopt: true } : routeFor(latest)
+              home = latest
+            }
+          }
+          if ('wait' in route || (restarted && 'restart' in route)) {
+            held = true
+            hold()
+            continue
+          }
           if ('restart' in route) {
             restarted = true
             const reason = restart ?? (chat ? 'count' : 'first')
@@ -1079,12 +1119,13 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         ? { operation: 'interpretar storage del bot', code: 'invalid_storage', keys: invalidStorage } : undefined
       const reported = failure ?? storageIssue ?? pauseIssue ?? noteIssue
       const warnings = [storageIssue, noteIssue].filter(warning => warning && warning !== reported)
+      const held = status.pending.filter(row => row.state === 'retenida').length
       log('bot.refresh', {
         outcome: source.unreadable.size || source.view.incomplete ? 'degraded'
           : failure ? 'error' : storageIssue || pauseIssue || noteIssue || channelRead?.errorCode ? 'degraded' : 'success',
         channel: lastChannel?.kind,
         ...(channelRead?.errorCode && { channel_code: channelRead.errorCode }),
-        pending: status.pending.length, stale: status.stale.length, ...reported,
+        pending: status.pending.length, stale: status.stale.length, ...(held && { held }), ...reported,
         ...(warnings.length && { warnings })
       })
     }

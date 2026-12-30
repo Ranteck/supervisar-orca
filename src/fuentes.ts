@@ -402,7 +402,9 @@ def show_items(numbers):
 
 def home_chat():
     data = cli(["bot", "chats", *flag("--bot", bot)])
-    matches = [dict(id=checked(chat["id"], str), lastActivityAt=checked(chat["lastActivityAt"], int))
+    matches = [dict(id=checked(chat["id"], str), lastActivityAt=checked(chat["lastActivityAt"], int),
+                    **({} if chat.get("lastTurn") is None or checked(chat["lastTurn"], dict).get("state") == "settled"
+                       else dict(busy=True)))
                for chat in checked(data["chats"], list)
                if chat.get("home") is True and chat.get("homeOf") == "owner"
                and checked(chat["closed"], bool) is False]
@@ -1142,8 +1144,8 @@ export async function botPaused(
 
 export async function homeChat(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string
-): Promise<{ id: string; lastActivityAt: number } | undefined> {
-  return (await runBotCommand<{ id: string; lastActivityAt: number } | null>(
+): Promise<{ id: string; lastActivityAt: number; busy?: true } | undefined> {
+  return (await runBotCommand<{ id: string; lastActivityAt: number; busy?: true } | null>(
     orca, workspaceId, own, 'orca bot chats', bot, null
   )) ?? undefined
 }

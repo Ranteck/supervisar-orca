@@ -73,8 +73,12 @@ test('uses the current Home, adopting a foreign restart and respecting rotation 
   assert.deepEqual(relayChat(full, home, false, false, now), { restart: true })
   assert.deepEqual(relayChat(full, home, true, false, now), { wait: true })
   const active = { ...home, lastActivityAt: now - 4 * minute }
-  assert.deepEqual(relayChat(full, active, false, false, now), { wait: true })
-  assert.deepEqual(relayChat(undefined, active, false, false, now), { wait: true })
+  assert.deepEqual(relayChat(full, active, false, false, now), { restart: true })
+  assert.deepEqual(relayChat(undefined, active, false, false, now), { restart: true })
+  const busy = { ...active, busy: true as const }
+  assert.deepEqual(relayChat(full, busy, false, false, now), { wait: true })
+  assert.deepEqual(relayChat(undefined, busy, false, false, now), { wait: true })
+  assert.deepEqual(relayChat(full, { ...home, busy: true }, false, false, now), { restart: true })
   assert.deepEqual(relayChat(chat, active, false, true, now), { restart: true })
   assert.deepEqual(relayChat(chat, active, true, true, now), { wait: true })
   assert.deepEqual(relayChat(full, { ...home, id: 'new_home' }, true, true, now),

@@ -114,7 +114,7 @@ Las preguntas llegan al Inicio del bot, sin abrir pestañas nuevas, y aparecen e
 
 Con `bot` prendido, al final de cada lectura el worker escribe `~/.local/state/supervisar/bot-reconocidas.json` con los `msg_id` de las preguntas que ya tienen ítem, sin su texto; `guardia` lo lee para avisar de las que no aparecen en el bot.
 
-El worker reinicia el Inicio la primera vez que lo usa y cada 12 preguntas para renovar el contexto. También podés pedirlo con **Reiniciar chat del bot**. El pedido se guarda y se procesa en una tanda de envíos cuando ninguna pregunta espera su ítem; el automático espera además a que pasen 5 minutos sin actividad en el Inicio.
+El worker reinicia el Inicio la primera vez que lo usa y cada 12 preguntas para renovar el contexto. También podés pedirlo con **Reiniciar chat del bot**. El pedido se guarda y se procesa en una tanda de envíos cuando ninguna pregunta espera su ítem. El automático espera además a que el bot termine su turno, salvo que el Inicio lleve 5 minutos sin actividad, y a la lectura siguiente si en la misma le mandó un aviso al bot. Mientras tanto, el panel dice cuántas preguntas todavía no llegaron al bot.
 
 Con `bot` apagado, el worker relee los ítems de preguntas abiertas y los ya contestados o cerrados en los que todavía podés comentar. Si `orca bot list` dice que el bot está pausado, solo relee estos últimos. Si esa consulta falla, sigue leyendo ambos grupos y lo registra como `degraded`.
 

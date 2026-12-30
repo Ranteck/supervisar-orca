@@ -106,7 +106,8 @@ export default defineCheck({
           { msgId: 'msg_largo', state: 'envio_sin_confirmar' },
           { msgId: 'msg_ruta', state: 'respuesta_sin_confirmar', reason: 'fallo_envio' },
           { msgId: 'msg_vieja', state: 'sin_chat' },
-          { msgId: 'msg_cerrada', state: 'rechazada', reason: 'respondida' }
+          { msgId: 'msg_cerrada', state: 'rechazada', reason: 'respondida' },
+          { msgId: 'msg_retenida', state: 'retenida' }
         ] }
       }
     }

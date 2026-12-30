@@ -572,7 +572,7 @@ function ClosedNotices() {
   })}</>
 }
 
-const botStates: Record<BotStatus['pending'][number]['state'], { label: string; detail: string }> = {
+const botStates: Record<Exclude<BotStatus['pending'][number]['state'], 'retenida'>, { label: string; detail: string }> = {
   envio_sin_confirmar: { label: 'Envío sin confirmar', detail: 'El bot todavía no confirmó el ítem.' },
   respuesta_sin_confirmar: { label: 'Respuesta sin confirmar', detail: 'No se pudo confirmar que el orquestador recibió la respuesta.' },
   rechazada: { label: 'Elección rechazada', detail: 'No se pudo enviar la elección.' },
@@ -616,14 +616,16 @@ async function controlBot(input: PluginRequests['bot']['input'], place: 'top' | 
 }
 
 function BotPending({ pending: all, entries, isBot }: { pending: BotStatus['pending']; entries: Entry[]; isBot: boolean }) {
-  const pending = isBot ? all : []
-  if (pending.length === 0) return null
+  if (!isBot || all.length === 0) return null
+  // A held question goes out by itself: there is nothing to review or retry.
+  const pending = all.flatMap(item => item.state === 'retenida' ? [] : [{ ...item, state: item.state }])
+  const held = all.length - pending.length
   const busy = read(botBusy) || read(channelsBusy)
   const retryItems = pending.filter(item => item.state === 'envio_sin_confirmar')
   const titleText = pending.length === 1
     ? 'El bot necesita que revises 1 pregunta'
     : `El bot necesita que revises ${pending.length} preguntas`
-  return <Callout tone="warning" title={titleText}>
+  return <>{pending.length > 0 && <Callout tone="warning" title={titleText}>
     <Stack gap="xs">
       <List label="Pendientes del bot">
         {pending.map(({ msgId, state, reason }) => {
@@ -648,7 +650,12 @@ function BotPending({ pending: all, entries, isBot }: { pending: BotStatus['pend
         </Row>
       })}
     </Stack>
-  </Callout>
+  </Callout>}
+  {held > 0 && <Callout tone="info" title={held === 1 ? '1 pregunta todavía no llegó al bot' : `${held} preguntas todavía no llegaron al bot`}>
+    <Text>{held === 1
+      ? 'Sale cuando el bot termine lo que está haciendo. También podés contestarla acá.'
+      : 'Salen cuando el bot termine lo que está haciendo. También podés contestarlas acá.'}</Text>
+  </Callout>}</>
 }
 
 const channelLabels: Record<Channel, string> = {
