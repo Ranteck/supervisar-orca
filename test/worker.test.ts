@@ -7422,3 +7422,256 @@ test('the plugin and guardia agree on the questions of the shared fixture', () =
     assert.deepEqual([...plugin].sort(), expected.sort(), caso.nombre)
   }
 })
+
+// A follow-up: msg_again replaces msg_alpha, whose item is number 9.
+const againQuestion = { ...alphaQuestion, msg_id: 'msg_again', replaces: ['msg_alpha'] }
+const againKey = 'bot:sent:msg_again'
+const asking = (...questions: (typeof againQuestion)[]) => ({ ...fixture.alpha, questions,
+  closed_questions: { msg_alpha: { reason: 'replaced', answers: [], terminal: 'term_alpha_orq' } } })
+type Item = ReturnType<typeof mockItem> & { item: { lastEventId?: string; description: string; status: string } }
+const touched = (item: Item) => {
+  item.item.lastEventId = item.events.at(-1)?.id
+  return item
+}
+const answeredItem = (status = 'done', choice: string | undefined = 'a) CSV', chat = 'home'): Item =>
+  touched(mockItem(alphaQuestion, chat, 9, choice, status))
+const openItem = (): Item => touched(mockItem(alphaQuestion, 'home', 9))
+// The first command of the follow-up: the item is reopened with the new description.
+const rewritten = (item: Item, question = againQuestion, id = 'e4') => {
+  item.events.push({ id, kind: 'edited', actor: { kind: 'bot' }, data: { fields: { description: {} } } } as never)
+  item.item.description = botBrief(question, 'alpha').description
+  item.item.status = 'in_progress'
+  return touched(item)
+}
+// The second command: the new question and its buttons.
+const askedAgain = (item: Item, question = againQuestion, id = 'e5') => {
+  const brief = botBrief(question, 'alpha')
+  item.events.push({ id, kind: 'commented', actor: { kind: 'bot' },
+    data: { ask: { questions: [{ prompt: brief.ask, options: brief.buttons.map(label => ({ label })) }] } } })
+  item.item.status = 'needs_you'
+  return touched(item)
+}
+const ownerSays = (item: Item, id: string, text: string, answers?: string) => {
+  item.events.push({ id, kind: 'commented', actor: { kind: 'owner' }, data: { text, ...(answers && { answers }) } })
+  if (answers) item.item.status = 'done'
+  return touched(item)
+}
+const watched = (options: Parameters<typeof markFor>[1] = {}) => ({
+  ...markFor(alphaQuestion, { item: 9, answer: 'respondida', closedAt: Date.now(), ...options }),
+  commentAt: Date.now(), commentEventId: 'e3'
+})
+const served = (item: Item) => ({ ...openHome, 'page:': page(item), 'item:9': { result: item } })
+const handoffs = (env: ReturnType<typeof setupPanelEnv>) => env.botCalls()
+  .filter(call => call.args.includes('handoff'))
+  .map(call => ({ to: call.args.includes('--item') ? 'item ' + call.args[call.args.indexOf('--item') + 1] : 'chat',
+    subject: call.args[call.args.indexOf('--subject') + 1], body: call.body ?? '' }))
+const destinations = (env: ReturnType<typeof setupPanelEnv>) => handoffs(env).map(row => [row.to, row.subject])
+const stored = (env: ReturnType<typeof setupPanelEnv>, at: string) =>
+  env.host.data().storage[at] as Record<string, unknown> | undefined
+
+async function followUp(storage: Record<string, JsonValue>, item: Item, check: (kit: {
+  env: ReturnType<typeof setupPanelEnv>
+  worker: () => Awaited<ReturnType<typeof mountWorker>>
+  serve: (responses?: Record<string, unknown>) => void
+  again: () => Promise<Awaited<ReturnType<typeof refreshBotCycle>>>
+}) => Promise<void>, report: unknown = asking(againQuestion)) {
+  const env = setupPanelEnv(undefined, false, true, { storage: { 'bot:chat': { id: 'home', count: 1 }, ...storage } })
+  sourceState(env, report)
+  env.botResponses(served(item))
+  const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+  try {
+    await readAfterBotRefresh(worker)
+    await check({ env, worker: () => worker, serve: responses => env.botResponses({ ...served(item), ...responses }),
+      again: () => refreshBotCycle(worker) })
+  } finally {
+    await worker.deactivate()
+    env.cleanup()
+  }
+}
+
+test('a follow-up of an answered, watched and unchanged item reopens that item and takes only the new answer', async () => {
+  const item = answeredItem()
+  await followUp({ [key]: watched() as never }, item, async ({ env, worker, serve, again }) => {
+    assert.deepEqual(destinations(env), [['item 9', 'msg_again']])
+    const forward = worker().logs.find(line => line.includes('bot.forward'))!
+    assert.equal(JSON.parse(forward).item, 9)
+    assert.equal(forward.includes(againQuestion.question), false)
+    const [{ body }] = handoffs(env)
+    for (const part of ['orca bot item set 9 --status in-progress --description-file -',
+      'orca bot item set 9 --status needs-you --ask "<pregunta>" --comment-file -',
+      'Mensaje original: msg_again', 'cerralo con estado `done`', 'Si comentás después de cerrado: ']) {
+      assert.ok(body.includes(part), part)
+    }
+    assert.equal(stored(env, key), undefined)
+    const mark = stored(env, againKey)!
+    assert.deepEqual([mark.after, mark.continues, mark.item, mark.chatId, mark.commentEventId, mark.state],
+      ['e3', 'msg_alpha', undefined, 'home', 'e3', 'enviado'])
+    assert.equal((stored(env, 'bot:chat') as { count: number }).count, 2)
+
+    rewritten(item)
+    serve()
+    await again()
+    assert.deepEqual(env.readCommands(), [])
+    assert.equal(stored(env, againKey)!.item, undefined)
+
+    askedAgain(item)
+    serve()
+    await again()
+    assert.deepEqual(env.readCommands(), [])
+    assert.equal(stored(env, againKey)!.item, 9)
+    assert.deepEqual(readReconocidas(env).reconocidas, ['msg_again'])
+
+    ownerSays(item, 'e6', 'a) CSV', 'e5')
+    serve()
+    await again()
+    await again()
+    assert.deepEqual(replies(env), [['msg_again', 'a) CSV']])
+    assert.deepEqual(destinations(env), [['item 9', 'msg_again']])
+  })
+})
+
+test('a follow-up reaches the item of a renewed chat and its answer is recognized', async () => {
+  const item = answeredItem('done', 'a) CSV', 'oldchat')
+  await followUp({ [key]: watched({ chatId: 'oldchat' }) as never }, item, async ({ env, serve, again }) => {
+    assert.deepEqual(destinations(env), [['item 9', 'msg_again']])
+    assert.equal(stored(env, againKey)!.chatId, 'oldchat')
+    ownerSays(askedAgain(rewritten(item)), 'e6', 'b) JSON', 'e5')
+    serve()
+    await again()
+    assert.deepEqual(replies(env), [['msg_again', 'b) JSON']])
+  })
+})
+
+test('a question replaced before being answered keeps its item open, twice in a row', async () => {
+  const item = openItem()
+  await followUp({ [key]: markFor(alphaQuestion, { item: 9 }) as never }, item, async ({ env, serve, again }) => {
+    // No closing note for the replaced question: its item carries on.
+    assert.deepEqual(destinations(env), [['item 9', 'msg_again']])
+    askedAgain(rewritten(item, againQuestion, 'e3'), againQuestion, 'e4')
+    serve()
+    await again()
+    const third = { ...againQuestion, msg_id: 'msg_third', replaces: ['msg_alpha', 'msg_again'] }
+    sourceState(env, asking(third))
+    await again()
+    assert.deepEqual(destinations(env), [['item 9', 'msg_again'], ['item 9', 'msg_third']])
+    assert.deepEqual([stored(env, againKey), stored(env, 'bot:sent:msg_third')!.after], [undefined, 'e4'])
+  })
+})
+
+test('a follow-up goes to a new item when the old one cannot carry it on', async () => {
+  const canceled = answeredItem('canceled', undefined)
+  const edited = openItem()
+  edited.events.push({ id: 'e3', kind: 'edited', actor: { kind: 'owner' }, data: { fields: { title: {} } } } as never)
+  for (const [name, mark, item, extra] of [
+    ['canceled', markFor(alphaQuestion, { item: 9 }), canceled, {}],
+    ['edited', markFor(alphaQuestion, { item: 9 }), touched(edited), {}],
+    ['unreadable', markFor(alphaQuestion, { item: 9 }), openItem(), { 'item:9': { error: 'runtime_error' } }],
+    ['no mark', undefined, openItem(), {}],
+    ['half-sent comment', { ...watched(), commentState: 'enviando' }, answeredItem(),
+      { send: [{ error: 'runtime_error' }, sendOk] }],
+    ['undelivered notice', markFor(alphaQuestion, { item: 9, answer: 'rechazada', reason: 'largo', closedAt: Date.now() }), answeredItem(),
+      { send: [{ error: 'runtime_error' }, sendOk] }]
+  ] as const) {
+    const env = setupPanelEnv(undefined, false, true, { storage: {
+      'bot:chat': { id: 'home', count: 1 }, ...(mark && { [key]: mark as never })
+    } })
+    sourceState(env, asking(againQuestion))
+    env.botResponses({ ...served(item), ...extra })
+    const worker = await mountStarted(fixtureWorker(env.root), { host: env.host })
+    try {
+      await readAfterBotRefresh(worker)
+      assert.deepEqual(handoffs(env).filter(row => row.subject === 'msg_again').map(row => row.to), ['chat'], name)
+      assert.equal(stored(env, againKey)!.after, undefined, name)
+    } finally {
+      await worker.deactivate()
+      env.cleanup()
+    }
+  }
+})
+
+test('of two questions replacing the same one, the second goes to a new item', async () => {
+  const other = { ...againQuestion, msg_id: 'msg_other' }
+  await followUp({ [key]: watched() as never }, answeredItem(), async ({ env }) => {
+    assert.deepEqual(destinations(env), [['item 9', 'msg_again'], ['chat', 'msg_other']])
+  }, asking(againQuestion, other))
+})
+
+test('a cut between saving the follow-up mark and dropping the old one neither repeats nor loses it', async () => {
+  const item = askedAgain(rewritten(answeredItem()))
+  const mark = { ...markFor(againQuestion), chatId: 'home', after: 'e3', continues: 'msg_alpha', commentEventId: 'e3' }
+  await followUp({ [key]: watched() as never, [againKey]: mark as never }, item, async ({ env }) => {
+    assert.equal(stored(env, key), undefined)
+    assert.equal(stored(env, againKey)!.item, 9)
+    assert.deepEqual(destinations(env), [])
+    assert.deepEqual(env.readCommands(), [])
+  })
+})
+
+test('an unread follow-up holds the renewal, by cap and by hand, without being lost or sent twice', async () => {
+  const later = { ...alphaQuestion, msg_id: 'msg_later', replaces: [] as string[] }
+  for (const [count, manual] of [[11, false], [1, true]] as const) {
+    mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    const item = answeredItem()
+    await followUp({ 'bot:chat': { id: 'home', count }, [key]: watched() as never }, item, async ({ env, worker, serve, again }) => {
+      assert.deepEqual(destinations(env), [['item 9', 'msg_again']])
+      sourceState(env, asking(againQuestion, later))
+      serve({ 'after-restart': chatList('fresh') })
+      if (manual) await worker().request('bot', { newChat: true })
+      const held = await again()
+      assert.equal(commands(env, 'new-chat').length, 0)
+      assert.deepEqual(held.pending, [{ msgId: 'msg_later', state: 'retenida' }])
+      mock.timers.tick(10 * 60_000)
+      const after = await again()
+      assert.equal(commands(env, 'new-chat').length, 1)
+      assert.ok(after.pending.some(row => row.msgId === 'msg_again' && row.state === 'envio_sin_confirmar'))
+      assert.equal(handoffs(env).filter(row => row.subject === 'msg_again').length, 1)
+    })
+    mock.timers.reset()
+  }
+})
+
+test('an unconfirmed follow-up is not recognized, and Reintentar makes a new item', async () => {
+  const mark = { ...markFor(againQuestion, { at: Date.now() - 11 * 60_000 }), after: 'e3', continues: 'msg_alpha', commentEventId: 'e3' }
+  await followUp({ [againKey]: mark as never }, answeredItem(), async ({ env, worker, again }) => {
+    assert.deepEqual(readReconocidas(env).reconocidas, [])
+    assert.equal(stored(env, againKey)!.state, 'envio_sin_confirmar')
+    await worker().request('bot', { retry: 'msg_again' })
+    await again()
+    assert.deepEqual(destinations(env), [['chat', 'msg_again']])
+    const retried = stored(env, againKey)!
+    assert.deepEqual([retried.after, retried.continues, retried.commentEventId], [undefined, undefined, undefined])
+  })
+})
+
+test('Reintentar of a half-done follow-up makes a new item and never applies the old answer', async () => {
+  const item = rewritten(answeredItem())
+  const mark = { ...markFor(againQuestion, { at: Date.now() - 11 * 60_000 }), after: 'e3', continues: 'msg_alpha' }
+  await followUp({ [againKey]: mark as never }, item, async ({ env, worker, again }) => {
+    await worker().request('bot', { retry: 'msg_again' })
+    await again()
+    await again()
+    assert.deepEqual(destinations(env), [['chat', 'msg_again']])
+    assert.deepEqual(env.readCommands(), [])
+  })
+})
+
+test('comments written before the new question reach the asker once', async () => {
+  for (const replacedOpen of [false, true]) {
+    const item = replacedOpen ? openItem() : answeredItem()
+    const old = replacedOpen ? markFor(alphaQuestion, { item: 9 }) : watched()
+    if (replacedOpen) ownerSays(item, 'c1', 'Antes del reemplazo')
+    await followUp({ [key]: old as never }, item, async ({ env, serve, again }) => {
+      ownerSays(item, 'c2', 'Entre una y otra')
+      ownerSays(askedAgain(rewritten(item)), 'e6', 'a) CSV', 'e5')
+      serve()
+      await again()
+      sourceState(env, { ...fixture.alpha, questions: [],
+        closed_questions: { msg_again: { reason: 'answered', answers: ['a) CSV'], origin: 'other', terminal: 'term_alpha_orq' } } })
+      await again()
+      await again()
+      const passed = env.botCalls().filter(call => call.args[1] === 'send' && call.args[3] === 'term_alpha_orq')
+        .map(call => call.body!.split('\n\n')[1])
+      assert.deepEqual(passed, replacedOpen ? ['Antes del reemplazo', 'Entre una y otra'] : ['Entre una y otra'])
+    })
+  }
+})

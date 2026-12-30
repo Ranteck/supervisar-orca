@@ -257,7 +257,7 @@ test('botBrief keeps long summary + context + recipient within 8000 and preserve
   const data = JSON.parse(fresh.body.split('Datos citados (JSON):\n')[1])
   assert.ok(data.Comentario.length <= 8000)
   assert.ok(fresh.description.includes('Contexto: ' + q.context))
-  assert.ok(data.Comentario.endsWith('Tu respuesta le llega a orq-largo, de Alpha. Si te contesta, llega en un ítem nuevo.'))
+  assert.ok(data.Comentario.endsWith('Tu respuesta le llega a orq-largo, de Alpha. Si te repregunta, sigue en este ítem.'))
 
   // An item published before the recipient notice changed still matches its stored publication and legacyPublication.
   const oldPub = legacyPublication(q, 'Alpha')
@@ -287,8 +287,8 @@ test('botBrief new recipient wording does not change publication fields compared
   const fresh = botBrief(q, 'Alpha')
   const { body, ...publication } = fresh
   assert.equal('body' in publication, false)
-  assert.equal(publication.description.includes('Si te contesta'), false)
-  assert.equal(body.includes('Si te contesta, llega en un ítem nuevo.'), true)
+  assert.equal(publication.description.includes('Si te repregunta'), false)
+  assert.equal(body.includes('Si te repregunta, sigue en este ítem.'), true)
   const events: BotEvent[] = [
     { id: 'made', kind: 'made', actor: 'bot', title: publication.title, description: publication.description },
     { id: 'ask', kind: 'updated', actor: 'bot', ask: { prompt: publication.ask, labels: publication.buttons } }

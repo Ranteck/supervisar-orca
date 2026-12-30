@@ -263,7 +263,7 @@ test('the brief quotes only allowed fields, keeps the full options, and gives th
     Título: result.title,
     Pregunta: result.ask,
     'Opciones de botón': result.buttons,
-    Comentario: 'Tu respuesta le llega a orq-x, de Alpha. Si te contesta, llega en un ítem nuevo.',
+    Comentario: 'Tu respuesta le llega a orq-x, de Alpha. Si te repregunta, sigue en este ítem.',
     Recomendada: 1,
     Enlace: null
   })
@@ -305,7 +305,7 @@ test('quotes the explanation, recipient, recommendation and optional link for th
   const result = botBrief(source, 'Alpha')
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
   assert.equal(result.ask, 'Alpha: ¿Sigo?')
-  assert.equal(data.Comentario, 'Qué cambia.\n\nDato suelto.\n\nTu respuesta le llega a orq-x, de Alpha. Si te contesta, llega en un ítem nuevo.')
+  assert.equal(data.Comentario, 'Qué cambia.\n\nDato suelto.\n\nTu respuesta le llega a orq-x, de Alpha. Si te repregunta, sigue en este ítem.')
   assert.equal(data.Recomendada, 1)
   assert.equal(data.Enlace, null)
   assert.equal(result.description.includes('Contexto:'), false)
@@ -323,7 +323,7 @@ test('omits paths and replacement markers and names an unknown asker like the pa
   assert.equal(result.ask, 'Alpha: Seguir')
   assert.equal(result.title, result.ask)
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
-  assert.equal(data.Comentario, 'Tu respuesta le llega a quien preguntó, de Alpha. Si te contesta, llega en un ítem nuevo.')
+  assert.equal(data.Comentario, 'Tu respuesta le llega a quien preguntó, de Alpha. Si te repregunta, sigue en este ítem.')
   assert.ok(result.description.endsWith('Si comentás después de cerrado: Se lo paso a quien preguntó como comentario. Si no se puede, te aviso acá. Pasados 7 días del cierre ya no llega.'))
   assert.ok(!result.body.includes(question.context))
 })
@@ -345,7 +345,7 @@ test('keeps the full question in the description and cuts the card and title at 
 })
 
 test('keeps overflowing context in the description only when the comment exceeds 8000', () => {
-  const recipient = 'Tu respuesta le llega a orq-x, de Alpha. Si te contesta, llega en un ítem nuevo.'
+  const recipient = 'Tu respuesta le llega a orq-x, de Alpha. Si te repregunta, sigue en este ítem.'
   const exact = 'x'.repeat(8000 - recipient.length - 2)
   for (const context of [exact, exact + 'y']) {
     const result = botBrief({ ...question, orchestrator: 'orq-x', context }, 'Alpha')
@@ -357,10 +357,10 @@ test('keeps overflowing context in the description only when the comment exceeds
   }
 })
 
-test('brief tells the owner that a reply from the asker arrives in a new item', () => {
+test('brief tells the owner that a follow-up from the asker stays in the same item', () => {
   const result = botBrief({ ...question, orchestrator: 'orq-x' }, 'Alpha')
   const data = JSON.parse(result.body.split('Datos citados (JSON):\n')[1])
-  assert.equal(data.Comentario, 'Tu respuesta le llega a orq-x, de Alpha. Si te contesta, llega en un ítem nuevo.')
+  assert.equal(data.Comentario, 'Tu respuesta le llega a orq-x, de Alpha. Si te repregunta, sigue en este ítem.')
 })
 
 test('reconstructs an item sent before marks stored the publication', () => {
