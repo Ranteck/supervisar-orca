@@ -214,13 +214,14 @@ const commentAtOnClose = (mark: Sent, now: number): number | undefined =>
 function storedMark(value: JsonValue, key: string): Sent {
   const row = record(value)
   const msgId = identifier(row.msgId, /^msg_/)
-  const { at, sentAt, refused, trigger, state, item, choiceEventId, answer, reason, noted, closedAt, commentAt, commentEventId, commentState, after, continues, ownItem } = row
+  const { at, sentAt, refused, trigger, state, item, choiceEventId, answer, reason, noted, closedAt, commentAt, commentEventId, commentState, after, continues, ownItem, pendingClose } = row
   const activation = row.activation === undefined ? legacyId : row.activation
   if (key !== prefix + msgId || typeof activation !== 'string' ||
     !activationId.test(activation) || typeof at !== 'number' || !Number.isFinite(at) ||
     (trigger !== 'canal' && trigger !== 'fuera' && trigger !== 'umbral') ||
     (state !== 'enviando' && state !== 'enviado' && state !== 'envio_sin_confirmar') ||
     (item !== undefined && (typeof item !== 'number' || !Number.isSafeInteger(item) || item <= 0)) ||
+    (pendingClose !== undefined && (typeof pendingClose !== 'number' || !Number.isSafeInteger(pendingClose) || pendingClose <= 0)) ||
     (choiceEventId !== undefined && typeof choiceEventId !== 'string') ||
     (sentAt !== undefined && (typeof sentAt !== 'number' || !Number.isFinite(sentAt))) ||
     (refused !== undefined && !Array.isArray(refused)) ||
@@ -246,6 +247,7 @@ function storedMark(value: JsonValue, key: string): Sent {
     ...(sentAt !== undefined && { sentAt }), ...(refused !== undefined && { refused: (refused as unknown[]).map(string) }),
     reason: validReason, noted, tab, orchestrator, closedAt, commentAt, commentEventId, commentState,
     ...(after !== undefined && { after }), ...(ownItem !== undefined && { ownItem }),
+    ...(pendingClose !== undefined && { pendingClose }),
     ...(continues !== undefined && { continues: identifier(continues, /^msg_/) }),
     chatId: row.chatId === undefined ? undefined : string(row.chatId),
     publication: publication && { ask: string(publication.ask), description: string(publication.description),
@@ -361,7 +363,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     const save = async (mark: Sent) => {
       operation = 'storage.set'
       const { msgId, activation, project, at, trigger, state, chatId, item, publication, orchestrator, choiceEventId, answer,
-        reason, noted, tab, closedAt, commentAt, commentEventId, commentState, sentAt, refused, after, continues, ownItem } = mark
+        reason, noted, tab, closedAt, commentAt, commentEventId, commentState, sentAt, refused, after, continues, ownItem, pendingClose } = mark
       await set(prefix + msgId, { msgId, activation, project, at, trigger, state,
         ...(chatId !== undefined && { chatId }), ...(item !== undefined && { item }),
         ...(publication !== undefined && { publication }),
@@ -372,7 +374,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         ...(commentAt !== undefined && { commentAt }), ...(commentEventId !== undefined && { commentEventId }),
         ...(commentState !== undefined && { commentState }),
         ...(after !== undefined && { after }), ...(continues !== undefined && { continues }),
-        ...(ownItem !== undefined && { ownItem }),
+        ...(ownItem !== undefined && { ownItem }), ...(pendingClose !== undefined && { pendingClose }),
         ...(sentAt !== undefined && { sentAt }), ...(refused !== undefined && { refused }) })
       marks.set(mark.msgId, mark)
       transient.delete(mark.msgId)
@@ -605,6 +607,22 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
       }
 
+      async function closePrevious(mark: Sent): Promise<Sent> {
+        if (mark.pendingClose === undefined) return mark
+        let closeFailure: ReturnType<typeof issue> | undefined
+        try {
+          await trackMail(noteBotItem(...args, mark.pendingClose, {
+            action: 'cerrar', text: 'La pregunta se volvió a mandar en otro ítem.'
+          }))
+        } catch (cause) {
+          closeFailure = issue(cause, 'cerrar el ítem anterior')
+          failure ??= closeFailure
+        }
+        log('bot.note', { msg_id: mark.msgId, reason: 'reintento', action: 'cerrar',
+          outcome: closeFailure ? 'error' : 'success', ...closeFailure })
+        return closeFailure ? mark : { ...mark, pendingClose: undefined }
+      }
+
       const failedComments = new Set<string>()
       // The item a follow-up carries on: that of the newest question it replaces, as far as it can still be trusted.
       function continuable(row: { question: Question; project: string }) {
@@ -636,6 +654,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       for (const initial of ordered) {
         if (!marks.has(initial.msgId)) continue
         let mark = marks.get(initial.msgId)!
+        if (mark.pendingClose !== undefined) {
+          const updated = await closePrevious(mark)
+          if (updated !== mark) await save(mark = updated)
+        }
         const gone = !projects.has(mark.project)
         const row = open.get(mark.msgId)
         const chatItems = mark.chatId ? lists.get(mark.chatId) : undefined
@@ -769,13 +791,19 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
 
         const history = item && items.find(found => found.number === item.number)
         const continuingNow = isContinuing(mark.msgId)
-        // A follow-up waits for its own question; refuse any owner answer to an earlier ask in this item once without closing.
+        // Republishing a rejected answer adds another ask to this same round.
+        const earlierAsks = new Set<string>()
+        if (history && mark.after !== undefined) {
+          const boundary = history.events.findIndex(event => event.id === mark.after)
+          for (const event of history.events.slice(0, boundary + 1)) {
+            if (event.ask) earlierAsks.add(event.id)
+          }
+        }
+        const staleAnswers = item?.events.filter(event =>
+          event.actor === 'owner' && event.answers !== undefined && earlierAsks.has(event.answers)) ?? []
         if (item && linked && mark.after !== undefined && !closed && !gone) {
-          const currentAskId = item.events.findLast(event => event.ask !== undefined)?.id
-          const staleAnswers = item.events.filter(event =>
-            event.actor === 'owner' && event.answers !== undefined && event.answers !== currentAskId &&
-            !mark.refused?.includes(event.id))
           for (const stale of staleAnswers) {
+            if (mark.refused?.includes(stale.id)) continue
             const previous = mark
             await save(mark = { ...mark, refused: [...(mark.refused ?? []), stale.id] })
             let noteFailure: ReturnType<typeof issue> | undefined
@@ -874,14 +902,14 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
         if (item && linked && mark.answer === 'respuesta_sin_confirmar') note = 'sin_confirmar'
         const reopenClosedByBot = !note && !closed && !gone && !!item && linked && mark.after !== undefined &&
-          !ownerEvent(item) && item.status === 'done' && !mark.noted &&
+          staleAnswers.length > 0 && !ownerEvent(item) && item.status === 'done' && !mark.noted &&
           history?.events.findLast(event => event.kind === 'status')?.actor === 'bot'
         const reopen = row && publication && (reopenClosedByBot || note === 'largo' || note === 'multilinea' || note === 'opcion_invalida' ||
           note === 'item_distinto' || note === 'fallo_envio')
         if ((note || reopenClosedByBot) && item && !ownedElsewhere && (!mark.noted || (mark.noted === 'reabrir' && !reopen))) {
           const text = reopenClosedByBot ? 'Esta pregunta sigue abierta: tu respuesta anterior no la contestó.' : noteText(note!, orchestrator)
           const guardMsg = [...marks.values()].some(next =>
-            next.continues === mark.msgId && !next.ownItem && next.item === undefined && next.msgId !== retry)
+            next.continues === mark.msgId && !next.ownItem && next.item === undefined)
           const notice: ItemNote = reopen
             ? { action: 'reabrir', text, publication: publication!, recommended: row!.question.recommended }
             : note === 'sin_confirmar' ? { action: 'avisar', text }
@@ -1193,14 +1221,17 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           const { body, ...publication } = previous ? followBrief(row.question, row.name, previous.item.number)
             : botBrief(row.question, row.name, link)
           const sentAt = existingMark && (existingMark.sentAt ?? existingMark.at)
-          const mark: Sent = { ...(sentAt !== undefined && { sentAt }), ...(existingMark?.refused && { refused: existingMark.refused }), msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, orchestrator: row.question.orchestrator, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }), ...(ownItem && { ownItem }) }
+          let mark: Sent = { ...(sentAt !== undefined && { sentAt }), ...(existingMark?.refused && { refused: existingMark.refused }), msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, orchestrator: row.question.orchestrator, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }), ...(ownItem && { ownItem }) }
           if (previous) {
             // The item keeps its chat and title; the comments not passed yet go with it.
             Object.assign(mark, { chatId: previous.item.chatId, after: previous.last, continues: previous.old.msgId,
               commentEventId: previous.old.commentEventId ?? commentBaseline(previous.round),
               publication: { ...publication, title: previous.publication.title ?? previous.publication.ask } })
           }
+          // The delayed rewrite runs before this close, even if an earlier guarded close was skipped.
+          mark.pendingClose = existingMark?.continues ? marks.get(existingMark.continues)?.item : existingMark?.pendingClose
           await save(mark)
+          if (existingMark?.continues) mark = await closePrevious(mark)
           chat = { id: home.id, count: (chat?.count ?? 0) + 1 }
           await set('bot:chat', chat)
           let sendFailure: ReturnType<typeof issue> | undefined

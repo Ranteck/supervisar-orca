@@ -28,6 +28,7 @@ function world() {
     unconfirmedNotes: [] as { item: number; at: number }[],
     prompts: new Map<string, string>(), canceled: new Set<number>(),
     // Faults: the next handoff to an item or chat fails; the n-th storage write from now throws.
+    logs: [] as string[], failReply: false,
     sendError: '' as '' | 'orca_command_failed' | 'orca_timeout', delivered: false, crashIn: 0, crashOn: ''
   }
   const id = (prefix: string) => prefix + ++seq
@@ -206,10 +207,11 @@ function world() {
       return { terminalId: 'term_fake' }
     }
   }
-  const api = { host, log: () => {} } as unknown as OrcaWorkerApi
+  const api = { host, log: (line: string) => w.logs.push(line) } as unknown as OrcaWorkerApi
   const report = () => ({ questions: w.open ? [w.open] : [], conflicts: [], caidos: [], suspendidos: [] })
   const relay = () => botRelay(api, new Set(), async (_project, msg, _action, body) => {
     if (w.open?.msg_id !== msg) return { closed: 'replaced', answers: [] }
+    if (w.failReply) throw Object.assign(new Error('reply failed'), { code: 'orca_command_failed' })
     w.replies.push({ msg, body: body! })
     resolve()
     return { ok: true }
@@ -322,6 +324,14 @@ function broken(sim: ReturnType<typeof world>) {
     const item = w.items[number - 1]
     const line = item && firstLineOf(item.events.find(e => e.kind === 'made')?.description)
     return !!line && w.items.filter(other => firstLineOf(other.events.find(e => e.kind === 'made')?.description) === line).length > 1
+  }
+  const asking = new Set<string>()
+  for (const item of w.items) {
+    if (item.status !== 'needs_you' || isDuplicateItem(item.number)) continue
+    const msg = w.prompts.get(sim.pending(item)?.ask!.prompt ?? '')
+    if (!msg) continue
+    if (asking.has(msg)) found.push(`two items asking ${msg}`)
+    asking.add(msg)
   }
   const noticed = (item: number, at: number) =>
     w.notes.some(n => n.item === item && n.at > at) || w.unconfirmedNotes.some(n => n.item === item && n.at > at)
@@ -612,6 +622,7 @@ clocked('req 6: followBrief clarifies closing rule; bot-closed item reopens once
   await sim.cycle()
   const handoff = sim.w.handoffs.findLast(job => job.item === 1)!
   assert.match(handoff.body, /Cerrá este ítem solo cuando el dueño responda a la última pregunta/)
+  assert.ok(sim.ownerAnswers(1))
   sim.drain()
   await sim.cycle()
   // Bot closes item 1 erroneously (last status event actor: bot)
@@ -787,4 +798,86 @@ clocked('mutants: continuable rejects open old mark, wrong chatId, other project
   })
   await simPair.cycle()
   assert.equal(simPair.mark('msg_q2').item, undefined)
+})
+
+for (const answered of [false, true]) {
+  clocked(`ORQ A: retry closes the late follow-up once (answered=${answered})`, async () => {
+    const sim = await published()
+    if (answered) {
+      assert.ok(sim.ownerAnswers(1))
+      await sim.settle()
+    }
+    sim.ask()
+    await sim.cycle()
+    mock.timers.tick(11 * minute)
+    await sim.cycle()
+    await sim.cycle()
+    const comment = answered ? sim.ownerComments(1) : undefined
+    await sim.retry('msg_q2')
+    await sim.retry('msg_q2')
+    sim.drain()
+    assert.equal(sim.w.items[0].status, 'done')
+    await sim.settle()
+    assert.deepEqual(broken(sim), [])
+    assert.deepEqual(sim.w.items.map(item => item.status), ['done', 'needs_you'])
+    assert.equal(sim.w.handoffs.filter(job => job.subject === 'Cerrar ítem' && !job.body.includes('Hacelo solo si')).length, 1)
+    assert.equal(sim.ownerAnswers(1), undefined)
+    if (comment) assert.deepEqual(sim.w.toTerm, [comment])
+  })
+}
+
+clocked('ORQ A: a failed close leaves the new question up and the old close pending', async () => {
+  const sim = await published()
+  sim.ask()
+  await sim.cycle()
+  mock.timers.tick(11 * minute)
+  await sim.cycle()
+  sim.w.sendError = 'orca_command_failed'
+  await sim.retry('msg_q2')
+  sim.drain()
+  assert.equal(sim.w.items[1]?.status, 'needs_you')
+  assert.equal(sim.w.items[0].status, 'needs_you')
+  sim.restart()
+  await sim.settle()
+  const closes = sim.w.logs.map(line => JSON.parse(line)).filter(e => e.event === 'bot.note' && e.reason === 'reintento')
+  assert.deepEqual(closes.map(e => [e.msg_id, e.action, e.outcome]), [
+    ['msg_q2', 'cerrar', 'error'], ['msg_q2', 'cerrar', 'success']
+  ])
+  assert.deepEqual(sim.w.items.map(item => item.status), ['done', 'needs_you'])
+  assert.deepEqual(broken(sim), [])
+})
+
+for (const [reason, text, notice] of [
+  ['largo', 'x'.repeat(501), '500 caracteres'],
+  ['multilinea', ' \n ', 'llegó vacía'],
+  ['opcion_invalida', 'a) Sí', 'qué opción elegiste'],
+  ['item_distinto', 'respuesta', 'se publicó distinto'],
+  ['fallo_envio', 'respuesta', 'no pudo entregar tu respuesta']
+] as const) {
+  clocked(`ORQ B: republishing after ${reason} does not make the answer stale`, async () => {
+    const sim = await published()
+    sim.ask(reason === 'opcion_invalida' ? { options: ['a) Sí', 'a)  Sí'] } : {})
+    await sim.settle()
+    sim.w.failReply = reason === 'fallo_envio'
+    assert.ok(sim.ownerAnswers(1, text))
+    if (reason === 'item_distinto') {
+      sim.w.items[0].events.push({ id: 'ev_edit', kind: 'edited', actor: 'owner', fields: ['description'] })
+    }
+    await sim.settle()
+    assert.equal(sim.w.handoffs.filter(job => job.subject === 'Reabrir ítem').length, 1)
+    assert.equal(sim.w.notes.filter(n => n.text.includes(notice)).length, 1)
+    assert.equal(sim.w.notes.filter(n => n.text.includes('Otra pregunta reemplazó a esta.')).length, 0)
+    assert.equal(sim.w.replies.length, 0)
+  })
+}
+
+clocked('ORQ C: the bot closes the follow-up without an answer to the earlier question', async () => {
+  const sim = await published()
+  sim.ask()
+  await sim.settle()
+  sim.w.items[0].status = 'done'
+  sim.w.items[0].events.push({ id: 'ev_close', kind: 'status', actor: 'bot' })
+  await sim.settle()
+  assert.equal(sim.w.handoffs.filter(job => job.subject === 'Reabrir ítem').length, 0)
+  assert.equal(sim.w.items[0].status, 'done')
 })

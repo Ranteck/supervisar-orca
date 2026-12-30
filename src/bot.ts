@@ -66,6 +66,8 @@ export type Sent = {
   continues?: string
   /** A retried follow-up: an item made for another question still shows that question's answer. */
   ownItem?: true
+  /** Old item still awaiting an unconditional close after a retry. */
+  pendingClose?: number
 }
 
 export type RelayChat = { id: string; count: number }
