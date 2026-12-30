@@ -275,7 +275,7 @@ def checked(value, expected):
 def text_or_empty(value):
     return "" if value is None else checked(value, str)
 
-def cli(args, body=None, allow_missing=False):
+def cli(args, body=None, allow_missing=False, done_code=None):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise subprocess.TimeoutExpired(args[:3], 18)
@@ -284,6 +284,8 @@ def cli(args, body=None, allow_missing=False):
     if data.get("ok") is not True or reply.returncode:
         error = data.get("error")
         if allow_missing and data.get("ok") is False and isinstance(error, dict) and error.get("code") == "not_found":
+            return None
+        if done_code and data.get("ok") is False and isinstance(error, dict) and error.get("code") == done_code:
             return None
         request_id = data.get("id")
         if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f-]{36}", request_id):
@@ -435,10 +437,12 @@ def perform(params):
 
 const botSend = `
 def perform(params):
-    target, destination, subject, body = params
+    target, destination, subject, body, *request = params
+    # A repeat goes out from another terminal, which Orca answers with request_mismatch: it already has that id.
     cli(["orchestration", "send", "--to", "bot:" + bot, "--type", "handoff",
-         *flag(target, destination), *flag("--subject", subject), "--body-file", "-"],
-        body=body.encode())
+         *flag(target, destination), *flag("--subject", subject),
+         *(flag("--retry-request", request[0]) if request else []), "--body-file", "-"],
+        body=body.encode(), done_code="request_mismatch" if request else None)
 `
 
 const botCommentSend = `
@@ -1163,9 +1167,10 @@ export async function restartHome(
 
 async function handoffToBot(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>,
-  bot: string, target: '--chat' | '--item', destination: string, subject: string, brief: string
+  bot: string, target: '--chat' | '--item', destination: string, subject: string, brief: string, request?: string
 ): Promise<void> {
-  await runBotCommand(orca, workspaceId, own, 'orca orchestration send', bot, [target, destination, subject, brief], botSend)
+  await runBotCommand(orca, workspaceId, own, 'orca orchestration send', bot,
+    [target, destination, subject, brief, ...(request ? [request] : [])], botSend)
 }
 
 export function sendToBot(
@@ -1177,10 +1182,12 @@ export function sendToBot(
   return handoffToBot(orca, workspaceId, own, bot, '--chat', chat, subject, brief)
 }
 
+/** `request` is the id a repeat of the same handoff must reuse so that Orca delivers it once. */
 export function sendToBotItem(
-  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, subject: string, brief: string, item: number
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, subject: string, brief: string, item: number,
+  request?: string
 ): Promise<void> {
-  return handoffToBot(orca, workspaceId, own, bot, '--item', String(item), subject, brief)
+  return handoffToBot(orca, workspaceId, own, bot, '--item', String(item), subject, brief, request)
 }
 
 export async function sendCommentToTerminal(
@@ -1190,9 +1197,7 @@ export async function sendCommentToTerminal(
   await runBotCommand(orca, workspaceId, own, 'orca orchestration send', bot, [target, 'comentario: ' + msgId, body], botCommentSend)
 }
 
-export function noteBotItem(
-  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, item: number, note: ItemNote
-): Promise<void> {
+export function noteMail(item: number, note: ItemNote): { subject: string; brief: string } {
   // The mail Orca shows the bot does not say which item it reached, so every notice names it.
   const limit = itemLimit(item)
   const set = 'orca bot item set ' + item
@@ -1227,7 +1232,14 @@ export function noteBotItem(
       : `Cerralo con ${command}.`
     brief = limit + ' ' + close + ' Si ya está cerrado, no lo reabras.'
   }
-  return handoffToBot(orca, workspaceId, own, bot, '--item', String(item), subject, brief)
+  return { subject, brief }
+}
+
+export function noteBotItem(
+  orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string, item: number, note: ItemNote
+): Promise<void> {
+  const { subject, brief } = noteMail(item, note)
+  return sendToBotItem(orca, workspaceId, own, bot, subject, brief, item)
 }
 
 const tabRunObjective = 'bot: ir a la pestaña'

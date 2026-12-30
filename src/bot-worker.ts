@@ -1,11 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import { botBrief, canAnswer, commentBaseline, commentBody, descriptionAsker, dueForward, eligibleForActivation, ITEM_WAIT, itemText, QUESTIONS_PER_CHAT, legacyPublication, linkedItem, matchesItem, matchesPublication, namesMessage, nextDeadline, noteText, ownerChoice, ownerComments, ownerEvent, parseChannel, relayChat, couldBelong, cutShort, mayBelong, sameButtons, followBrief, madeForAnother, roundOf } from './bot'
-import type { ItemNote, RelayChat, Sent } from './bot'
+import type { ItemNote, OwedNotice, RelayChat, Sent } from './bot'
 import { UNNAMED } from './pregunta'
-import { botPaused, homeChat, identifier, linkBotItem, noteBotItem, readBotItems, record, restartHome, sendCommentToTerminal, string, sendToBot, sendToBotItem, SourceError, tabDispatch } from './fuentes'
+import { botPaused, homeChat, identifier, linkBotItem, noteBotItem, noteMail, readBotItems, record, restartHome, sendCommentToTerminal, string, sendToBot, sendToBotItem, SourceError, tabDispatch } from './fuentes'
 import type { ClosedReason, readProjectState, snapshot } from './fuentes'
 import type { Activation, AnswerOrigin, BotItem, BotStatus, Channel, ChannelsState, ChannelStatus, Question, Reason } from './protocol'
 
@@ -216,6 +217,7 @@ function storedMark(value: JsonValue, key: string): Sent {
   const msgId = identifier(row.msgId, /^msg_/)
   const { at, sentAt, refused, trigger, state, item, choiceEventId, answer, reason, noted, closedAt, commentAt, commentEventId, commentState, after, continues, ownItem, pendingClose } = row
   const activation = row.activation === undefined ? legacyId : row.activation
+  if (row.pending !== undefined && !Array.isArray(row.pending)) throw new TypeError('invalid owed notices')
   if (key !== prefix + msgId || typeof activation !== 'string' ||
     !activationId.test(activation) || typeof at !== 'number' || !Number.isFinite(at) ||
     (trigger !== 'canal' && trigger !== 'fuera' && trigger !== 'umbral') ||
@@ -248,12 +250,28 @@ function storedMark(value: JsonValue, key: string): Sent {
     reason: validReason, noted, tab, orchestrator, closedAt, commentAt, commentEventId, commentState,
     ...(after !== undefined && { after }), ...(ownItem !== undefined && { ownItem }),
     ...(pendingClose !== undefined && { pendingClose }),
+    ...(row.pending !== undefined && { pending: (row.pending as unknown[]).map(storedNotice) }),
     ...(continues !== undefined && { continues: identifier(continues, /^msg_/) }),
     chatId: row.chatId === undefined ? undefined : string(row.chatId),
     publication: publication && { ask: string(publication.ask), description: string(publication.description),
       ...(publication.title !== undefined && { title: string(publication.title) }),
       buttons: (publication.buttons as unknown[]).map(string) } }
 }
+
+function storedNotice(value: unknown): OwedNotice {
+  const { request, item, subject, brief } = record(value)
+  if (typeof item !== 'number' || !Number.isSafeInteger(item) || item <= 0) throw new TypeError('invalid owed notice')
+  return { request: string(request), item, subject: string(subject), brief: string(brief) }
+}
+
+const without = (mark: Sent, request: string): Sent => {
+  const pending = mark.pending?.filter(notice => notice.request !== request)
+  return { ...mark, pending: pending?.length ? pending : undefined }
+}
+// Both marks can hold the same notice if the worker stopped between saving one and dropping the other.
+const withOwed = (mark: Sent, old: Sent): Sent => old.pending
+  ? { ...mark, pending: [...new Map([...old.pending, ...(mark.pending ?? [])].map(row => [row.request, row])).values()] }
+  : mark
 
 function storedChat(value: JsonValue | undefined): RelayChat | undefined {
   if (value == null) return undefined
@@ -363,7 +381,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     const save = async (mark: Sent) => {
       operation = 'storage.set'
       const { msgId, activation, project, at, trigger, state, chatId, item, publication, orchestrator, choiceEventId, answer,
-        reason, noted, tab, closedAt, commentAt, commentEventId, commentState, sentAt, refused, after, continues, ownItem, pendingClose } = mark
+        reason, noted, tab, closedAt, commentAt, commentEventId, commentState, sentAt, refused, after, continues, ownItem, pendingClose,
+        pending } = mark
       await set(prefix + msgId, { msgId, activation, project, at, trigger, state,
         ...(chatId !== undefined && { chatId }), ...(item !== undefined && { item }),
         ...(publication !== undefined && { publication }),
@@ -375,7 +394,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         ...(commentState !== undefined && { commentState }),
         ...(after !== undefined && { after }), ...(continues !== undefined && { continues }),
         ...(ownItem !== undefined && { ownItem }), ...(pendingClose !== undefined && { pendingClose }),
-        ...(sentAt !== undefined && { sentAt }), ...(refused !== undefined && { refused }) })
+        ...(sentAt !== undefined && { sentAt }), ...(refused !== undefined && { refused }),
+        ...(pending !== undefined && { pending }) })
       marks.set(mark.msgId, mark)
       transient.delete(mark.msgId)
     }
@@ -402,7 +422,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       }
       loaded = true
       for (const mark of [...marks.values()]) {
-        if (mark.item !== undefined && mark.continues && marks.has(mark.continues)) await drop(mark.continues)
+        const old = mark.item !== undefined && mark.continues ? marks.get(mark.continues) : undefined
+        if (!old) continue
+        if (old.pending) await save(withOwed(mark, old))
+        await drop(old.msgId)
       }
       operation = 'settings.get'
       const parsed = validSettings(source.settings)
@@ -448,6 +471,42 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         return poll ? now + minute : undefined
       }
       const args = [orca, workspaceId, own, name] as const
+      const sendOwed = (notice: OwedNotice) =>
+        trackMail(sendToBotItem(...args, notice.subject, notice.brief, notice.item, notice.request))
+      // Notices cut before Orca confirmed them go out again first, under the same request id.
+      for (const owed of [...marks.values()]) {
+        let mark = owed
+        for (const notice of owed.pending ?? []) {
+          let noteFailure: ReturnType<typeof issue> | undefined
+          try {
+            await sendOwed(notice)
+          } catch (cause) {
+            noteFailure = issue(cause, 'avisar al ítem')
+            failure ??= noteFailure
+          }
+          log('bot.note', { msg_id: mark.msgId, reason: 'repetir', item: notice.item,
+            outcome: noteFailure ? 'error' : 'success', ...noteFailure })
+          if (!noteFailure) await save(mark = without(mark, notice.request))
+        }
+      }
+      // Saves the mark together with the notice it owes. `rejected` comes back if the notice surely did not go out.
+      async function notify(next: Sent, item: number, note: ItemNote, rejected: Sent) {
+        const notice: OwedNotice = { request: randomUUID(), item, ...noteMail(item, note) }
+        let mark: Sent = { ...next, pending: [...(next.pending ?? []), notice] }
+        await save(mark)
+        let noteFailure: ReturnType<typeof issue> | undefined
+        let undelivered = false
+        try {
+          await sendOwed(notice)
+        } catch (cause) {
+          noteFailure = issue(cause, 'avisar al ítem')
+          failure ??= noteFailure
+          undelivered = notDelivered(cause, noteFailure)
+        }
+        if (undelivered) await save(mark = rejected)
+        else if (!noteFailure) await save(mark = without(mark, notice.request))
+        return { mark, noteFailure, undelivered }
+      }
 
       const possible = activation ? dueForward(questions, marks, [], activation) : []
       const retryRow = activation && retry && !answered.has(retry) ? open.get(retry) : undefined
@@ -564,20 +623,17 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const awaiting = new Set<string>()
       // One save per mark before the notice goes out; an undelivered notice leaves the answer unannounced.
       async function refuse(asked: Sent[], item: number, eventId: string, code: 'item_ambiguo' | 'item_cortado') {
-        for (const mark of asked) {
-          if (!mark.refused?.includes(eventId)) await save({ ...mark, refused: [...(mark.refused ?? []), eventId] })
-        }
+        const unannounced = asked.filter(mark => !mark.refused?.includes(eventId))
+          .map(mark => ({ ...mark, refused: [...(mark.refused ?? []), eventId] }))
+        // The notice goes with the last write: a stop before it announces again, with nothing owed yet.
+        const carrier = unannounced.pop() ?? asked.at(-1)!
+        for (const mark of unannounced) await save(mark)
         const [first = UNNAMED, ...others] = asked.map(mark =>
           open.get(mark.msgId)?.question.orchestrator ?? mark.orchestrator ?? UNNAMED)
-        let noteFailure: ReturnType<typeof issue> | undefined
-        try {
-          await trackMail(noteBotItem(...args, item, { action: 'avisar', text: noteText(code, first, ...others) }))
-        } catch (cause) {
-          noteFailure = issue(cause, 'avisar al ítem')
-          failure ??= noteFailure
-          if (notDelivered(cause, noteFailure)) {
-            for (const mark of asked) await save(mark)
-          }
+        const { noteFailure, undelivered } = await notify(carrier, item,
+          { action: 'avisar', text: noteText(code, first, ...others) }, asked.find(mark => mark.msgId === carrier.msgId)!)
+        if (undelivered) {
+          for (const mark of asked) if (mark.msgId !== carrier.msgId) await save(mark)
         }
         for (const mark of asked) log('bot.answer', { msg_id: mark.msgId, outcome: 'rejected', code, ...noteFailure })
       }
@@ -713,7 +769,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           other.msgId !== mark.continues &&
           marks.get(other.msgId)?.item === item.number)
         const linked = !ownedElsewhere && !!item && !!publication && matchesPublication(item, publication)
-        if (!gone && row && mark.commentAt !== undefined && mark.closedAt !== undefined && (!item || item.status === 'done')) {
+        if (!gone && row && !mark.pending && mark.commentAt !== undefined && mark.closedAt !== undefined &&
+          (!item || item.status === 'done')) {
           await drop(mark.msgId)
           continue
         }
@@ -785,7 +842,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           mergedCommentEventId !== mark.commentEventId ||
           nextCommentAt !== mark.commentAt || nextCommentState !== mark.commentState || nextNoted !== mark.noted ||
           mergedRefused !== mark.refused || oldMark) {
-          mark = { ...mark, state, answer, closedAt, reason: nextReason, item: nextItem, orchestrator: nextOrchestrator,
+          mark = { ...(oldMark ? withOwed(mark, oldMark) : mark), state, answer, closedAt, reason: nextReason, item: nextItem, orchestrator: nextOrchestrator,
             commentAt: nextCommentAt, commentEventId: mergedCommentEventId, commentState: nextCommentState, noted: nextNoted,
             ...(mergedRefused !== undefined && { refused: mergedRefused }) }
           await save(mark)
@@ -807,16 +864,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         if (item && linked && mark.after !== undefined && !closed && !gone) {
           for (const stale of staleAnswers) {
             if (mark.refused?.includes(stale.id)) continue
-            const previous = mark
-            await save(mark = { ...mark, refused: [...(mark.refused ?? []), stale.id] })
-            let noteFailure: ReturnType<typeof issue> | undefined
-            try {
-              await trackMail(noteBotItem(...args, item.number, { action: 'avisar', text: noteText('respuesta_anterior', orchestrator) }))
-            } catch (cause) {
-              noteFailure = issue(cause, 'avisar al ítem')
-              failure ??= noteFailure
-              if (notDelivered(cause, noteFailure)) await save(mark = previous)
-            }
+            const sent = await notify({ ...mark, refused: [...(mark.refused ?? []), stale.id] }, item.number,
+              { action: 'avisar', text: noteText('respuesta_anterior', orchestrator) }, mark)
+            mark = sent.mark
+            const { noteFailure } = sent
             log('bot.answer', { msg_id: mark.msgId, outcome: 'rejected', code: 'reemplazada', ...noteFailure })
           }
         }
@@ -834,16 +885,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           if (continuingNow) {
             // While waiting for the follow-up to appear, announce an answer without closing the item.
             if (linked && owner && !mark.refused?.includes(owner.id)) {
-              const previous = mark
-              await save(mark = { ...mark, refused: [...(mark.refused ?? []), owner.id] })
-              let noteFailure: ReturnType<typeof issue> | undefined
-              try {
-                await trackMail(noteBotItem(...args, item.number, { action: 'avisar', text: noteText('nueva_pendiente', orchestrator) }))
-              } catch (cause) {
-                noteFailure = issue(cause, 'avisar al ítem')
-                failure ??= noteFailure
-                if (notDelivered(cause, noteFailure)) await save(mark = previous)
-              }
+              const sent = await notify({ ...mark, refused: [...(mark.refused ?? []), owner.id] }, item.number,
+                { action: 'avisar', text: noteText('nueva_pendiente', orchestrator) }, mark)
+              mark = sent.mark
+              const { noteFailure } = sent
               log('bot.answer', { msg_id: mark.msgId, outcome: 'rejected', code: 'reemplazada', ...noteFailure })
             }
           } else {
@@ -917,19 +962,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             ? { action: 'reabrir', text, publication: publication!, recommended: row!.question.recommended }
             : note === 'sin_confirmar' ? { action: 'avisar', text }
               : { action: 'cerrar', text, ...(guardMsg && { msgId: mark.msgId }) }
-          const previous = mark
-          await save(mark = { ...mark, noted: reopen ? 'reabrir' : true })
-          let noteFailure: ReturnType<typeof issue> | undefined
-          try {
-            await trackMail(noteBotItem(...args, item.number, notice))
-          } catch (cause) {
-            noteFailure = issue(cause, 'avisar al ítem')
-            failure ??= noteFailure
-            // Only an explicit rejection or a failure before opening a terminal proves the handoff did not go out.
-            if (notDelivered(cause, noteFailure)) {
-              await save(mark = previous)
-            }
-          }
+          // Only an explicit rejection or a failure before opening a terminal proves the handoff did not go out.
+          const sent = await notify({ ...mark, noted: reopen ? 'reabrir' : true }, item.number, notice, mark)
+          mark = sent.mark
+          const { noteFailure } = sent
           log('bot.note', { msg_id: mark.msgId, reason: reopenClosedByBot ? 'reabrir_bot' : note, action: notice.action,
             outcome: noteFailure ? 'error' : 'success', ...noteFailure })
         }
@@ -972,18 +1008,10 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             await save(mark = { ...mark, commentAt: now, commentEventId: baseline })
           }
           if (mark.commentState === 'enviando') {
-            let noteFailure: ReturnType<typeof issue> | undefined
-            let noteRejected = false
-            try {
-              await trackMail(noteBotItem(...args, item.number, { action: 'avisar', text: noteText('comentario_sin_confirmar', commentAsker) }))
-            } catch (cause) {
-              noteFailure = issue(cause, 'avisar al ítem')
-              noteRejected = notDelivered(cause, noteFailure)
-              failure ??= noteFailure
-            }
-            if (!noteFailure || !noteRejected) {
-              await save(mark = { ...mark, commentState: undefined })
-            }
+            const sent = await notify({ ...mark, commentState: undefined }, item.number,
+              { action: 'avisar', text: noteText('comentario_sin_confirmar', commentAsker) }, mark)
+            mark = sent.mark
+            const { noteFailure } = sent
             log('bot.comment', { msg_id: mark.msgId, event_id: mark.commentEventId, outcome: 'error',
               code: 'sin_confirmar', ...(noteFailure && { notice_operation: noteFailure.operation, notice_code: noteFailure.code }) })
           }
@@ -1041,20 +1069,17 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
                 }
                 failedComments.add(mark.msgId)
                 const unconfirmed = !!sendFailure && !notDelivered(sendCause, sendFailure)
-                // An unconfirmed send stays 'enviando' until its notice is out: the next cycle repeats only the notice.
-                await save(mark = { ...mark, commentEventId: comment.id, commentState: unconfirmed ? 'enviando' : undefined })
-                let noteFailure: ReturnType<typeof issue> | undefined
-                try {
-                  const noticeReason = unconfirmed ? 'comentario_sin_confirmar'
-                    : sendFailure ? 'comentario_rechazado' : 'comentario_sin_pestana'
-                  await trackMail(noteBotItem(...args, item.number, { action: 'avisar', text: noteText(noticeReason, commentAsker) }))
-                } catch (cause) {
-                  noteFailure = issue(cause, 'avisar al ítem')
-                  failure ??= noteFailure
-                  commentAborted = notDelivered(cause, noteFailure)
-                }
-                if (unconfirmed && !commentAborted) await save(mark = { ...mark, commentState: undefined })
-                else if (commentAborted && !unconfirmed) await save(mark = { ...mark, commentEventId: previousCommentEventId })
+                const noticeReason = unconfirmed ? 'comentario_sin_confirmar'
+                  : sendFailure ? 'comentario_rechazado' : 'comentario_sin_pestana'
+                // If the notice surely did not go out: an unconfirmed comment stays 'enviando' and the next cycle
+                // repeats only the notice; any other comment is tried again.
+                const sent = await notify({ ...mark, commentEventId: comment.id, commentState: undefined }, item.number,
+                  { action: 'avisar', text: noteText(noticeReason, commentAsker) },
+                  { ...mark, commentEventId: unconfirmed ? comment.id : previousCommentEventId,
+                    commentState: unconfirmed ? 'enviando' : undefined })
+                mark = sent.mark
+                commentAborted = sent.undelivered
+                const { noteFailure } = sent
                 log('bot.comment', { msg_id: mark.msgId, event_id: comment.id, images: images.length,
                   outcome: 'error', ...(sendFailure ?? { code: 'sin_pestana' }),
                   ...(noteFailure && { notice_operation: noteFailure.operation, notice_code: noteFailure.code }) })
@@ -1073,7 +1098,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const watchExpired = watchActive && closed && (gone || mark.commentState !== 'enviando') && now >= mark.commentAt! + commentRetention
         const retryNotice = hasPendingNotice(mark) && !!item && linked && isClosed(item) && !expired
         const finished = (item && linked && isClosed(item)) || (mark.item !== undefined && missingItems.has(mark.item))
-        if (!continuingNow && (watchExpired || (!watchActive && !retryNotice && (mark.noted !== 'reabrir' || !item) && (expired || (!gone && closed && closedAt !== undefined && finished))))) {
+        if (!continuingNow && (watchExpired || (!watchActive && !retryNotice && (mark.noted !== 'reabrir' || !item) && (expired || (!mark.pending && !gone && closed && closedAt !== undefined && finished))))) {
           await drop(mark.msgId)
           if (newlyRejected && mark.activation === activation?.id) for (const row of pendingMark(mark)) transient.set(row.msgId, row)
         } else if (!linked && state === 'enviado' && now < mark.at + ITEM_WAIT) {
@@ -1224,7 +1249,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           const { body, ...publication } = previous ? followBrief(row.question, row.name, previous.item.number)
             : botBrief(row.question, row.name, link)
           const sentAt = existingMark && (existingMark.sentAt ?? existingMark.at)
-          let mark: Sent = { ...(sentAt !== undefined && { sentAt }), ...(existingMark?.refused && { refused: existingMark.refused }), msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, orchestrator: row.question.orchestrator, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }), ...(ownItem && { ownItem }) }
+          let mark: Sent = { ...(existingMark?.pending && { pending: existingMark.pending }), ...(sentAt !== undefined && { sentAt }), ...(existingMark?.refused && { refused: existingMark.refused }), msgId, activation: activation.id, project: row.project, chatId: home.id, trigger, publication, orchestrator: row.question.orchestrator, at: Date.now(), state: 'enviando', ...(tab !== undefined && { tab }), ...(ownItem && { ownItem }) }
           if (previous) {
             // The item keeps its chat and title; the comments not passed yet go with it.
             Object.assign(mark, { chatId: previous.item.chatId, after: previous.last, continues: previous.old.msgId,

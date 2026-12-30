@@ -25,13 +25,14 @@ function world() {
     replies: [] as { msg: string; body: string }[], answered: new Set<string>(),
     answers: [] as OwnerAnswer[], comments: [] as { text: string; item: number; during?: string; at: number }[], toTerm: [] as string[],
     notes: [] as { item: number; at: number; text: string }[], handoffs: [] as Job[],
-    unconfirmedNotes: [] as { item: number; at: number }[],
     prompts: new Map<string, string>(), canceled: new Set<number>(),
     // Faults: the next handoff to an item or chat fails; the n-th storage write from now throws.
     logs: [] as string[], failReply: false,
     sendError: '' as '' | 'orca_command_failed' | 'orca_timeout', delivered: false, crashIn: 0, crashOn: ''
   }
   const id = (prefix: string) => prefix + ++seq
+  // Request ids Orca already has: the same one again is not delivered twice.
+  const requests = new Set<string>()
   const event = (item: Item, row: Omit<BotEvent, 'id'>) => {
     const made = { id: id('ev'), ...row }
     item.events.push(made)
@@ -176,15 +177,16 @@ function world() {
         if (args[0] === '--item' || args[0] === '--chat') {
           const job: Job = args[0] === '--item' ? { item: Number(args[1]), subject: args[2], body: args[3] }
             : { chat: args[1], subject: args[2], body: args[3] }
+          const request: string | undefined = args[4]
+          // Orca answers request_mismatch to a repeated id, and the plugin's script reports that as sent.
+          const repeated = !!request && requests.has(request)
           if (w.sendError) {
-            if (w.delivered) w.jobs.push(job)
-            else if (w.sendError === 'orca_timeout' && job.item !== undefined &&
-              (job.subject === 'Avisar en ítem' || job.subject === 'Cerrar ítem')) {
-              w.unconfirmedNotes.push({ item: job.item, at: ++seq })
-            }
+            if (w.delivered && !repeated) w.jobs.push(job)
+            if (w.delivered && request) requests.add(request)
             result = { error: w.sendError }
             w.sendError = ''
-          } else {
+          } else if (!repeated) {
+            if (request) requests.add(request)
             w.jobs.push(job)
             w.handoffs.push(job)
           }
@@ -333,7 +335,7 @@ function broken(sim: ReturnType<typeof world>) {
     asking.add(msg)
   }
   const noticed = (item: number, at: number) =>
-    w.notes.some(n => n.item === item && n.at > at) || w.unconfirmedNotes.some(n => n.item === item && n.at > at)
+    w.notes.some(n => n.item === item && n.at > at)
   if (w.open) {
     const msg = w.open.msg_id
     const shown = w.items.some(item => item.status === 'needs_you' && w.prompts.get(sim.pending(item)?.ask!.prompt ?? '') === msg &&
@@ -491,6 +493,62 @@ clocked('a reopened question does not pass the early comment twice', async () =>
   sim.resolve()
   await sim.settle()
   assert.deepEqual(sim.w.toTerm, [text])
+})
+
+const closingNotices = (sim: ReturnType<typeof world>) => sim.w.notes.filter(note => note.item === 1)
+
+clocked('a closing notice cut by a timeout goes out again, once', async () => {
+  const sim = await published()
+  sim.resolve()
+  sim.w.sendError = 'orca_timeout'
+  await sim.settle(15)
+  assert.equal(sim.w.items[0].status, 'done')
+  assert.equal(closingNotices(sim).length, 1)
+  assert.equal(sim.mark('msg_q1')?.pending, undefined)
+})
+
+clocked('a closing notice saved and not sent before the worker stopped goes out, once', async () => {
+  const sim = await published()
+  sim.resolve()
+  const set = sim.w.storage.set.bind(sim.w.storage)
+  sim.w.storage.set = (key: string, value: any) => {
+    set(key, value)
+    if (value?.noted) throw new Error('worker stopped')
+    return sim.w.storage
+  }
+  await sim.cycle()
+  sim.w.storage.set = set
+  sim.restart()
+  await sim.settle(15)
+  assert.equal(sim.w.items[0].status, 'done')
+  assert.equal(closingNotices(sim).length, 1)
+})
+
+clocked('a cut notice that did arrive is not delivered twice', async () => {
+  const sim = await published()
+  sim.resolve()
+  sim.w.sendError = 'orca_timeout'
+  sim.w.delivered = true
+  await sim.settle(15)
+  assert.equal(closingNotices(sim).length, 1)
+  assert.equal(sim.mark('msg_q1')?.pending, undefined)
+})
+
+clocked('a notice still owed moves with the item to the follow-up', async () => {
+  const sim = await published()
+  sim.ask()
+  await sim.cycle()
+  assert.ok(sim.ownerAnswers(1))
+  sim.w.sendError = 'orca_timeout'
+  await sim.cycle()
+  sim.drain()
+  sim.w.sendError = 'orca_timeout' // the repeat is cut too
+  await sim.cycle()
+  assert.equal(sim.mark('msg_q1'), undefined)
+  assert.equal(sim.mark('msg_q2').pending.length, 1)
+  await sim.settle()
+  assert.equal(sim.mark('msg_q2').pending, undefined)
+  assert.equal(sim.w.notes.filter(note => note.text.includes(PENDING_NOTICE)).length, 1)
 })
 
 // --- Cases that hold ---

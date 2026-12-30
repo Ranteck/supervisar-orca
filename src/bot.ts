@@ -39,6 +39,9 @@ export function noteText(
   }[reason]
 }
 
+/** A notice saved with its mark and not yet confirmed: repeating it under `request` delivers it once. */
+export type OwedNotice = { request: string; item: number; subject: string; brief: string }
+
 export type Sent = {
   msgId: string
   activation: string
@@ -71,6 +74,7 @@ export type Sent = {
   ownItem?: true
   /** Old item still awaiting an unconditional close after a retry. */
   pendingClose?: number
+  pending?: OwedNotice[]
 }
 
 export type RelayChat = { id: string; count: number }
