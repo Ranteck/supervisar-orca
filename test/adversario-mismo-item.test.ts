@@ -368,17 +368,21 @@ function broken(sim: ReturnType<typeof world>) {
 }
 
 // What must hold in every order of events. Lost answers and orphan items have their own tests below.
-test('random sequences: no old or repeated answer, no repeated comment, the open question shows', { timeout: 60_000 }, async () => {
-  const faults = { followUps: true, comments: true, cancels: true, sends: true, crashes: true, retries: true }
-  for (let seed = 1; seed <= 60; seed++) {
-    mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T12:00:00Z') })
-    try {
-      const { sim, trace } = await run(seed, faults)
-      const found = broken(sim)
-      assert.deepEqual(found, [], `seed ${seed}: ${trace.join(' | ')}`)
-    } finally { mock.timers.reset() }
-  }
-})
+// Split so that each part fits its own time limit.
+for (const [first, last] of [[1, 20], [21, 40], [41, 60]] as const) {
+  test(`random sequences ${first}-${last}: no old or repeated answer, no repeated comment, the open question shows`,
+    { timeout: 60_000 }, async () => {
+      const faults = { followUps: true, comments: true, cancels: true, sends: true, crashes: true, retries: true }
+      for (let seed = first; seed <= last; seed++) {
+        mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T12:00:00Z') })
+        try {
+          const { sim, trace } = await run(seed, faults)
+          const found = broken(sim)
+          assert.deepEqual(found, [], `seed ${seed}: ${trace.join(' | ')}`)
+        } finally { mock.timers.reset() }
+      }
+    })
+}
 
 // --- Failures: these fail on 89a64274 ---
 
