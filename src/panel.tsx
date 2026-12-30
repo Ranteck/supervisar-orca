@@ -651,7 +651,7 @@ function BotPending({ pending: all, entries, isBot }: { pending: BotStatus['pend
       })}
     </Stack>
   </Callout>}
-  {held > 0 && <Callout tone="info" title={held === 1 ? '1 pregunta todavía no llegó al bot' : `${held} preguntas todavía no llegaron al bot`}>
+  {held > 0 && <Callout tone="neutral" title={held === 1 ? '1 pregunta todavía no llegó al bot' : `${held} preguntas todavía no llegaron al bot`}>
     <Text>{held === 1
       ? 'Sale cuando el bot termine lo que está haciendo. También podés contestarla acá.'
       : 'Salen cuando el bot termine lo que está haciendo. También podés contestarlas acá.'}</Text>
