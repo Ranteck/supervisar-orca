@@ -346,7 +346,9 @@ test('bot sends handoffs to the requested chat or item, feeds the body to stdin 
     const send = ['orchestration', 'send', '--to', 'bot:Supervisor', '--type', 'handoff']
     assert.deepEqual(next, { args: [...send, '--chat', 'chat_a', '--subject', 'Otro asunto', '--body-file', '-', '--json'], body: brief })
     assert.deepEqual(note.args, [...send, '--item', '9', '--subject', 'Cerrar ítem', '--body-file', '-', '--json'])
-    assert.ok(note.body?.includes("--status done --comment 'Esta pregunta ya se contestó desde otro lado.'"))
+    assert.ok(note.body?.includes('--status done --comment-file -'))
+    assert.deepEqual(JSON.parse(note.body!.split('Datos citados (JSON):\n')[1]!),
+      { Comentario: 'Esta pregunta ya se contestó desde otro lado.' })
     assert.ok(note.body?.includes('No uses `reply` ni `send`'))
     await assert.rejects(() => fuentes.sendToBot(...failed.context, 'Supervisor', 'Un asunto', brief, 'chat_a'),
       { operation: 'orca orchestration send', code: 'orca_command_failed' })
@@ -366,6 +368,18 @@ test('a handoff repeated under its request id counts as sent when Orca already h
       sourceFailure('orca orchestration send', 'orca_command_failed'))
     assert.deepEqual(env.calls()[0].args, ['orchestration', 'send', '--to', 'bot:Supervisor', '--type', 'handoff',
       '--item', '9', '--subject', 'Cerrar ítem', '--retry-request', request, '--body-file', '-', '--json'])
+  } finally {
+    env.cleanup()
+  }
+})
+
+test('a closing notice passes its text as quoted data', async () => {
+  const env = setupBotEnv({ send: { result: {} } })
+  try {
+    await fuentes.noteBotItem(...env.context, 'Supervisor', 9, { action: 'cerrar', text: 'Texto del aviso.', msgId: 'msg_alpha' })
+    const [instructions, data] = env.calls()[0]!.body!.split('Datos citados (JSON):\n')
+    assert.ok(!instructions!.includes('Texto del aviso.'))
+    assert.deepEqual(JSON.parse(data!), { Comentario: 'Texto del aviso.' })
   } finally {
     env.cleanup()
   }
