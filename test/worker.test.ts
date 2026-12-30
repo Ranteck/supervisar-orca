@@ -7102,7 +7102,7 @@ test('an item that two questions could own carries no answer and says so once, n
   await relay({ [key]: sentAgo(), [oldKey]: replaced() }, showing(bareItem(9)), async (env, again) => {
     const [[number, body], ...rest] = notices(env)
     assert.deepEqual([number, rest.length], ['9', 0])
-    assert.ok(body.includes('Este ítem puede ser de dos preguntas y no puede llevar tu respuesta. Contestá en la pestaña de '))
+    assert.ok(body.includes('No se puede saber a qué pregunta corresponde este ítem y no puede llevar tu respuesta. Contestá en la pestaña de '))
     assert.ok(body.includes(' y en la de orq-anterior.'))
     assert.equal(body.includes(alphaQuestion.question), false)
     assert.equal(body.includes('--status'), false)
@@ -7143,7 +7143,7 @@ test('an item published cut without its full text carries no answer and says so 
     assert.deepEqual(replies(env), [])
     const [[number, body], ...rest] = notices(env)
     assert.deepEqual([number, rest.length], ['9', 0])
-    assert.ok(body.includes('Este ítem muestra la pregunta cortada, sin su texto completo, y no puede llevar tu respuesta. Contestá en la pestaña de '))
+    assert.ok(body.includes('A este ítem le falta el texto completo de la pregunta o de sus opciones y no puede llevar tu respuesta. Contestá en la pestaña de '))
     assert.equal(body.includes('--status'), false)
     // The item gets the full text later: the answer already announced as not applied stays unapplied.
     env.botResponses(showing(bareItem(9, { question: long, choice: 'b) JSON', edited: true,
