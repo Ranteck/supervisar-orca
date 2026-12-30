@@ -551,11 +551,13 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       // An item without a message line answers only when one question and one item can be paired.
       const waiting = stored.filter(mark => mark.item === undefined && mark.chatId && publicationOf(mark) &&
         ![...items, ...(lists.get(mark.chatId) ?? [])].some(item => canAnswer(item, mark)))
-      const allRead = !failedItems.size && waiting.every(mark => skipped.has(mark.msgId) || lists.get(mark.chatId!))
+      const unreadChats = new Set([...lists.values()].flatMap(list =>
+        list?.filter(item => failedItems.has(item.number)).map(item => item.chatId) ?? []))
+      const allRead = waiting.every(mark => skipped.has(mark.msgId) || lists.get(mark.chatId!))
       const possibleMarks = new Map<BotItem, Sent[]>()
       for (const item of allRead ? items : []) {
         if (used.has(item.number)) continue
-        const asked = waiting.filter(mark => couldBelong(item, mark, publicationOf(mark)!))
+        const asked = waiting.filter(mark => !unreadChats.has(mark.chatId!) && couldBelong(item, mark, publicationOf(mark)!))
         if (asked.length) possibleMarks.set(item, asked)
       }
       const paired = new Map<string, BotItem>()
@@ -614,7 +616,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         const candidates = items.filter(item => canAnswer(item, mark) &&
           (item.number === mark.item || chatItems?.some(candidate => candidate.number === item.number)))
         const item = linkedItem(mark.msgId, candidates, mark.chatId, publication) ?? paired.get(mark.msgId) ??
-          items.find(row => row.number === mark.item && publication && couldBelong(row, mark, publication))
+          // Its linked item may have asked again: found but not linked, so the owner gets a note.
+          items.find(row => row.number === mark.item && publication && (couldBelong(row, mark, publication) ||
+            (mark.answer !== 'respondida' && row.chatId === mark.chatId && !namesMessage(itemText(row)))))
         const shown = mark.item === undefined ? undefined : items.find(row => row.number === mark.item)
         if (shown && !canAnswer(shown, mark) && linkedItem(mark.msgId, [shown])) {
           transient.set(mark.msgId, { msgId: mark.msgId, state: 'sin_chat' })
@@ -799,7 +803,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             // Without a comment there is nothing to watch: canceling alone leaves the mark as it was.
             (mark.commentAt !== undefined || ownerComments(item, commentBaseline(item)).length > 0))
         if (watchingComments) {
-          let commentAsker = orchestrator === UNNAMED ? (mark.orchestrator ?? descriptionAsker(item.description) ?? orchestrator) : orchestrator
+          let commentAsker = orchestrator === UNNAMED ? (mark.orchestrator ?? descriptionAsker(itemText(item)) ?? orchestrator) : orchestrator
           if (mark.commentAt === undefined) {
             if (mark.closedAt !== undefined && now >= mark.closedAt + retention) {
               await drop(mark.msgId)

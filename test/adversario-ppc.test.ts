@@ -647,3 +647,119 @@ test('possibleMarks does not pair an item when another candidate failed to read'
     assert.deepEqual(h.replies, [])
   } finally { h.cleanup() }
 })
+
+const unmarked = 'Resumen sin marca'
+const changedButtons = (q: Question) => makeQuestion(q.msg_id, { options: ['a) Otra', 'b) Distinta'] })
+
+test('an unmarked item that asks again with other buttons gets one note and stops being recognized', async () => {
+  const q = makeQuestion('msg_alpha')
+  const { item } = makeItem(9, changedButtons(q), { doneMeans: unmarked, choice: { id: 'c9', text: 'a) Otra' } })
+  const h = createRelayHarness({
+    storage: { 'bot:sent:msg_alpha': makeSent(q, botBrief(q, 'Alpha'), { item: 9, state: 'enviado' }) },
+    items: [item],
+    questions: [q]
+  })
+  try {
+    await h.cycle()
+    await h.cycle()
+    assert.deepEqual(h.replies, [])
+    assert.equal(h.notes.length, 1)
+    assert.equal(h.readRecognized().reconocidas.includes('msg_alpha'), false)
+  } finally { h.cleanup() }
+})
+
+test('an answered question keeps its unmarked item even if the buttons changed', async () => {
+  const q = makeQuestion('msg_alpha')
+  const { item } = makeItem(9, changedButtons(q), { doneMeans: unmarked, choice: { id: 'c9', text: 'a) Otra' } })
+  const h = createRelayHarness({
+    storage: { 'bot:sent:msg_alpha': makeSent(q, botBrief(q, 'Alpha'), { item: 9, state: 'enviado', answer: 'respondida', choiceEventId: 'c9' }) },
+    items: [item],
+    questions: [q]
+  })
+  try {
+    await h.cycle()
+    assert.equal((h.storage.get('bot:sent:msg_alpha') as Sent).item, 9)
+    assert.deepEqual(h.notes, [])
+  } finally { h.cleanup() }
+})
+
+test('a failed item read in another chat does not stop pairing', async () => {
+  const q1 = makeQuestion('msg_uno')
+  const q2 = makeQuestion('msg_dos', { question: '¿Otra cosa?', summary: 'Otro resumen.' })
+  const { item: mine } = makeItem(9, q1, { doneMeans: unmarked, choice: { id: 'c9', text: 'a) Seguir' } })
+  const { item: theirs } = makeItem(10, q2, { chatId: 'other', doneMeans: unmarked })
+  const h = createRelayHarness({
+    storage: {
+      'bot:sent:msg_uno': makeSent(q1, botBrief(q1, 'Alpha')),
+      'bot:sent:msg_dos': makeSent(q2, botBrief(q2, 'Alpha'), { chatId: 'other' })
+    },
+    items: [mine, theirs],
+    failedItems: [10],
+    questions: [q1, q2]
+  })
+  try {
+    await h.cycle()
+    assert.deepEqual(h.replies, [['msg_uno', 'a) Seguir']])
+  } finally { h.cleanup() }
+})
+
+test('a comment note names the asker read from doneMeans', async () => {
+  const q = makeQuestion('msg_alpha', { orchestrator: 'orq-texto' })
+  const brief = botBrief(q, 'Alpha')
+  const { item } = makeItem(9, q, { status: 'done', doneMeans: brief.description })
+  item.events.push({ id: 'com_9', kind: 'commented', actor: 'owner', text: 'Gracias', rawText: 'Gracias' })
+  const h = createRelayHarness({
+    storage: {
+      'bot:sent:msg_alpha': makeSent(q, brief, { item: 9, state: 'enviado', orchestrator: undefined, answer: 'respondida',
+        closedAt: Date.now(), commentAt: Date.now(), commentEventId: 'ask_9' })
+    },
+    items: [item],
+    questions: []
+  })
+  try {
+    await h.cycle()
+    assert.equal(h.notes.length, 1)
+    assert.ok(h.notes[0]![1].join(' ').includes('orq-texto'), h.notes[0]![1].join(' '))
+  } finally { h.cleanup() }
+})
+
+test('an unmarked item linked before it was answered still replies once after a restart', async () => {
+  const q = makeQuestion('msg_alpha')
+  const storage = { 'bot:sent:msg_alpha': makeSent(q, botBrief(q, 'Alpha')) }
+  const { item: open } = makeItem(9, q, { doneMeans: unmarked })
+  const first = createRelayHarness({ storage, items: [open], questions: [q] })
+  let linked: Record<string, JsonValue>
+  try {
+    await first.cycle()
+    assert.deepEqual(first.replies, [])
+    linked = Object.fromEntries(first.storage)
+    assert.equal((linked['bot:sent:msg_alpha'] as Sent).item, 9)
+  } finally { first.cleanup() }
+  const { item: chosen } = makeItem(9, q, { doneMeans: unmarked, choice: { id: 'c9', text: 'a) Seguir' } })
+  const second = createRelayHarness({ storage: linked, items: [chosen], questions: [q] })
+  try {
+    await second.cycle()
+    await second.cycle()
+    assert.deepEqual(second.replies, [['msg_alpha', 'a) Seguir']])
+  } finally { second.cleanup() }
+})
+
+test('a retry keeps the time of the first send', async () => {
+  const q = makeQuestion('msg_alpha')
+  const firstAt = Date.now() - 60_000
+  const h = createRelayHarness({
+    storage: {
+      'bot:sent:msg_alpha': makeSent(q, botBrief(q, 'Alpha'), { at: firstAt }),
+      'bot:chat': { id: 'home', count: 1 }
+    },
+    questions: [q]
+  })
+  try {
+    await h.cycle(q.msg_id)
+    assert.ok((h.storage.get('bot:sent:msg_alpha') as Sent).at > firstAt, 'the retry must have sent again')
+    const { item } = makeItem(9, q, { doneMeans: unmarked, madeAt: firstAt + 30_000, choice: { id: 'c9', text: 'a) Seguir' } })
+    h.setItems([item])
+    await h.cycle()
+    assert.deepEqual(h.replies, [['msg_alpha', 'a) Seguir']])
+  } finally { h.cleanup() }
+})
