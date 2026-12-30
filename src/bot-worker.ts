@@ -279,6 +279,8 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
   let statusActivation: string | undefined
   let verifiedHome: { activation: string; delivering: boolean | undefined } | undefined
   let lastChannel: ChannelStatus | undefined
+  // Kept in memory across polls: a restart drops unread mail until the bot runs a turn after it, or 5 minutes pass.
+  let lastMail: { chatId?: string; at: number } | undefined
   let poll = false
   const set = (key: string, value: JsonValue) =>
     orca.host.call('storage.set', { key, value })
@@ -318,16 +320,41 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
     let failure: ReturnType<typeof issue> | undefined
     let pauseIssue: ReturnType<typeof issue> | undefined
     let deadline: number | undefined
-    let noticed = false
-    // A restart drops the Home's unread mail, so mail that may have gone out in this pass delays the automatic one.
-    const mailBot = async (send: Promise<void>) => {
+    let home: Awaited<ReturnType<typeof homeChat>>
+    let homeFailure: ReturnType<typeof issue> | undefined
+    let mailedThisPass = false
+    const mailBot = async (send: Promise<void>, op = 'avisar al ítem') => {
+      // Captured before send so a turn that settles while the CLI returns still counts as newer.
+      const at = Date.now()
       try {
         await send
-        noticed = true
+        lastMail = { chatId: home?.id, at }
+        mailedThisPass = true
       } catch (cause) {
-        noticed ||= !notDelivered(cause, issue(cause, 'avisar al ítem'))
+        if (!notDelivered(cause, issue(cause, op))) {
+          lastMail = { chatId: home?.id, at }
+          mailedThisPass = true
+        }
         throw cause
       }
+    }
+    const waitingForMail = (current: NonNullable<typeof home>, at: number) => {
+      if (!lastMail) return false
+      if (lastMail.chatId !== undefined && lastMail.chatId !== current.id) {
+        lastMail = undefined
+        return false
+      }
+      // Without lastTurn.at we cannot tell whether the bot handled the mail, so hold only this pass.
+      if (current.lastTurnAt === undefined) {
+        if (mailedThisPass) return true
+        lastMail = undefined
+        return false
+      }
+      if (current.lastTurnAt > lastMail.at || at - lastMail.at >= 5 * minute) {
+        lastMail = undefined
+        return false
+      }
+      return true
     }
     let channelRead: Awaited<ReturnType<typeof readChannelStatus>> | undefined
     let loaded = false
@@ -409,6 +436,14 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       poll = marks.size > 0 || questions.length > 0 || view.incomplete || unreadable.size > 0
       deadline = nextDeadline(questions, now)
       if (view.incomplete || unreadable.size) {
+        if (activation && statusActivation === activation.id) {
+          for (const row of status.pending) {
+            if (row.state === 'retenida' && open.has(row.msgId) &&
+              !answered.has(row.msgId) && !corruptSent.has(row.msgId) && !marks.has(row.msgId)) {
+              transient.set(row.msgId, row)
+            }
+          }
+        }
         failure = { operation: 'leer estado', code: 'project_read_incomplete' }
         return poll ? now + minute : undefined
       }
@@ -438,12 +473,11 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         for (const { msgId } of possible) if (!marks.has(msgId) && !transient.has(msgId)) pendingSend(msgId)
       }
 
-      let home: Awaited<ReturnType<typeof homeChat>>
-      let homeFailure: ReturnType<typeof issue> | undefined
       async function readHome() {
         try {
           const found = await homeChat(...args)
           if (!found) throw new SourceError('orca bot chats', 'home_unavailable', 'No se encontró un Inicio abierto para el bot.')
+          if (lastMail?.chatId !== undefined && lastMail.chatId !== found.id) lastMail = undefined
           if (activation) verifiedHome = { activation: activation.id, delivering: true }
           return found
         } catch (cause) {
@@ -983,7 +1017,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             relayChat(automaticRetry ? undefined : chat, current, awaiting.size > 0, restart === 'manual', now)
           let route = routeFor(home)
           if ('restart' in route && !restarted && restart !== 'manual') {
-            if (noticed) route = { wait: true }
+            if (waitingForMail(home, now)) route = { wait: true }
             else {
               // The first read can be several seconds old: a turn may have opened since.
               const latest = await readHome()
@@ -992,7 +1026,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
                 showUnsent()
                 break
               }
-              route = latest.id !== home.id ? { use: latest.id, adopt: true } : routeFor(latest)
+              if (!(await ensureBotChannel())) break
+              route = latest.id !== home.id ? { use: latest.id, adopt: true }
+                : waitingForMail(latest, now) ? { wait: true } : routeFor(latest)
               home = latest
             }
           }
@@ -1008,6 +1044,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             let restartError: ReturnType<typeof issue> | undefined
             try {
               await restartHome(...args)
+              lastMail = undefined
             } catch (cause) {
               restartError = issue(cause, 'orca bot new-chat')
             }
@@ -1071,7 +1108,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           await set('bot:chat', chat)
           let sendFailure: ReturnType<typeof issue> | undefined
           try {
-            await sendToBot(...args, msgId, body, home.id)
+            await mailBot(sendToBot(...args, msgId, body, home.id), 'orca orchestration send')
           } catch (cause) {
             sendFailure = issue(cause, 'orca orchestration send')
             failure ??= sendFailure

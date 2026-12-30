@@ -400,16 +400,6 @@ def show_items(numbers):
         items.append(item)
     return dict(items=items, missing=missing)
 
-def home_chat():
-    data = cli(["bot", "chats", *flag("--bot", bot)])
-    matches = [dict(id=checked(chat["id"], str), lastActivityAt=checked(chat["lastActivityAt"], int),
-                    **({} if chat.get("lastTurn") is None or checked(chat["lastTurn"], dict).get("state") == "settled"
-                       else dict(busy=True)))
-               for chat in checked(data["chats"], list)
-               if chat.get("home") is True and chat.get("homeOf") == "owner"
-               and checked(chat["closed"], bool) is False]
-    return matches[0] if len(matches) == 1 and matches[0]["id"] not in ("", "new") else None
-
 def bot_paused():
     data = cli(["bot", "list"])
     matches = [row for row in checked(data["bots"], list) if row.get("name") == bot]
@@ -422,10 +412,26 @@ def perform(params):
         return list_items(params)
     if operation == "orca bot item show":
         return show_items(params)
-    if operation == "orca bot new-chat":
-        cli(["bot", "new-chat", *flag("--bot", bot)])
-        return None
-    return home_chat()
+    cli(["bot", "new-chat", *flag("--bot", bot)])
+    return None
+`
+
+const botHome = `
+def perform(params):
+    data = cli(["bot", "chats", *flag("--bot", bot)])
+    matches = []
+    for chat in checked(data["chats"], list):
+        if (chat.get("home") is True and chat.get("homeOf") == "owner"
+                and checked(chat["closed"], bool) is False):
+            turn = None if chat.get("lastTurn") is None else checked(chat["lastTurn"], dict)
+            row = dict(id=checked(chat["id"], str), lastActivityAt=checked(chat["lastActivityAt"], int))
+            if turn is not None:
+                if turn.get("state") != "settled":
+                    row["busy"] = True
+                if turn.get("at") is not None:
+                    row["lastTurnAt"] = checked(turn["at"], int)
+            matches.append(row)
+    return matches[0] if len(matches) == 1 and matches[0]["id"] not in ("", "new") else None
 `
 
 const botSend = `
@@ -1144,9 +1150,9 @@ export async function botPaused(
 
 export async function homeChat(
   orca: OrcaWorkerApi, workspaceId: string, own: Set<string>, bot: string
-): Promise<{ id: string; lastActivityAt: number; busy?: true } | undefined> {
-  return (await runBotCommand<{ id: string; lastActivityAt: number; busy?: true } | null>(
-    orca, workspaceId, own, 'orca bot chats', bot, null
+): Promise<{ id: string; lastActivityAt: number; busy?: true; lastTurnAt?: number } | undefined> {
+  return (await runBotCommand<{ id: string; lastActivityAt: number; busy?: true; lastTurnAt?: number } | null>(
+    orca, workspaceId, own, 'orca bot chats', bot, null, botHome
   )) ?? undefined
 }
 
