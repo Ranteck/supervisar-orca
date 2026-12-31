@@ -1383,7 +1383,11 @@ def _snapshot(executor, pregunta=None):
     mail = inbox()
     messages = [msg for msg in mail if msg["to_handle"] == f"run:{supervisor}"]
     registered, closed, latest, senders, mixed, invalid, _, _ = identify(messages)
-    global_registered, global_closures, _, global_senders, _, _, latest_alta, _ = identify(mail)
+    global_registered, global_closures, _, global_senders, _, global_invalid, latest_alta, _ = identify(mail)
+    unregistered = {row["msg_id"] for row in global_invalid if row["code"] == "invalid_registration"}
+    # Todas, no solo la última de cada run: uno que pasó por una pestaña y se traspasó también la dejó ocupada.
+    altas = [(fields(msg["body"])["run"], msg) for msg in mail
+             if msg["subject"].startswith("alta: ") and msg["id"] not in unregistered]
     historical_closures = defaultdict(list)
     for msg in messages:
         kind, _, intent = msg["subject"].partition(": ")
@@ -1535,7 +1539,8 @@ def _snapshot(executor, pregunta=None):
         # Una pregunta abierta de un archivado (p. ej. el permiso para integrar) se conserva mientras la pestaña siga
         # con este run y con agente, esté en la carpeta que esté.
         if (excluded_runs.get(run_id) == "archived" and tab in live_handles
-                and not no_agent(terminals.get(tab)) and not any(from_tab(msg) for _, _, msg in later)):
+                and not no_agent(terminals.get(tab))
+                and not any(other != run_id and order(msg) > order(alta) and from_tab(msg) for other, msg in altas)):
             still_asking.add(run_id)
         # Ante la duda (sin `agents`, o con un alta más nueva) no se da por caído: retomarlo abriría dos sesiones.
         shell = (dead_tab and run_id not in excluded_runs and latest_alta[run_id] == alta
