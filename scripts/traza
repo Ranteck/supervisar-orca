@@ -2387,15 +2387,16 @@ def _resolver_destino_export(root):
                     f"{origen} debe definir SUPERVISAR_LANGFUSE_URL, PUBLIC_KEY y SECRET_KEY válidas",
                 )
             parsed = urllib.parse.urlsplit(url_base)
+            operacion = "validar URL Langfuse de la credencial" if de_credencial else "validar URL Langfuse"
             if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
                 raise TrazaError(
-                    "validar URL Langfuse",
+                    operacion,
                     "invalid_langfuse_url",
                     "SUPERVISAR_LANGFUSE_URL debe ser http o https",
                 )
             if parsed.scheme == "http" and not _es_host_loopback(parsed.hostname):
                 raise TrazaError(
-                    "validar URL Langfuse",
+                    operacion,
                     "invalid_langfuse_url",
                     "SUPERVISAR_LANGFUSE_URL solo permite http en hosts loopback; use https",
                 )
