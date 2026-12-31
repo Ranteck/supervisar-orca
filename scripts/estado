@@ -1410,10 +1410,7 @@ def _snapshot(executor, pregunta=None):
         if need_run_state:
             intent, path, data, alta = registered[target_run]
             closure = global_closures.get(target_run)
-            if is_archived(intent, path, data, root):
-                excluded_runs.setdefault(target_run, "archived")
-                need_run_state = False
-            elif closure is not None and order(closure) > order(alta):
+            if closure is not None and order(closure) > order(alta):
                 excluded_runs.setdefault(target_run, "closed")
                 need_run_state = False
         need_terminals = target is not None
@@ -1484,6 +1481,7 @@ def _snapshot(executor, pregunta=None):
     seen = {}
     quiet = []
     archived_tabs = []
+    still_asking = set()
     fall_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
     active = {latest[run_id] for run_id in registered.keys() - closed.keys()}
     active_paths = {registered[run_id][1] for run_id in registered.keys() - closed.keys()}
@@ -1509,12 +1507,13 @@ def _snapshot(executor, pregunta=None):
         closure = global_closures.get(run_id)
         archived = is_archived(intent, path, data, root)
         paused = is_intent_paused(intent, root.name, paused_slugs)
-        if archived:
-            excluded_runs.setdefault(run_id, "archived")
-        elif closure is not None and order(closure) > order(alta):
+        # `closed` y `fallen` van antes que `archived`: sus preguntas no vuelven aunque la pestaña siga abierta.
+        if closure is not None and order(closure) > order(alta):
             excluded_runs.setdefault(run_id, "closed")
         if tasks is None and not paused:
             excluded_runs.setdefault(run_id, "fallen")
+        if archived:
+            excluded_runs.setdefault(run_id, "archived")
         # Waking a tab changes its handle but not its pane, and it can sleep again without a new alta.
         tab, pane = terminal, alta.get("sender_pane_key")
         if tab not in live_handles and isinstance(pane, str):
@@ -1525,6 +1524,9 @@ def _snapshot(executor, pregunta=None):
                     and not tab_agent(tree, without_identity[tab]))
         if dead_tab:
             live = False
+        # El permiso para integrar se pide con el intent ya archivado: mientras la pestaña siga, alguien espera.
+        if excluded_runs.get(run_id) == "archived" and tab in live_handles and not dead_tab:
+            still_asking.add(run_id)
         # Ante la duda (sin `agents`, o con un alta más nueva) no se da por caído: retomarlo abriría dos sesiones.
         shell = (dead_tab and run_id not in excluded_runs and latest_alta[run_id] == alta
                  and not any(other != run_id and order(msg) > order(alta)
@@ -1640,8 +1642,9 @@ def _snapshot(executor, pregunta=None):
     ]
     report["unarchived_features"] = sorted(set(report["unarchived_features"]))
     unread, orphans = set(), []
+    silenced = {run_id: reason for run_id, reason in excluded_runs.items() if run_id not in still_asking}
     report["questions"], report["conflicts"], report["closed_questions"] = questions(
-        messages, mail, registered, excluded_runs, fallen, senders, live_handles - shells, root.name, supervisor_handle, pregunta,
+        messages, mail, registered, silenced, fallen, senders, live_handles - shells, root.name, supervisor_handle, pregunta,
         unread=unread, orphans=orphans,
     )
     # An orchestrator that woke without a new alta keeps its pane: the watcher needs its current tab.
