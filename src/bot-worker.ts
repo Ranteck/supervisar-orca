@@ -810,14 +810,28 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           const twins = items.filter(item => chats.includes(item.chatId) && linkedItem(mark.msgId, [item]))
           const live = twins.filter(item => item.status !== 'canceled')
           const current = twins.find(item => item.number === mark.item)
-          const answeredTwin = mark.answer ? undefined : current && ownerEvent(current) ? current : twins.find(ownerEvent)
+          const settled = mark.answer === 'respondida' || mark.answer === 'respondiendo' || mark.answer === 'respuesta_sin_confirmar'
+          const unhandled = (twin: BotItem) => {
+            const event = ownerEvent(twin)
+            return !!event && event.id !== mark.choiceEventId && !mark.refused?.includes(event.id)
+          }
+          const answeredTwin = settled ? undefined
+            : mark.answer === 'rechazada'
+              ? (current && unhandled(current) ? current : twins.find(unhandled))
+              : current && ownerEvent(current) ? current : twins.find(ownerEvent)
           const chosen = answeredTwin ?? (current && current.status !== 'canceled' ? current : undefined) ??
             linkedItem(mark.msgId, live, mark.chatId, publication) ?? (current ? live[0] : undefined)
           if (chosen) {
             if (chosen.number !== mark.item || chosen.chatId !== mark.chatId) {
               // What was tracked about the other item does not apply to this one.
+              const rejectedChoice = mark.answer === 'rechazada' && mark.choiceEventId !== undefined
+                ? [...new Set([...(mark.refused ?? []), mark.choiceEventId])] : undefined
               await save(mark = { ...mark, chatId: chosen.chatId, item: chosen.number,
-                ...(mark.item !== undefined && { noted: undefined, commentAt: undefined, commentEventId: undefined }) })
+                ...(mark.item !== undefined && {
+                  noted: undefined, commentAt: undefined, commentEventId: undefined,
+                  ...(mark.answer === 'rechazada' && { answer: undefined, reason: undefined, choiceEventId: undefined,
+                    ...(rejectedChoice && { refused: rejectedChoice }) })
+                }) })
               chatItems = lists.get(chosen.chatId)
             }
             for (const extra of twins) {

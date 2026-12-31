@@ -1283,3 +1283,41 @@ clocked('a pending extra-item close and warning survive takeover when the follow
   ])
 })
 
+clocked('with two items, a valid answer on the second item counts after the first had a rejected answer', async () => {
+  const sim = world()
+  sim.ask()
+  sim.w.sendError = 'orca_timeout'
+  sim.w.delivered = true
+  await sim.cycle()
+  await sim.retry('msg_q1')
+  sim.botStep(); sim.botStep()
+  await sim.cycle()
+  assert.equal(sim.mark('msg_q1').item, 1)
+  sim.drain()
+  assert.equal(sim.w.items[1].status, 'needs_you')
+  assert.ok(sim.ownerAnswers(1, 'x'.repeat(501)))
+  await sim.cycle()
+  // The extra close has not run yet when the owner answers item 2 validly.
+  sim.w.items[1].status = 'needs_you'
+  sim.w.jobs.length = 0
+  const valid = sim.ownerAnswers(2, 'a) Sí')!
+  assert.ok(valid)
+  await sim.settle()
+  assert.deepEqual(sim.w.replies.map(reply => reply.body), [valid])
+  assert.equal(sim.mark('msg_q1')?.item, 2)
+})
+
+clocked('with two items, a delivered or uncertain answer keeps its item over another twin answer', async () => {
+  for (const state of ['respondida', 'respuesta_sin_confirmar'] as const) {
+    const sim = await twoItems('one chat')
+    sim.w.items[0].status = 'needs_you'
+    sim.w.items[1].status = 'needs_you'
+    const mark = sim.mark('msg_q1')
+    sim.w.storage.set('bot:sent:msg_q1', { ...mark, item: 1, answer: state, choiceEventId: 'ev_prev' })
+    sim.ownerAnswers(2, 'a) Sí')
+    await sim.cycle()
+    assert.equal(sim.mark('msg_q1').item, 1)
+    assert.equal(sim.w.replies.length, 0)
+  }
+})
+
