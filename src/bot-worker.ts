@@ -274,10 +274,18 @@ const without = (mark: Sent, request: string): Sent => {
   const pending = mark.pending?.filter(notice => notice.request !== request)
   return { ...mark, pending: pending?.length ? pending : undefined }
 }
+const isStatusNotice = (notice: OwedNotice) =>
+  notice.subject === 'Reabrir ítem' || notice.subject === 'Cerrar ítem'
+const withoutItemStatus = (mark: Sent, item: number): Sent => {
+  const pending = mark.pending?.filter(notice => !(notice.item === item && isStatusNotice(notice)))
+  return { ...mark, pending: pending?.length ? pending : undefined }
+}
 // Both marks can hold the same notice if the worker stopped between saving one and dropping the other.
-const withOwed = (mark: Sent, old: Sent): Sent => old.pending
-  ? { ...mark, pending: [...new Map([...old.pending, ...(mark.pending ?? [])].map(row => [row.request, row])).values()] }
-  : mark
+const withOwed = (mark: Sent, old: Sent): Sent => {
+  const carried = old.pending?.filter(notice => !(notice.item === mark.item && isStatusNotice(notice))) ?? []
+  if (!carried.length) return mark
+  return { ...mark, pending: [...new Map([...carried, ...(mark.pending ?? [])].map(row => [row.request, row])).values()] }
+}
 
 // A retried question can end with an item per send; follow-ups have their own rules.
 const retried = (mark: Sent) => mark.sentAt !== undefined && mark.after === undefined && !mark.ownItem && mark.continues === undefined
@@ -484,10 +492,42 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
       const args = [orca, workspaceId, own, name] as const
       const sendOwed = (notice: OwedNotice) =>
         trackMail(sendToBotItem(...args, notice.subject, notice.brief, notice.item, notice.request))
+      const possible = activation ? dueForward(questions, marks, [], activation) : []
+      const retryRow = activation && retry && !answered.has(retry) ? open.get(retry) : undefined
+      if (retryRow && activation && eligibleForActivation(retryRow.question, activation) && !possible.some(row => row.msgId === retry)) {
+        possible.push({ msgId: retryRow.question.msg_id, trigger: 'canal' })
+      }
+      // A follow-up waits until the item shows its question before taking over from the old mark.
+      const waitingForItem = (mark: Sent) =>
+        mark.continues !== undefined && mark.item === undefined && !mark.ownItem &&
+        mark.state === 'enviado' && now < mark.at + ITEM_WAIT
+      const isGuardedClose = (notice: OwedNotice) =>
+        notice.subject === 'Cerrar ítem' && notice.brief.includes('Solo si la descripción todavía dice «Mensaje original: ')
+      const continuingCandidates = new Set(possible.flatMap(({ msgId }) => open.get(msgId)?.question.replaces ?? []))
+      const followedWaiting = new Set([...marks.values()].filter(waitingForItem).map(next => next.continues!))
+      const followedUnconfirmed = new Set([...marks.values()]
+        .filter(next => next.continues !== undefined && !next.ownItem && next.item === undefined && !waitingForItem(next))
+        .map(next => next.continues!))
+      const obsoleteNotice = (mark: Sent, notice: OwedNotice) =>
+        (notice.subject === 'Reabrir ítem' && !open.has(mark.msgId)) ||
+        (notice.item === mark.item && isStatusNotice(notice) && (
+          followedWaiting.has(mark.msgId) ||
+          (followedUnconfirmed.has(mark.msgId) && !isGuardedClose(notice))
+        ))
       // Notices cut before Orca confirmed them go out again first, under the same request id.
       for (const owed of [...marks.values()]) {
         let mark = owed
-        for (const notice of owed.pending ?? []) {
+        const dropped = mark.pending?.filter(notice => obsoleteNotice(mark, notice)) ?? []
+        if (dropped.length) {
+          for (const notice of dropped) {
+            log('bot.note', { msg_id: mark.msgId, reason: 'obsoleto', item: notice.item, outcome: 'skipped' })
+          }
+          const kept = mark.pending!.filter(notice => !obsoleteNotice(mark, notice))
+          const resetNoted = mark.noted === true && dropped.some(notice => notice.item === mark.item && notice.subject === 'Cerrar ítem')
+          await save(mark = { ...mark, ...(resetNoted && { noted: undefined }), pending: kept.length ? kept : undefined })
+        }
+        for (const notice of mark.pending ?? []) {
+          if (notice.item === mark.item && isStatusNotice(notice) && continuingCandidates.has(mark.msgId)) break
           let noteFailure: ReturnType<typeof issue> | undefined
           try {
             await sendOwed(notice)
@@ -497,13 +537,17 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
           }
           log('bot.note', { msg_id: mark.msgId, reason: 'repetir', item: notice.item,
             outcome: noteFailure ? 'error' : 'success', ...noteFailure })
-          if (!noteFailure) await save(mark = without(mark, notice.request))
+          if (noteFailure) break
+          await save(mark = without(mark, notice.request))
         }
       }
       // Saves the mark together with the notice it owes. `rejected` comes back if the notice surely did not go out.
       async function notify(next: Sent, item: number, note: ItemNote, rejected: Sent) {
         const notice: OwedNotice = { request: randomUUID(), item, ...noteMail(item, note) }
-        let mark: Sent = { ...next, pending: [...(next.pending ?? []), notice] }
+        const base = isStatusNotice(notice)
+          ? next.pending?.filter(row => !(row.item === item && isStatusNotice(row)))
+          : next.pending
+        let mark: Sent = { ...next, pending: [...(base ?? []), notice] }
         await save(mark)
         let noteFailure: ReturnType<typeof issue> | undefined
         let undelivered = false
@@ -517,12 +561,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         if (undelivered) await save(mark = rejected)
         else if (!noteFailure) await save(mark = without(mark, notice.request))
         return { mark, noteFailure, undelivered }
-      }
-
-      const possible = activation ? dueForward(questions, marks, [], activation) : []
-      const retryRow = activation && retry && !answered.has(retry) ? open.get(retry) : undefined
-      if (retryRow && activation && eligibleForActivation(retryRow.question, activation) && !possible.some(row => row.msgId === retry)) {
-        possible.push({ msgId: retryRow.question.msg_id, trigger: 'canal' })
       }
       const showUnsent = () => {
         for (const { msgId } of possible) if (!marks.has(msgId) && !transient.has(msgId)) pendingSend(msgId)
@@ -711,10 +749,6 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         if (last === undefined || !matchesPublication(round, old.publication)) return
         return { old, publication: old.publication, item, round, last }
       }
-      // A follow-up waits until the item shows its question before taking over from the old mark.
-      const waitingForItem = (mark: Sent) =>
-        mark.continues !== undefined && mark.item === undefined && !mark.ownItem &&
-        mark.state === 'enviado' && now < mark.at + ITEM_WAIT
       // Their items stay open: closing them as replaced would only be undone by the follow-up.
       const isContinuing = (msgId: string) =>
         [...marks.values()].some(next => next.continues === msgId && waitingForItem(next)) ||
@@ -1301,6 +1335,9 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
             Object.assign(mark, { chatId: previous.item.chatId, after: previous.last, continues: previous.old.msgId,
               commentEventId: previous.old.commentEventId ?? commentBaseline(previous.item),
               publication: { ...publication, title: previous.publication.title ?? previous.publication.ask } })
+          }
+          if (previous && previous.old.pending?.some(notice => notice.item === previous.item.number && isStatusNotice(notice))) {
+            await save(withoutItemStatus(previous.old, previous.item.number))
           }
           // The delayed rewrite runs before this close, even if an earlier guarded close was skipped.
           mark.pendingClose = existingMark?.continues ? marks.get(existingMark.continues)?.item : existingMark?.pendingClose
