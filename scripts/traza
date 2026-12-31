@@ -2366,20 +2366,25 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _resolver_destino_export(root):
-    """Resuelve endpoint y cabeceras desde el .env de Langfuse de la carpeta principal o el colector local."""
-    env_path = root / "supervisar/langfuse/.env"
+    """Endpoint y cabeceras: credencial de systemd, .env de Langfuse de la carpeta principal o colector local."""
+    carpeta = os.environ.get("CREDENTIALS_DIRECTORY")
+    credencial = Path(carpeta) / "langfuse-export" if carpeta else None
+    de_credencial = credencial is not None and credencial.is_file()
+    env_path = credencial if de_credencial else root / "supervisar/langfuse/.env"
     if env_path.is_file():
         cfg = _leer_env_file(env_path)
         url_base = cfg.get("SUPERVISAR_LANGFUSE_URL", "").strip()
         pk = cfg.get("SUPERVISAR_LANGFUSE_PUBLIC_KEY", "").strip()
         sk = cfg.get("SUPERVISAR_LANGFUSE_SECRET_KEY", "").strip()
-        if url_base or pk or sk:
+        # Una credencial entregada y vacía es un error: seguir mandaría al colector e informaría éxito.
+        if de_credencial or url_base or pk or sk:
             if (not url_base or not pk or not sk
                     or _LANGFUSE_PLACEHOLDER in pk or _LANGFUSE_PLACEHOLDER in sk):
+                origen = "la credencial langfuse-export" if de_credencial else "supervisar/langfuse/.env"
                 raise TrazaError(
-                    "leer configuración Langfuse",
+                    "leer credencial Langfuse" if de_credencial else "leer configuración Langfuse",
                     "invalid_langfuse_config",
-                    "supervisar/langfuse/.env debe definir SUPERVISAR_LANGFUSE_URL, PUBLIC_KEY y SECRET_KEY válidas",
+                    f"{origen} debe definir SUPERVISAR_LANGFUSE_URL, PUBLIC_KEY y SECRET_KEY válidas",
                 )
             parsed = urllib.parse.urlsplit(url_base)
             if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
