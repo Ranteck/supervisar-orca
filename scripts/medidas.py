@@ -22,6 +22,7 @@ import genai  # noqa: E402
 
 DIR_OTEL_DEFECTO = "~/.local/state/supervisar/otel"
 SERVICIO_TRAZA = "supervisar-traza"
+MODELO_INTEGRIDAD = "gpt-6.3-astra"
 CANALES_REGISTRO = frozenset({"panel", "bot", "supervisor", "reglas"})
 CANALES_DENIS = frozenset({"telegram", "pestaña", "panel", "bot", "supervisor"})
 ORDEN_CANALES = (
@@ -1526,7 +1527,7 @@ def _mensajes_de_run(run_id, mensajes_globales, senders, alta_handles, workers):
     return run_msgs, preguntas_ids
 
 
-_PASOS_VERIFICACION = ("concilio", "adversario", "revision", "fable", "prueba-final")
+_PASOS_VERIFICACION = ("concilio", "adversario", "revision", "fable", "prueba-final", "integridad")
 _SEVERIDADES = ("critico", "importante", "menor")
 _DESENLACES = ("aplicado", "riesgo", "descartado")
 _REVISION_TITULO_RE = re.compile(r"^\s*(?:code[- ]review|revisi[oó]n)\b", re.IGNORECASE)
@@ -1620,7 +1621,57 @@ def leer_hallazgos(registro_path):
             h["autor_desenlace"] = e.get("autor")
         h["tambien"].extend(e.get("tambien", []))
     escapes = [e for e in eventos if e["tipo"] == "escape"]
-    return {"revisiones": revisiones, "hallazgos": hallazgos, "escapes": escapes, "invalidas": invalidas}
+    integridad = {}
+    if any(r["clave"].startswith("integridad:") for e in revisiones.values() for r in e["revisores"]):
+        integridad = _consumos_integridad(Path(registro_path))
+    return {"revisiones": revisiones, "hallazgos": hallazgos, "escapes": escapes, "invalidas": invalidas,
+            "integridad": integridad}
+
+
+def _consumos_integridad(registro_path):
+    """{id de revisión: consumo} de integridad.jsonl, en la carpeta de control del repo del registro."""
+    # La copia del plugin de Orca no trae control.py: ahí la revisión queda sin consumo, no en cero.
+    try:
+        import control
+    except ModuleNotFoundError as error:
+        if error.name != "control":
+            raise
+        return {}
+
+    ruta = control.carpeta_control(registro_path.parent.parent) / "integridad.jsonl"
+    try:
+        lineas = ruta.read_bytes().splitlines()
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise MedidasError("leer registro de integridad", "integrity_read_failed",
+                           f"no se pudo leer {ruta}") from error
+    consumos = {}
+    for linea in lineas:
+        # Acá solo se buscan consumos; el registro lo valida integridad al leer.
+        try:
+            evento = json.loads(linea.decode("utf-8"))
+            if evento["evento"] == "revision":
+                consumos[evento["id"]] = evento["consumo"]
+        except (UnicodeDecodeError, ValueError, KeyError, TypeError):
+            continue
+    return consumos
+
+
+def _recurso_integridad(consumo, clave):
+    """El consumo de una revisión de integridad como recurso de un revisor, o None si no hay dato."""
+    if not isinstance(consumo, dict):
+        return None
+    entrada, cache, salida = (consumo.get(k) for k in ("entrada", "cache", "salida"))
+    # Una corrida que no llegó a Codex se anota en cero: eso es falta de dato, no consumo nulo.
+    if any(type(n) is not int or n < 0 for n in (entrada, cache, salida)) or not entrada + salida:
+        return None
+    costo = genai.estimar_costo(MODELO_INTEGRIDAD, entrada, salida, cache)
+    item = {"tokens": {"entrada_nueva": max(entrada - cache, 0), "cache_leida": min(cache, entrada),
+                       "salida": salida},
+            "costo_usd": costo, "tiene_tokens": True, "costo_parcial": bool(consumo.get("cortada")),
+            "sin_tarifa_modelos": [] if costo is not None else [MODELO_INTEGRIDAD]}
+    return {"consumo": item, "dedup": ("clave", clave), "modelo": MODELO_INTEGRIDAD, "effort": "high"}
 
 
 def _paso_de_tarea(titulo, tipo):
@@ -2128,6 +2179,8 @@ def _construir_reporte_run(
 
         def resolver(clave):
             tipo, _, valor = clave.partition(":")
+            if tipo == "integridad":
+                return _recurso_integridad(registro.get("integridad", {}).get(valor), clave)
             if tipo == "dispatch" and valor in consumos_de:
                 dedup, item = consumos_de[valor]
                 cons = consumo_por_dispatch.get(valor)
