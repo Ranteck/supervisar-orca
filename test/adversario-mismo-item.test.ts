@@ -1321,3 +1321,30 @@ clocked('with two items, a delivered or uncertain answer keeps its item over ano
   }
 })
 
+clocked('switching from a canceled item to a twin does not carry over an unconfirmed comment state', async () => {
+  const sim = world()
+  sim.ask()
+  sim.w.sendError = 'orca_timeout'
+  sim.w.delivered = true
+  await sim.cycle()
+  await sim.retry('msg_q1')
+  sim.botStep(); sim.botStep()
+  await sim.cycle()
+  assert.equal(sim.mark('msg_q1').item, 1)
+  // Cancel item 1 and comment before item 2 exists, stopping right after commentState='enviando' is saved.
+  sim.ownerCancels(1)
+  sim.ownerComments(1, 'early cancel comment')
+  sim.w.crashIn = 3 // 1: commentAt, 2: commentState='enviando', 3: crash before clearing commentState
+  await sim.cycle()
+  sim.w.crashIn = 0
+  assert.equal(sim.mark('msg_q1').item, 1)
+  assert.equal(sim.mark('msg_q1').commentState, 'enviando')
+  // Now item 2 finishes creating and is answered so the mark switches from item 1 to item 2.
+  sim.restart()
+  sim.drain()
+  sim.ownerAnswers(2, 'a) Sí')
+  await sim.cycle()
+  assert.equal(sim.mark('msg_q1').item, 2)
+  assert.equal(sim.mark('msg_q1').commentState, undefined)
+})
+

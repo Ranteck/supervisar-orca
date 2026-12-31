@@ -828,7 +828,7 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
                 ? [...new Set([...(mark.refused ?? []), mark.choiceEventId])] : undefined
               await save(mark = { ...mark, chatId: chosen.chatId, item: chosen.number,
                 ...(mark.item !== undefined && {
-                  noted: undefined, commentAt: undefined, commentEventId: undefined,
+                  noted: undefined, commentAt: undefined, commentEventId: undefined, commentState: undefined,
                   ...(mark.answer === 'rechazada' && { answer: undefined, reason: undefined, choiceEventId: undefined,
                     ...(rejectedChoice && { refused: rejectedChoice }) })
                 }) })
