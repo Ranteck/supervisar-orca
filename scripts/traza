@@ -2368,11 +2368,25 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 def _resolver_destino_export(root):
     """Endpoint y cabeceras: credencial de systemd, .env de Langfuse de la carpeta principal o colector local."""
     carpeta = os.environ.get("CREDENTIALS_DIRECTORY")
-    credencial = Path(carpeta) / "langfuse-export" if carpeta else None
-    de_credencial = credencial is not None and credencial.is_file()
-    env_path = credencial if de_credencial else root / "supervisar/langfuse/.env"
-    if env_path.is_file():
-        cfg = _leer_env_file(env_path)
+    cfg = None
+    de_credencial = False
+    if carpeta:
+        try:
+            cfg = _leer_env_file(Path(carpeta) / "langfuse-export")
+            de_credencial = True
+        except FileNotFoundError:
+            pass
+        except (OSError, UnicodeDecodeError) as error:
+            raise TrazaError(
+                "leer credencial Langfuse",
+                "langfuse_credential_unreadable",
+                "no se pudo leer la credencial langfuse-export",
+            ) from error
+    if cfg is None:
+        env_path = root / "supervisar/langfuse/.env"
+        if env_path.is_file():
+            cfg = _leer_env_file(env_path)
+    if cfg is not None:
         url_base = cfg.get("SUPERVISAR_LANGFUSE_URL", "").strip()
         pk = cfg.get("SUPERVISAR_LANGFUSE_PUBLIC_KEY", "").strip()
         sk = cfg.get("SUPERVISAR_LANGFUSE_SECRET_KEY", "").strip()
