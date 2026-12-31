@@ -440,10 +440,16 @@ export function botRelay(orca: OrcaWorkerApi, own: Set<string>, answerQuestion: 
         }
       }
       loaded = true
-      for (const mark of [...marks.values()]) {
-        const old = mark.item !== undefined && mark.continues ? marks.get(mark.continues) : undefined
-        if (!old) continue
-        if (old.pending) await save(withOwed(mark, old))
+      // Merge from the oldest mark forward so owed notices reach the live head and no dropped mark is saved again.
+      while (true) {
+        const next = [...marks.values()].find(mark => {
+          const old = mark.item !== undefined && mark.continues ? marks.get(mark.continues) : undefined
+          return old && !(old.item !== undefined && old.continues && marks.has(old.continues))
+        })
+        if (!next) break
+        const old = marks.get(next.continues!)!
+        const merged = old.pending ? withOwed(next, old) : next
+        if (merged !== next) await save(merged)
         await drop(old.msgId)
       }
       operation = 'settings.get'

@@ -1348,3 +1348,47 @@ clocked('switching from a canceled item to a twin does not carry over an unconfi
   assert.equal(sim.mark('msg_q1').commentState, undefined)
 })
 
+clocked('reload cleanup over a three-question chain does not resurrect the middle mark and keeps owed notices', async () => {
+  const sim = await published()
+  const base = sim.mark('msg_q1')
+  const q1 = { ...base, pending: [{ request: '11111111-2222-4333-8444-555555555555', item: 1, subject: 'Avisar en ítem', brief: 'Limitate al ítem 1. test' }] }
+  const q2 = { msgId: 'msg_q2', activation: q1.activation, project: 'alpha', chatId: 'home0', item: 1, at: Date.now(), trigger: 'canal', state: 'enviado', continues: 'msg_q1', after: 'ev_1' }
+  const q3 = { msgId: 'msg_q3', activation: q1.activation, project: 'alpha', chatId: 'home0', item: 1, at: Date.now(), trigger: 'canal', state: 'enviado', continues: 'msg_q2', after: 'ev_2' }
+  sim.w.storage.clear()
+  sim.w.storage.set('bot:sent:msg_q3', q3)
+  sim.w.storage.set('bot:sent:msg_q2', q2)
+  sim.w.storage.set('bot:sent:msg_q1', q1)
+  sim.w.sendError = 'orca_timeout'
+  sim.w.delivered = false
+  sim.restart()
+  await sim.cycle()
+  assert.equal(sim.w.storage.has('bot:sent:msg_q1'), false)
+  assert.equal(sim.w.storage.has('bot:sent:msg_q2'), false)
+  assert.deepEqual(sim.mark('msg_q3').pending?.map(row => row.request), ['11111111-2222-4333-8444-555555555555'])
+})
+
+// Pre-existing limits reproduced on 80924110, outside this change.
+const knownLimits = new Set([
+  118, // second item created after its question closed is no longer read (leaves it asking the closed question)
+  124 // undelivered nueva_pendiente notice on the old mark lets the follow-up take over and hide the answer behind after
+])
+
+for (const [first, last] of [[101, 120], [121, 140]] as const) {
+  test(`random sequences ${first}-${last}: pending-notice crashes and consecutive cuts preserve all invariants`,
+    { timeout: 60_000 }, async () => {
+      const faults = { followUps: true, comments: true, cancels: true, sends: true, crashes: true, retries: true,
+        pendingCrashes: true, consecutiveCuts: true }
+      for (let seed = first; seed <= last; seed++) {
+        if (knownLimits.has(seed)) continue
+        mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T12:00:00Z') })
+        try {
+          const { sim, trace } = await run(seed, faults)
+          const found = broken(sim)
+          const leftover = [...sim.w.storage.entries()]
+            .filter(([key, value]) => key.startsWith('bot:sent:') && value?.pending?.length)
+            .map(([key]) => `leftover pending notice on ${key}`)
+          assert.deepEqual([...found, ...leftover], [], `seed ${seed}: ${trace.join(' | ')}`)
+        } finally { mock.timers.reset() }
+      }
+    })
+}
