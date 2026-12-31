@@ -1518,21 +1518,28 @@ def _snapshot(executor, pregunta=None):
         tab, pane = terminal, alta.get("sender_pane_key")
         if tab not in live_handles and isinstance(pane, str):
             tab = panes.get(pane)
+        def no_agent(folder):
+            there = worktrees.get(folder)
+            return (tab in without_identity and there is not None and isinstance(there.get("agents"), list)
+                    and not tab_agent(there, without_identity[tab]))
+
+        def from_tab(msg):
+            return tab in (msg["from_handle"], panes.get(msg.get("sender_pane_key")))
+
+        later = [(value, folder, msg) for other, (value, folder, _, msg) in global_registered.items()
+                 if other != run_id and order(msg) > order(alta)]
         # Si Orca no pudo reanudar la conversación, en la pestaña del alta queda una shell.
-        dead_tab = (path in paths and tab in without_identity and terminals.get(tab) == path
-                    and tree is not None and isinstance(tree.get("agents"), list)
-                    and not tab_agent(tree, without_identity[tab]))
+        dead_tab = path in paths and terminals.get(tab) == path and no_agent(path)
         if dead_tab:
             live = False
-        # El permiso para integrar se pide con el intent ya archivado: mientras la pestaña siga, alguien espera.
-        if excluded_runs.get(run_id) == "archived" and tab in live_handles and not dead_tab:
+        # Una pregunta abierta de un archivado (p. ej. el permiso para integrar) se conserva mientras la pestaña siga
+        # con este run y con agente, esté en la carpeta que esté.
+        if (excluded_runs.get(run_id) == "archived" and tab in live_handles
+                and not no_agent(terminals.get(tab)) and not any(from_tab(msg) for _, _, msg in later)):
             still_asking.add(run_id)
         # Ante la duda (sin `agents`, o con un alta más nueva) no se da por caído: retomarlo abriría dos sesiones.
         shell = (dead_tab and run_id not in excluded_runs and latest_alta[run_id] == alta
-                 and not any(other != run_id and order(msg) > order(alta)
-                             and (value == intent and folder == path
-                                  or tab in (msg["from_handle"], panes.get(msg.get("sender_pane_key"))))
-                             for other, (value, folder, _, msg) in global_registered.items()))
+                 and not any(value == intent and folder == path or from_tab(msg) for value, folder, msg in later))
         if shell:
             shells.add(tab)
             has_sessions = False
@@ -1544,10 +1551,8 @@ def _snapshot(executor, pregunta=None):
         own_tab = (not shell and path in paths and terminals.get(tab) == path and latest_alta[run_id] == alta
                    # Dos orquestadores despiertos comparten intent y carpeta: el alta nueva solo tapa a la vieja si
                    # salió de su misma pestaña o la vieja duerme.
-                   and not any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
-                               and (tab in sleeping_handles
-                                    or tab in (msg["from_handle"], panes.get(msg.get("sender_pane_key"))))
-                               for other, (value, folder, _, msg) in global_registered.items()))
+                   and not any(value == intent and folder == path and (tab in sleeping_handles or from_tab(msg))
+                               for value, folder, msg in later))
         listed = None
         current = run_id not in excluded_runs and own_tab
         # Archivar no es cerrar: hasta su `cierre` la pestaña sigue en el flujo y puede tener un aviso.
@@ -1575,8 +1580,7 @@ def _snapshot(executor, pregunta=None):
             ):
                 # Un intent pausado no está caído: sus preguntas siguen abiertas en la lista común.
                 if paused:
-                    replaced = any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
-                                   for other, (value, folder, _, msg) in global_registered.items())
+                    replaced = any(value == intent and folder == path for value, folder, _ in later)
                     if tasks is not None and not replaced:
                         listed = row
                         report["suspendidos"].append(row)
