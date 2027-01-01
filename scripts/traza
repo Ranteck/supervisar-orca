@@ -2365,6 +2365,11 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         )
 
 
+# Lo único que se acepta: así no hay consulta, fragmento ni usuario que desvíen el POST.
+_LANGFUSE_URL_BASE = re.compile(
+    r"(?i:https?)://(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?(?:/[A-Za-z0-9._~/%-]*)?")
+
+
 def _resolver_destino_export(root):
     """Endpoint y cabeceras: credencial de systemd, .env de Langfuse de la carpeta principal o colector local."""
     carpeta = os.environ.get("CREDENTIALS_DIRECTORY")
@@ -2402,24 +2407,18 @@ def _resolver_destino_export(root):
                 )
             operacion = "validar URL Langfuse de la credencial" if de_credencial else "validar URL Langfuse"
             try:
-                # urlsplit borra tabs y saltos en silencio: los caracteres se miran en url_base.
-                if " " in url_base or not url_base.isprintable():
+                # Sobre url_base: urlsplit borra tabs y saltos en silencio.
+                if not _LANGFUSE_URL_BASE.fullmatch(url_base):
                     raise ValueError
                 parsed = urllib.parse.urlsplit(url_base)
-                parsed.port  # leerlo es lo que valida el puerto
+                parsed.port  # leerlo es lo que valida el rango del puerto
             except ValueError:
                 # Sin causa: su mensaje repite fragmentos de la URL.
                 raise TrazaError(
                     operacion,
                     "invalid_langfuse_url",
-                    "SUPERVISAR_LANGFUSE_URL está mal formada",
+                    "SUPERVISAR_LANGFUSE_URL debe ser una URL base http o https, sin usuario, consulta ni fragmento",
                 ) from None
-            if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
-                raise TrazaError(
-                    operacion,
-                    "invalid_langfuse_url",
-                    "SUPERVISAR_LANGFUSE_URL debe ser http o https",
-                )
             if parsed.scheme == "http" and not _es_host_loopback(parsed.hostname):
                 raise TrazaError(
                     operacion,
