@@ -774,7 +774,8 @@ def agent_activity(agent):
     # Las dos horas pueden diferir por horas; vale la más reciente. Sin ninguna no se puede
     # fechar un motivo y no se muestra.
     since = [value / 1000 for value in (main.get("stateStartedAt"), agent.get("stateStartedAt"))
-             if isinstance(value, (int, float))]
+             # Fuera del rango (incluye NaN) la división o la fecha fallan y cae todo el resumen.
+             if isinstance(value, (int, float)) and 0 <= value < 253402300800000]
     return working, max(since, default=None)
 
 
