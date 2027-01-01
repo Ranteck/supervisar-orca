@@ -1528,7 +1528,8 @@ def _snapshot(executor, pregunta=None):
                     and not tab_agent(there, without_identity[tab]))
 
         def from_tab(msg):
-            return tab in (msg["from_handle"], panes.get(msg.get("sender_pane_key")))
+            sent = msg.get("sender_pane_key")
+            return tab in (msg["from_handle"], panes.get(sent) if isinstance(sent, str) else None)
 
         later = [(value, folder, msg) for other, (value, folder, _, msg) in global_registered.items()
                  if other != run_id and order(msg) > order(alta)]
@@ -1540,7 +1541,8 @@ def _snapshot(executor, pregunta=None):
         # con este run y con agente, esté en la carpeta que esté.
         if (excluded_runs.get(run_id) == "archived" and tab in live_handles
                 and not no_agent(terminals.get(tab))
-                and not any(other != run_id and order(msg) > order(alta) and from_tab(msg) for other, msg in altas)):
+                and not any(other != run_id and order(msg) > order(global_registered[run_id][3]) and from_tab(msg)
+                            for other, msg in altas)):
             still_asking.add(run_id)
         # Ante la duda (sin `agents`, o con un alta más nueva) no se da por caído: retomarlo abriría dos sesiones.
         shell = (dead_tab and run_id not in excluded_runs and latest_alta[run_id] == alta
