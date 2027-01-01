@@ -2400,8 +2400,20 @@ def _resolver_destino_export(root):
                     "invalid_langfuse_config",
                     f"{origen} debe definir SUPERVISAR_LANGFUSE_URL, PUBLIC_KEY y SECRET_KEY válidas",
                 )
-            parsed = urllib.parse.urlsplit(url_base)
             operacion = "validar URL Langfuse de la credencial" if de_credencial else "validar URL Langfuse"
+            try:
+                # urlsplit borra tabs y saltos en silencio: los caracteres se miran en url_base.
+                if " " in url_base or not url_base.isprintable():
+                    raise ValueError
+                parsed = urllib.parse.urlsplit(url_base)
+                parsed.port  # leerlo es lo que valida el puerto
+            except ValueError:
+                # Sin causa: su mensaje repite fragmentos de la URL.
+                raise TrazaError(
+                    operacion,
+                    "invalid_langfuse_url",
+                    "SUPERVISAR_LANGFUSE_URL está mal formada",
+                ) from None
             if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
                 raise TrazaError(
                     operacion,
