@@ -8,6 +8,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
+import http.client
 import importlib.machinery
 import importlib.util
 import ipaddress
@@ -2460,7 +2461,7 @@ def _exportar_otlp(payload, root):
             f"falló la exportación OTLP con HTTP {error.code}",
             status=error.code,
         ) from error
-    except (urllib.error.URLError, OSError, TimeoutError) as error:
+    except (urllib.error.URLError, http.client.HTTPException, UnicodeError, OSError, TimeoutError) as error:
         raise TrazaError(
             f"exportar {destino}",
             "export_connection_error",
