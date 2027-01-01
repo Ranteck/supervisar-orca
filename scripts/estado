@@ -1383,7 +1383,11 @@ def _snapshot(executor, pregunta=None):
     mail = inbox()
     messages = [msg for msg in mail if msg["to_handle"] == f"run:{supervisor}"]
     registered, closed, latest, senders, mixed, invalid, _, _ = identify(messages)
-    global_registered, global_closures, _, global_senders, _, _, latest_alta, _ = identify(mail)
+    global_registered, global_closures, _, global_senders, _, global_invalid, latest_alta, _ = identify(mail)
+    unregistered = {row["msg_id"] for row in global_invalid if row["code"] == "invalid_registration"}
+    # Todas, no solo la última de cada run: uno que pasó por una pestaña y se traspasó también la dejó ocupada.
+    altas = [(fields(msg["body"])["run"], msg) for msg in mail
+             if msg["subject"].startswith("alta: ") and msg["id"] not in unregistered]
     historical_closures = defaultdict(list)
     for msg in messages:
         kind, _, intent = msg["subject"].partition(": ")
@@ -1410,10 +1414,7 @@ def _snapshot(executor, pregunta=None):
         if need_run_state:
             intent, path, data, alta = registered[target_run]
             closure = global_closures.get(target_run)
-            if is_archived(intent, path, data, root):
-                excluded_runs.setdefault(target_run, "archived")
-                need_run_state = False
-            elif closure is not None and order(closure) > order(alta):
+            if closure is not None and order(closure) > order(alta):
                 excluded_runs.setdefault(target_run, "closed")
                 need_run_state = False
         need_terminals = target is not None
@@ -1484,6 +1485,7 @@ def _snapshot(executor, pregunta=None):
     seen = {}
     quiet = []
     archived_tabs = []
+    still_asking = set()
     fall_cutoff = datetime.now(timezone.utc) - timedelta(days=7)
     active = {latest[run_id] for run_id in registered.keys() - closed.keys()}
     active_paths = {registered[run_id][1] for run_id in registered.keys() - closed.keys()}
@@ -1509,28 +1511,42 @@ def _snapshot(executor, pregunta=None):
         closure = global_closures.get(run_id)
         archived = is_archived(intent, path, data, root)
         paused = is_intent_paused(intent, root.name, paused_slugs)
-        if archived:
-            excluded_runs.setdefault(run_id, "archived")
-        elif closure is not None and order(closure) > order(alta):
+        # `closed` y `fallen` van antes que `archived`: sus preguntas no vuelven aunque la pestaña siga abierta.
+        if closure is not None and order(closure) > order(alta):
             excluded_runs.setdefault(run_id, "closed")
         if tasks is None and not paused:
             excluded_runs.setdefault(run_id, "fallen")
+        if archived:
+            excluded_runs.setdefault(run_id, "archived")
         # Waking a tab changes its handle but not its pane, and it can sleep again without a new alta.
         tab, pane = terminal, alta.get("sender_pane_key")
         if tab not in live_handles and isinstance(pane, str):
             tab = panes.get(pane)
+        def no_agent(folder):
+            there = worktrees.get(folder)
+            return (tab in without_identity and there is not None and isinstance(there.get("agents"), list)
+                    and not tab_agent(there, without_identity[tab]))
+
+        def from_tab(msg):
+            sent = msg.get("sender_pane_key")
+            return tab in (msg["from_handle"], panes.get(sent) if isinstance(sent, str) else None)
+
+        later = [(value, folder, msg) for other, (value, folder, _, msg) in global_registered.items()
+                 if other != run_id and order(msg) > order(alta)]
         # Si Orca no pudo reanudar la conversación, en la pestaña del alta queda una shell.
-        dead_tab = (path in paths and tab in without_identity and terminals.get(tab) == path
-                    and tree is not None and isinstance(tree.get("agents"), list)
-                    and not tab_agent(tree, without_identity[tab]))
+        dead_tab = path in paths and terminals.get(tab) == path and no_agent(path)
         if dead_tab:
             live = False
+        # Una pregunta abierta de un archivado (p. ej. el permiso para integrar) se conserva mientras la pestaña siga
+        # con este run y con agente, esté en la carpeta que esté.
+        if (excluded_runs.get(run_id) == "archived" and tab in live_handles
+                and not no_agent(terminals.get(tab))
+                and not any(other != run_id and order(msg) > order(global_registered[run_id][3]) and from_tab(msg)
+                            for other, msg in altas)):
+            still_asking.add(run_id)
         # Ante la duda (sin `agents`, o con un alta más nueva) no se da por caído: retomarlo abriría dos sesiones.
         shell = (dead_tab and run_id not in excluded_runs and latest_alta[run_id] == alta
-                 and not any(other != run_id and order(msg) > order(alta)
-                             and (value == intent and folder == path
-                                  or tab in (msg["from_handle"], panes.get(msg.get("sender_pane_key"))))
-                             for other, (value, folder, _, msg) in global_registered.items()))
+                 and not any(value == intent and folder == path or from_tab(msg) for value, folder, msg in later))
         if shell:
             shells.add(tab)
             has_sessions = False
@@ -1542,10 +1558,8 @@ def _snapshot(executor, pregunta=None):
         own_tab = (not shell and path in paths and terminals.get(tab) == path and latest_alta[run_id] == alta
                    # Dos orquestadores despiertos comparten intent y carpeta: el alta nueva solo tapa a la vieja si
                    # salió de su misma pestaña o la vieja duerme.
-                   and not any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
-                               and (tab in sleeping_handles
-                                    or tab in (msg["from_handle"], panes.get(msg.get("sender_pane_key"))))
-                               for other, (value, folder, _, msg) in global_registered.items()))
+                   and not any(value == intent and folder == path and (tab in sleeping_handles or from_tab(msg))
+                               for value, folder, msg in later))
         listed = None
         current = run_id not in excluded_runs and own_tab
         # Archivar no es cerrar: hasta su `cierre` la pestaña sigue en el flujo y puede tener un aviso.
@@ -1573,8 +1587,7 @@ def _snapshot(executor, pregunta=None):
             ):
                 # Un intent pausado no está caído: sus preguntas siguen abiertas en la lista común.
                 if paused:
-                    replaced = any(other != run_id and value == intent and folder == path and order(msg) > order(alta)
-                                   for other, (value, folder, _, msg) in global_registered.items())
+                    replaced = any(value == intent and folder == path for value, folder, _ in later)
                     if tasks is not None and not replaced:
                         listed = row
                         report["suspendidos"].append(row)
@@ -1640,8 +1653,9 @@ def _snapshot(executor, pregunta=None):
     ]
     report["unarchived_features"] = sorted(set(report["unarchived_features"]))
     unread, orphans = set(), []
+    silenced = {run_id: reason for run_id, reason in excluded_runs.items() if run_id not in still_asking}
     report["questions"], report["conflicts"], report["closed_questions"] = questions(
-        messages, mail, registered, excluded_runs, fallen, senders, live_handles - shells, root.name, supervisor_handle, pregunta,
+        messages, mail, registered, silenced, fallen, senders, live_handles - shells, root.name, supervisor_handle, pregunta,
         unread=unread, orphans=orphans,
     )
     # An orchestrator that woke without a new alta keeps its pane: the watcher needs its current tab.
