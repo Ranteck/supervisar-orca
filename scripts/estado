@@ -901,11 +901,12 @@ def auto_mode_blocked(screen):
         if terminal["source"] != "screen":
             return None
         rows = [row for row in terminal["tail"] if row.strip()]
-        text = " ".join(" ".join(rows[-15:]).split())
+        # Sin espacios: una pestaña angosta parte palabras entre dos filas.
+        text = "".join("".join(rows[-15:]).split())
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
     # Tiene que estar abajo de todo: una charla que lo cita tiene el prompt debajo.
-    return text.endswith("esc to cancel") and AUTO_MODE_TITLE in text
+    return text.endswith("esctocancel") and "".join(AUTO_MODE_TITLE.split()) in text
 
 
 def unsent_question(handle, agent):
