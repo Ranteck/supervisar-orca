@@ -767,15 +767,22 @@ def main_agent(agent):
     return main if isinstance(main, dict) else {}
 
 
+def orca_seconds(value):
+    """Una hora de Orca (milisegundos) en segundos, o None si falta o es imposible."""
+    # Fuera del rango (incluye NaN) la división o la fecha fallan y cae todo el resumen.
+    if isinstance(value, (int, float)) and 0 <= value < 253402300800000:
+        return value / 1000
+    return None
+
+
 def agent_activity(agent):
     """Si está trabajando y desde cuándo está quieto (segundos, o None si Orca no lo dice)."""
     main = main_agent(agent)
     working = (main.get("state") or agent.get("state")) == "working"
     # Las dos horas pueden diferir por horas; vale la más reciente. Sin ninguna no se puede
     # fechar un motivo y no se muestra.
-    since = [value / 1000 for value in (main.get("stateStartedAt"), agent.get("stateStartedAt"))
-             # Fuera del rango (incluye NaN) la división o la fecha fallan y cae todo el resumen.
-             if isinstance(value, (int, float)) and 0 <= value < 253402300800000]
+    since = [seconds for value in (main.get("stateStartedAt"), agent.get("stateStartedAt"))
+             if (seconds := orca_seconds(value)) is not None]
     return working, max(since, default=None)
 
 
@@ -927,10 +934,9 @@ def unsent_question(handle, agent):
     if not data["aviso"]:
         return None, None
     if agent:
-        started = main_agent(agent).get("stateStartedAt", agent.get("stateStartedAt"))
+        started = orca_seconds(main_agent(agent).get("stateStartedAt", agent.get("stateStartedAt")))
         # Si volvió a quedar quieta bastante después del aviso, la pestaña siguió trabajando.
-        if agent_activity(agent)[0] or (isinstance(started, (int, float))
-                                        and started / 1000 > at + WAIT_MARGIN_SECONDS):
+        if agent_activity(agent)[0] or (started is not None and started > at + WAIT_MARGIN_SECONDS):
             return None, None
     return at, None
 
